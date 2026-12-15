@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import frameworkData from '@shared/data/assessment_framework.json';
 import demoCases from '@shared/data/demo_cases.json';
+import { runLessonOffline } from '@shared/agent/offlineEngine';
 import type {
   AgeGroup,
   AgentStageEvent,
@@ -14,7 +15,6 @@ import type {
 import {
   AlertCircle,
   ArrowRight,
-  BookOpenCheck,
   CheckCircle2,
   Edit3,
   Loader2,
@@ -36,6 +36,11 @@ interface LessonOptimizerViewProps {
   onSendToToyStudio: (brief: Toy3DInput) => void;
 }
 
+const PRESET_SHORT_LABELS: Record<string, string> = {
+  'lesson-color-34': '小班科学 · 认识红黄',
+  'lesson-rabbit-45': '中班体育 · 小兔拔萝卜'
+};
+
 export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
   llmConfig,
   customPrompts,
@@ -52,6 +57,7 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
     rawText: string;
   }>;
 
+  const [activePresetId, setActivePresetId] = useState(presets[0].id);
   const [title, setTitle] = useState(presets[0].title);
   const [ageGroup, setAgeGroup] = useState<AgeGroup>(presets[0].ageGroup);
   const [needsFocus, setNeedsFocus] = useState<string[]>(presets[0].needsFocus);
@@ -59,9 +65,26 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
   const [inputSource, setInputSource] = useState<'text' | 'file' | 'photo'>('text');
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>();
 
+  // Pre-hydrate first view immediately so users never land on an empty form
+  const [initialBoot] = useState(() => {
+    const res = runLessonOffline({
+      title: presets[0].title,
+      ageGroup: presets[0].ageGroup,
+      needsFocus: presets[0].needsFocus,
+      rawText: presets[0].rawText
+    });
+    const initStages: AgentStageEvent[] = [
+      { stage: 1, name: 'Stage 1 · 教案结构拆解', status: 'done', summary: res.facts[0] ?? '完成拆解' },
+      { stage: 2, name: 'Stage 2 · 循证策略检索', status: 'done', summary: `命中 ${res.citations.length} 条标准` },
+      { stage: 3, name: 'Stage 3 · 优缺点与方案生成', status: 'done', summary: '已生成融合教案' },
+      { stage: 4, name: 'Stage 4 · 伦理与去标签质检', status: 'done', summary: '合规校验通过' }
+    ];
+    return { output: res.output, stages: initStages };
+  });
+
   const [running, setRunning] = useState(false);
-  const [stages, setStages] = useState<AgentStageEvent[]>([]);
-  const [result, setResult] = useState<LessonOutput | null>(null);
+  const [stages, setStages] = useState<AgentStageEvent[]>(initialBoot.stages);
+  const [result, setResult] = useState<LessonOutput | null>(initialBoot.output);
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [manualEdits, setManualEdits] = useState<Record<number, { before: string; after: string }>>({});
   const [editDraft, setEditDraft] = useState('');
@@ -71,15 +94,26 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
   };
 
   const applyPreset = (p: (typeof presets)[number]) => {
+    setActivePresetId(p.id);
     setTitle(p.title);
     setAgeGroup(p.ageGroup);
     setNeedsFocus(p.needsFocus);
     setRawText(p.rawText);
     setPhotoDataUrl(undefined);
     setInputSource('text');
-    setResult(null);
-    setStages([]);
+    const pre = runLessonOffline(
+      { title: p.title, ageGroup: p.ageGroup, needsFocus: p.needsFocus, rawText: p.rawText },
+      customKnowledge
+    );
+    setResult(pre.output);
+    setStages([
+      { stage: 1, name: 'Stage 1 · 教案结构拆解', status: 'done', summary: pre.facts[0] ?? '完成拆解' },
+      { stage: 2, name: 'Stage 2 · 循证策略检索', status: 'done', summary: `命中 ${pre.citations.length} 条标准` },
+      { stage: 3, name: 'Stage 3 · 优缺点与方案生成', status: 'done', summary: '已生成融合教案' },
+      { stage: 4, name: 'Stage 4 · 伦理与去标签质检', status: 'done', summary: '合规校验通过' }
+    ]);
     setManualEdits({});
+    setEditingIndex(null);
   };
 
   const handleAnalyze = async () => {
@@ -107,7 +141,7 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
         timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
         module: 'lesson-optimizer',
         modeUsed: lessonRes.modeUsed,
-        inputPreview: `《${title || '未命名教案'}》(${rawText.slice(0, 42)}...)`,
+        inputPreview: `《${title || '未命名教案'}》(${rawText.slice(0, 40)}...)`,
         stages: finalStages,
         citationIds: lessonRes.ragCitations.map((c) => c.id),
         ethicsCount: lessonRes.ethicsLog.length
@@ -142,77 +176,85 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
     : [];
 
   return (
-    <div className="space-y-5">
-      {/* Input card */}
-      <section className="no-print rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7E2D8] pb-3">
-          <div className="flex items-center gap-2.5">
-            <BookOpenCheck className="h-5 w-5 text-[#155E63]" aria-hidden="true" />
-            <div>
-              <h2 className="text-lg font-bold text-[#1C252C]">模块一 · 融合教案评估与优化（课前备课）</h2>
-              <p className="text-xs text-[#52606D]">
-                支持手机拍照识字 / Word 上传：先分析原教案优点，再精准挑出融合缺点并优化，可直出 3D 玩教具图纸
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {presets.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => applyPreset(p)}
-                className="min-h-[36px] rounded-lg border border-[#155E63]/25 bg-[#155E63]/5 px-3 py-1 text-xs font-semibold text-[#155E63] hover:bg-[#155E63]/10"
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
+    <div className="atelier-enter space-y-5">
+      {/* Page Title Header */}
+      <div className="no-print flex flex-wrap items-end justify-between gap-3 border-b border-[rgba(27,42,41,0.08)] pb-4">
+        <div>
+          <span className="text-[11px] font-bold tracking-widest text-[#C85A32] uppercase">
+            课前融合备课工坊
+          </span>
+          <h2 className="font-editorial mt-0.5 text-2xl font-bold text-[#1B2A29]">
+            融合教案评估与优化
+          </h2>
+          <p className="mt-1 text-xs text-[#5C6B68]">
+            拍照上传纸质教案或导入 Word 文档，先肯定优点、再标出融合缺口并微调教案，直出配套 3D 玩教具图纸
+          </p>
         </div>
 
-        <div className="mt-4 space-y-4">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div className="md:col-span-2">
-              <label htmlFor="lesson-title" className="mb-1 block text-sm font-semibold text-[#1C252C]">
-                教案活动名称
-              </label>
-              <input
-                id="lesson-title"
-                type="text"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：小班科学活动：认识红色和黄色"
-                className="w-full rounded-xl border border-[#E7E2D8] px-3.5 py-2.5 text-[15px]"
-              />
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-xs font-medium text-[#5C6B68]">示范教案：</span>
+          {presets.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              aria-pressed={activePresetId === p.id}
+              onClick={() => applyPreset(p)}
+              className={`min-h-[34px] rounded-full px-3.5 text-xs font-semibold transition-colors ${
+                activePresetId === p.id
+                  ? 'bg-[#1B2A29] text-[#FFFEFB]'
+                  : 'atelier-pill hover:bg-[#E4DDD0]'
+              }`}
+            >
+              {PRESET_SHORT_LABELS[p.id] ?? p.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
-            <div>
-              <span className="mb-1 block text-sm font-semibold text-[#1C252C]">适用班级年龄段</span>
-              <div className="grid grid-cols-3 gap-2">
-                {(['3-4', '4-5', '5-6'] as AgeGroup[]).map((ag) => (
-                  <button
-                    key={ag}
-                    type="button"
-                    aria-pressed={ageGroup === ag}
-                    onClick={() => setAgeGroup(ag)}
-                    className={`min-h-[42px] rounded-xl border text-xs font-bold ${
-                      ageGroup === ag
-                        ? 'border-[#155E63] bg-[#155E63] text-white'
-                        : 'border-[#E7E2D8] bg-[#FAF8F4] text-[#1C252C]'
-                    }`}
-                  >
-                    {ag === '3-4' ? '小班 3-4岁' : ag === '4-5' ? '中班 4-5岁' : '大班 5-6岁'}
-                  </button>
-                ))}
-              </div>
+      {/* Split-Pane Studio */}
+      <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-12">
+        {/* Left Input Drawer */}
+        <aside className="no-print atelier-card rounded-3xl p-5 xl:sticky xl:top-6 xl:col-span-5 space-y-4">
+          <div>
+            <label htmlFor="lesson-title" className="mb-1.5 block text-xs font-bold text-[#5C6B68]">
+              活动名称
+            </label>
+            <input
+              id="lesson-title"
+              type="text"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="例如：小班科学活动：认识红色和黄色"
+              className="w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-[#FFFEFB] px-3.5 py-2.5 text-sm font-medium text-[#1B2A29]"
+            />
+          </div>
+
+          <div>
+            <span className="mb-1.5 block text-xs font-bold text-[#5C6B68]">班级年龄段</span>
+            <div className="grid grid-cols-3 gap-2">
+              {(['3-4', '4-5', '5-6'] as AgeGroup[]).map((ag) => (
+                <button
+                  key={ag}
+                  type="button"
+                  aria-pressed={ageGroup === ag}
+                  onClick={() => setAgeGroup(ag)}
+                  className={`min-h-[38px] rounded-xl border text-xs font-bold transition-all ${
+                    ageGroup === ag
+                      ? 'border-[#1B2A29] bg-[#1B2A29] text-[#FFFEFB]'
+                      : 'border-[rgba(27,42,41,0.1)] bg-[#FAF7F1] text-[#1B2A29]'
+                  }`}
+                >
+                  {ag === '3-4' ? '小班 3–4岁' : ag === '4-5' ? '中班 4–5岁' : '大班 5–6岁'}
+                </button>
+              ))}
             </div>
           </div>
 
           <div>
-            <span className="mb-1.5 block text-sm font-semibold text-[#1C252C]">
-              班内特殊需要幼儿关注重点（可多选）
+            <span className="mb-1.5 block text-xs font-bold text-[#5C6B68]">
+              班内特需幼儿关注点（可多选）
             </span>
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-1.5">
               {(frameworkData.lessonNeedsFocusOptions as string[]).map((tag) => {
                 const active = needsFocus.includes(tag);
                 return (
@@ -221,10 +263,10 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => toggleFocus(tag)}
-                    className={`min-h-[38px] rounded-full border px-3.5 py-1 text-xs font-semibold transition-colors ${
+                    className={`min-h-[32px] rounded-full border px-3 text-[11px] font-semibold transition-colors ${
                       active
-                        ? 'border-[#155E63] bg-[#155E63] text-white'
-                        : 'border-[#E7E2D8] bg-[#FAF8F4] text-[#1C252C] hover:border-[#155E63]/50'
+                        ? 'border-[#2D6A4F] bg-[#2D6A4F] text-white'
+                        : 'border-[rgba(27,42,41,0.1)] bg-[#FAF7F1] text-[#1B2A29] hover:border-[#2D6A4F]'
                     }`}
                   >
                     {tag}
@@ -235,8 +277,8 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
           </div>
 
           <PhotoTextInput
-            label="原教案正文（支持拍照上传手写备课本、传 Word 或直接粘贴）"
-            placeholder="请粘贴原教案的活动目标、材料准备、活动过程，或点击右上角拍照/传 Word..."
+            label="原教案正文"
+            placeholder="请粘贴原教案内容，或点击上方按钮拍照/导入 Word..."
             value={rawText}
             onChange={(next, src) => {
               setRawText(next);
@@ -247,264 +289,251 @@ export const LessonOptimizerView: React.FC<LessonOptimizerViewProps> = ({
             onPhotoChange={setPhotoDataUrl}
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <span className="text-xs text-[#52606D]">
-              小提示：分析完成后支持教师逐段人工校验改写，并可一键带教案去模块三生成配套 3D 玩教具。
-            </span>
-            <button
-              type="button"
-              disabled={running}
-              onClick={handleAnalyze}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#155E63] px-6 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-[#0F494D] disabled:opacity-60"
-            >
-              {running ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  正在运行四阶段融合评估...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  分析原教案优缺点并生成融合方案
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-      </section>
+          <button
+            type="button"
+            disabled={running}
+            onClick={handleAnalyze}
+            className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-[#C85A32] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-[#AE4925] disabled:opacity-60"
+          >
+            {running ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                正在评估优缺点并重构融合教案...
+              </>
+            ) : (
+              <>
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                重新分析并优化教案
+              </>
+            )}
+          </button>
+        </aside>
 
-      {/* Pipeline tracker */}
-      <PipelineTrace
-        stages={stages}
-        citations={result?.ragCitations}
-        ethicsLog={result?.ethicsLog}
-        modeUsed={result?.modeUsed}
-        fallbackReason={result?.fallbackReason}
-      />
+        {/* Right Editorial Canvas */}
+        <section className="space-y-5 xl:col-span-7">
+          <PipelineTrace
+            stages={stages}
+            citations={result?.ragCitations}
+            ethicsLog={result?.ethicsLog}
+            modeUsed={result?.modeUsed}
+            fallbackReason={result?.fallbackReason}
+          />
 
-      {/* Short input warning */}
-      {result?.needsMoreInfo && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-          <div className="font-bold">{result.needsMoreInfo.prompt}</div>
-          <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
-            {result.needsMoreInfo.questions.map((q) => (
-              <li key={q}>{q}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* Result area */}
-      {result && !result.needsMoreInfo && (
-        <div className="space-y-5">
-          {/* Action header for printing & handoff */}
-          <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#155E63]/25 bg-[#E6F4F1]/60 p-4">
-            <div>
-              <div className="text-sm font-bold text-[#155E63]">
-                《{result.lessonTitle}》融合评估与优化已完成
-              </div>
-              <div className="text-xs text-[#334155]">
-                下一步可直接带着本教案需求，到模块三自动生成配套低成本 3D 打印玩教具图纸
-              </div>
+          {result?.needsMoreInfo && (
+            <div className="atelier-card rounded-2xl border-[#B7791F]/35 bg-[#B7791F]/8 p-5 text-sm text-[#1B2A29]">
+              <div className="font-bold text-[#8E5B10]">{result.needsMoreInfo.prompt}</div>
+              <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-[#5C6B68]">
+                {result.needsMoreInfo.questions.map((q) => (
+                  <li key={q}>{q}</li>
+                ))}
+              </ul>
             </div>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#E7E2D8] bg-white px-4 py-2 text-xs font-bold text-[#1C252C] hover:bg-[#FAF8F4]"
-              >
-                <Printer className="h-4 w-4" aria-hidden="true" />
-                打印 A4 融合教案
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  onSendToToyStudio({
-                    sourceModule: 'lesson-optimizer',
-                    sourceTitle: result.lessonTitle,
-                    ageGroup: result.ageGroup,
-                    targetDomains: result.suggestedToyBrief.targetDomains,
-                    designGoal: result.suggestedToyBrief.goal,
-                    constraints: result.suggestedToyBrief.constraints,
-                    preferredMoldId: result.suggestedToyBrief.moldId
-                  })
-                }
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#D97706] px-4 py-2 text-xs font-bold text-white hover:bg-[#B45309]"
-              >
-                依据本教案生成配套 3D 玩教具图纸
-                <ArrowRight className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-          </div>
+          )}
 
-          {/* Strengths + Weaknesses + Radar */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="space-y-4 lg:col-span-6">
-              <div className="print-card rounded-2xl border border-emerald-200 bg-white p-4 shadow-xs">
-                <h3 className="flex items-center gap-2 text-sm font-bold text-emerald-800">
-                  <ThumbsUp className="h-4 w-4" aria-hidden="true" />
-                  一、原教案优点（值得保留的设计亮点）
-                </h3>
-                <ul className="mt-2.5 space-y-2 text-sm text-[#1C252C]">
-                  {result.strengths.map((s, idx) => (
-                    <li key={idx} className="flex items-start gap-2 rounded-lg bg-emerald-50/70 p-2.5">
-                      <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                      <span>{s}</span>
-                    </li>
-                  ))}
-                </ul>
+          {result && !result.needsMoreInfo && (
+            <div className="space-y-5">
+              {/* Top Action Strip */}
+              <div className="no-print atelier-card flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-3.5">
+                <div>
+                  <h3 className="font-editorial text-lg font-bold text-[#1B2A29]">
+                    《{result.lessonTitle}》
+                  </h3>
+                  <p className="text-xs text-[#5C6B68]">
+                    已完成优缺点诊断与 UDL 分层支架嵌入 · 可直接打印或推导配套 3D 玩教具
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[rgba(27,42,41,0.12)] bg-white px-3.5 text-xs font-bold text-[#1B2A29] hover:bg-[#FAF7F1]"
+                  >
+                    <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                    打印教案
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSendToToyStudio({
+                        sourceModule: 'lesson-optimizer',
+                        sourceTitle: result.lessonTitle,
+                        ageGroup: result.ageGroup,
+                        targetDomains: result.suggestedToyBrief.targetDomains,
+                        designGoal: result.suggestedToyBrief.goal,
+                        constraints: result.suggestedToyBrief.constraints,
+                        preferredMoldId: result.suggestedToyBrief.moldId
+                      })
+                    }
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#1B2A29] px-4 text-xs font-bold text-[#FFFEFB] hover:bg-[#2B403F]"
+                  >
+                    依此教案出 3D 玩教具
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
 
-              <div className="print-card rounded-2xl border border-rose-200 bg-white p-4 shadow-xs">
-                <h3 className="flex items-center gap-2 text-sm font-bold text-rose-800">
-                  <AlertCircle className="h-4 w-4" aria-hidden="true" />
-                  二、融合视角缺点与“掉队风险点”
-                </h3>
-                <ul className="mt-2.5 space-y-2.5 text-sm">
-                  {result.weaknesses.map((w, idx) => (
-                    <li key={idx} className="rounded-xl border border-rose-100 bg-rose-50/60 p-3">
-                      <div className="font-bold text-rose-900">{w.section}</div>
-                      <p className="mt-1 text-xs leading-relaxed text-[#334155]">{w.risk}</p>
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {w.affectedNeeds.map((n) => (
-                          <span
-                            key={n}
-                            className="rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-rose-700 border border-rose-200"
-                          >
-                            易受影响：{n}
-                          </span>
-                        ))}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
+              {/* Strengths & Weaknesses */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="print-card atelier-card rounded-2xl p-4">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#2D6A4F] uppercase">
+                    <ThumbsUp className="h-4 w-4" aria-hidden="true" />
+                    原教案优点（值得保留）
+                  </h4>
+                  <ul className="mt-2.5 space-y-2 text-xs leading-relaxed text-[#1B2A29]">
+                    {result.strengths.map((s, idx) => (
+                      <li key={idx} className="flex items-start gap-2 rounded-xl bg-[#2D6A4F]/6 p-2.5">
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2D6A4F]" aria-hidden="true" />
+                        <span>{s}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
 
-            <div className="lg:col-span-6">
+                <div className="print-card atelier-card rounded-2xl p-4">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#B91C1C] uppercase">
+                    <AlertCircle className="h-4 w-4" aria-hidden="true" />
+                    融合视角缺点与掉队风险
+                  </h4>
+                  <ul className="mt-2.5 space-y-2 text-xs">
+                    {result.weaknesses.map((w, idx) => (
+                      <li key={idx} className="rounded-xl bg-[#C85A32]/7 p-2.5">
+                        <div className="font-bold text-[#1B2A29]">{w.section}</div>
+                        <p className="mt-0.5 leading-relaxed text-[#5C6B68]">{w.risk}</p>
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {w.affectedNeeds.map((n) => (
+                            <span
+                              key={n}
+                              className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-[#C85A32]"
+                            >
+                              {n}
+                            </span>
+                          ))}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
               <RadarScoreCard
-                title="原教案 5 维融合适配度诊断"
-                subtitle="1–5 分评估：分数偏低维度已自动在右侧优化方案中重点补齐支架"
+                title="原教案五维融合适配度诊断"
+                subtitle="1–5 分制评估，低分环节已在下方融合教案中重点补齐低成本支架"
                 data={radarData}
                 primaryName="原教案适配度"
               />
-            </div>
-          </div>
 
-          {/* Left-Right Diff + Teacher Manual Verification */}
-          <section className="print-card rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-[#1C252C]">
-                  三、原教案 vs 优化融合教案对照（支持教师人工校验定稿）
-                </h3>
-                <p className="text-xs text-[#52606D]">
-                  保留原教案骨架，仅针对缺点嵌入 UDL 分层目标、乡村低成本材料与应急预案
-                </p>
-              </div>
-              {Object.keys(manualEdits).length > 0 && (
-                <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
-                  已完成 {Object.keys(manualEdits).length} 处教师人工校验定稿
-                </span>
-              )}
-            </div>
+              {/* Diff & Inline Teacher Calibration */}
+              <div className="print-card atelier-card rounded-3xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="font-editorial text-base font-bold text-[#1B2A29]">
+                      原教案 vs 优化融合教案对照
+                    </h4>
+                    <p className="text-xs text-[#5C6B68]">
+                      保留教师原本思路，仅按缺点逐段补齐分层目标、乡村代用材料与应急预案
+                    </p>
+                  </div>
+                  {Object.keys(manualEdits).length > 0 && (
+                    <span className="rounded-full bg-[#2D6A4F]/12 px-3 py-1 text-[11px] font-bold text-[#2D6A4F]">
+                      已人工校验定稿 {Object.keys(manualEdits).length} 处
+                    </span>
+                  )}
+                </div>
 
-            <div className="space-y-4">
-              {result.optimizedSections.map((sec, idx) => {
-                const isEditing = editingIndex === idx;
-                const editLog = manualEdits[idx];
-                return (
-                  <div key={idx} className="rounded-2xl border border-[#E7E2D8] bg-[#FAF8F4] p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h4 className="text-sm font-bold text-[#155E63]">{sec.title}</h4>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isEditing) {
-                            setEditingIndex(null);
-                          } else {
-                            setEditingIndex(idx);
-                            setEditDraft(sec.optimized);
-                          }
-                        }}
-                        className="no-print inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E7E2D8] bg-white px-2.5 text-xs font-semibold text-[#1C252C] hover:bg-[#155E63]/5"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                        {isEditing ? '取消编辑' : '人工校验微调'}
-                      </button>
-                    </div>
-
-                    <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
-                      <div className="rounded-xl border border-[#E7E2D8] bg-white p-3">
-                        <div className="mb-1 text-xs font-bold text-[#64748B]">原教案对应片段</div>
-                        <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#475569]">
-                          {sec.original}
-                        </pre>
+                {result.optimizedSections.map((sec, idx) => {
+                  const isEditing = editingIndex === idx;
+                  const editLog = manualEdits[idx];
+                  return (
+                    <div key={idx} className="atelier-card-soft rounded-2xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h5 className="text-sm font-bold text-[#1B2A29]">{sec.title}</h5>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isEditing) {
+                              setEditingIndex(null);
+                            } else {
+                              setEditingIndex(idx);
+                              setEditDraft(sec.optimized);
+                            }
+                          }}
+                          className="no-print inline-flex min-h-[32px] items-center gap-1 rounded-full border border-[rgba(27,42,41,0.12)] bg-white px-3 text-xs font-semibold text-[#1B2A29] hover:border-[#C85A32]"
+                        >
+                          <Edit3 className="h-3 w-3" aria-hidden="true" />
+                          {isEditing ? '取消' : '人工微调'}
+                        </button>
                       </div>
 
-                      <div className="rounded-xl border-l-4 border-l-emerald-600 border border-emerald-200 bg-white p-3">
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="text-xs font-bold text-emerald-800">
-                            优化后融合教案 {editLog ? '（教师已人工定稿）' : '（AI 建议）'}
-                          </span>
+                      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                        <div className="rounded-xl bg-white/80 p-3 border border-[rgba(27,42,41,0.06)]">
+                          <div className="mb-1 text-[11px] font-bold text-[#7B8885]">原教案片段</div>
+                          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#5C6B68]">
+                            {sec.original}
+                          </pre>
                         </div>
 
-                        {isEditing ? (
-                          <div className="space-y-2">
-                            <textarea
-                              rows={5}
-                              value={editDraft}
-                              onChange={(e) => setEditDraft(e.target.value)}
-                              className="w-full rounded-lg border border-[#155E63] p-2 text-xs leading-relaxed"
-                            />
-                            <button
-                              type="button"
-                              onClick={() => saveManualEdit(idx)}
-                              className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-[#155E63] px-3 py-1 text-xs font-bold text-white"
-                            >
-                              <Save className="h-3.5 w-3.5" aria-hidden="true" />
-                              保存人工校验终版
-                            </button>
+                        <div className="rounded-xl border-l-4 border-l-[#2D6A4F] bg-white p-3 border border-[#2D6A4F]/20">
+                          <div className="mb-1 text-[11px] font-bold text-[#2D6A4F]">
+                            融合优化稿 {editLog ? '· 教师已定稿' : ''}
                           </div>
-                        ) : (
-                          <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#1C252C]">
-                            {sec.optimized}
-                          </pre>
-                        )}
+
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <textarea
+                                rows={5}
+                                value={editDraft}
+                                onChange={(e) => setEditDraft(e.target.value)}
+                                className="w-full rounded-xl border border-[#2D6A4F] p-2.5 text-xs leading-relaxed"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveManualEdit(idx)}
+                                className="inline-flex min-h-[34px] items-center gap-1 rounded-full bg-[#2D6A4F] px-3.5 text-xs font-bold text-white"
+                              >
+                                <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                                保存人工终版
+                              </button>
+                            </div>
+                          ) : (
+                            <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#1B2A29]">
+                              {sec.optimized}
+                            </pre>
+                          )}
+                        </div>
                       </div>
+
+                      <div className="grid grid-cols-1 gap-2 text-xs md:grid-cols-3">
+                        <div className="rounded-xl bg-white px-3 py-2 border border-[rgba(27,42,41,0.06)]">
+                          <span className="font-bold text-[#2D6A4F]">融合支架：</span>
+                          {sec.scaffolds.join('；')}
+                        </div>
+                        <div className="rounded-xl bg-white px-3 py-2 border border-[rgba(27,42,41,0.06)]">
+                          <span className="font-bold text-[#B7791F]">乡村材料：</span>
+                          {sec.ruralMaterials}
+                        </div>
+                        <div className="rounded-xl bg-white px-3 py-2 border border-[rgba(27,42,41,0.06)]">
+                          <span className="font-bold text-[#C85A32]">突发安抚：</span>
+                          {sec.emergencyTip}
+                        </div>
+                      </div>
+
+                      {editLog && (
+                        <div className="rounded-xl bg-[#2D6A4F]/8 px-3 py-2 text-[11px] text-[#2D6A4F]">
+                          <strong>人工校准记录：</strong>已根据本班实际把 AI 建议微调为最终教案。
+                        </div>
+                      )}
                     </div>
+                  );
+                })}
 
-                    <div className="mt-3 grid grid-cols-1 gap-2 text-xs md:grid-cols-3">
-                      <div className="rounded-lg bg-white px-3 py-2 border border-[#E7E2D8]">
-                        <span className="font-bold text-[#155E63]">融合支架：</span>
-                        {sec.scaffolds.join('；')}
-                      </div>
-                      <div className="rounded-lg bg-white px-3 py-2 border border-[#E7E2D8]">
-                        <span className="font-bold text-[#D97706]">乡村低成本材料：</span>
-                        {sec.ruralMaterials}
-                      </div>
-                      <div className="rounded-lg bg-white px-3 py-2 border border-[#E7E2D8]">
-                        <span className="font-bold text-rose-700">突发应对：</span>
-                        {sec.emergencyTip}
-                      </div>
-                    </div>
-
-                    {editLog && (
-                      <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900">
-                        <strong>人工校验对比留痕：</strong> 已由教师将 AI 初稿（{editLog.before.slice(0, 32)}...）修订为本班终版（{editLog.after.slice(0, 32)}...）。
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+                <div className="rounded-xl bg-[#FAF7F1] px-3.5 py-2.5 text-[11px] text-[#5C6B68]">
+                  {result.disclaimer}
+                </div>
+              </div>
             </div>
-
-            <div className="mt-4 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] px-3.5 py-2.5 text-xs text-[#52606D]">
-              {result.disclaimer}
-            </div>
-          </section>
-        </div>
-      )}
+          )}
+        </section>
+      </div>
     </div>
   );
 };

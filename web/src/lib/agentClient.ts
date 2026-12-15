@@ -16,10 +16,12 @@ export interface ExecuteAgentParams {
   onStageEvent: (event: AgentStageEvent) => void;
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 /**
  * Runs the 4-stage pipeline preferring the backend SSE endpoint (`/api/run-module`),
  * and seamlessly falling back to the isomorphic in-browser engine on static hosting
- * or network interruption so demonstrations never crash.
+ * or network interruption with gentle stage pacing for clarity.
  */
 export async function executeAgentPipeline({
   payload,
@@ -52,7 +54,10 @@ export async function executeAgentPipeline({
     if (!contentType.includes('text/event-stream')) {
       const json = (await resp.json()) as { ok: boolean; output: AnyModuleOutput; stages: AgentStageEvent[] };
       if (!json.ok) throw new Error('Backend returned failure');
-      for (const s of json.stages ?? []) onStageEvent(s);
+      for (const s of json.stages ?? []) {
+        onStageEvent(s);
+        await sleep(120);
+      }
       return { output: json.output, stages: json.stages ?? [] };
     }
 
@@ -60,7 +65,6 @@ export async function executeAgentPipeline({
     const decoder = new TextDecoder();
     let buffer = '';
     let finalResult: { output: AnyModuleOutput; stages: AgentStageEvent[] } | null = null;
-    const collectedStages: AgentStageEvent[] = [];
 
     while (true) {
       const { value, done } = await reader.read();
@@ -81,9 +85,7 @@ export async function executeAgentPipeline({
         if (!dataLine) continue;
         const parsed = JSON.parse(dataLine);
         if (eventName === 'stage') {
-          const ev = parsed as AgentStageEvent;
-          collectedStages.push(ev);
-          onStageEvent(ev);
+          onStageEvent(parsed as AgentStageEvent);
         } else if (eventName === 'result') {
           finalResult = parsed as { output: AnyModuleOutput; stages: AgentStageEvent[] };
         } else if (eventName === 'error') {
@@ -101,13 +103,21 @@ export async function executeAgentPipeline({
   try {
     return await tryBackend();
   } catch {
-    // Pure static hosting or offline environment: run isomorphic shared engine in browser
-    return runAgentModule(payload, {
+    const collected: AgentStageEvent[] = [];
+    const res = await runAgentModule(payload, {
       llmConfig,
       customPrompts,
       customKnowledge,
-      onStageEvent
+      onStageEvent: (ev) => collected.push(ev)
     });
+
+    for (const ev of collected) {
+      onStageEvent(ev);
+      if (ev.status !== 'running') {
+        await sleep(140);
+      }
+    }
+    return res;
   }
 }
 

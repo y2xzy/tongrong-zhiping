@@ -25,6 +25,15 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    emptyOutDir: true
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          'vendor-three': ['three'],
+          'vendor-charts': ['recharts'],
+          'vendor-docs': ['mammoth', 'qrcode']
+        }
+      }
+    }
   }
 });

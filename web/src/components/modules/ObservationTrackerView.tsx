@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import frameworkData from '@shared/data/assessment_framework.json';
 import demoCases from '@shared/data/demo_cases.json';
+import { runObservationOffline } from '@shared/agent/offlineEngine';
 import type {
   AgeGroup,
   AgentStageEvent,
@@ -19,7 +20,6 @@ import {
   ArrowRight,
   BookmarkPlus,
   Check,
-  ClipboardCheck,
   Copy,
   Edit3,
   HeartHandshake,
@@ -55,6 +55,14 @@ const PLAY_ZONES: PlayZone[] = [
   '生活过渡环节'
 ];
 
+const PARTEN_STEPS = ['无所事事', '旁观', '独自游戏', '平行游戏', '联合游戏', '合作游戏'];
+
+const PRESET_NATURAL_LABELS: Record<string, string> = {
+  'obs-xiaoyu-45': '小宇 · 4岁建构区',
+  'obs-duoduo-56': '朵朵 · 5岁过渡环节',
+  'obs-lele-34': '乐乐 · 3岁半户外感统'
+};
+
 const IEP_LABELS: Array<{ key: keyof ObservationIEPPlan; title: string }> = [
   { key: 'arrivalTransition', title: '1. 入园与活动过渡' },
   { key: 'groupActivity', title: '2. 集体教学调整' },
@@ -85,6 +93,9 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
   const quickTagsByDomain = frameworkData.observationQuickTags as Record<DomainKey, string[]>;
   const domainLabels = frameworkData.domainLabels as Record<DomainKey, string>;
 
+  const [subView, setSubView] = useState<'observe' | 'archive'>('observe');
+  const [activePresetId, setActivePresetId] = useState(presets[0].id);
+
   const [childAlias, setChildAlias] = useState(presets[0].childAlias);
   const [ageGroup, setAgeGroup] = useState<AgeGroup>(presets[0].ageGroup);
   const [playZone, setPlayZone] = useState<PlayZone>(presets[0].playZone);
@@ -93,9 +104,27 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
   const [inputSource, setInputSource] = useState<'text' | 'file' | 'photo'>('text');
   const [photoDataUrl, setPhotoDataUrl] = useState<string | undefined>();
 
+  // Pre-hydrate first observation analysis cleanly
+  const [initialBoot] = useState(() => {
+    const res = runObservationOffline({
+      childAlias: presets[0].childAlias,
+      ageGroup: presets[0].ageGroup,
+      playZone: presets[0].playZone,
+      selectedTags: presets[0].selectedTags,
+      rawText: presets[0].rawText
+    });
+    const initStages: AgentStageEvent[] = [
+      { stage: 1, name: 'Stage 1 · 客观事实抽取', status: 'done', summary: res.facts[0] ?? '已完成事实清洗' },
+      { stage: 2, name: 'Stage 2 · 指南与分级检索', status: 'done', summary: `命中 ${res.citations.length} 条标准` },
+      { stage: 3, name: 'Stage 3 · 水平阶段与因材施教', status: 'done', summary: '已生成 5 环节支持方案' },
+      { stage: 4, name: 'Stage 4 · 伦理非诊断质检', status: 'done', summary: `已合规拦截 ${res.output.ethicsLog.length} 项` }
+    ];
+    return { output: res.output, stages: initStages };
+  });
+
   const [running, setRunning] = useState(false);
-  const [stages, setStages] = useState<AgentStageEvent[]>([]);
-  const [result, setResult] = useState<ObservationOutput | null>(null);
+  const [stages, setStages] = useState<AgentStageEvent[]>(initialBoot.stages);
+  const [result, setResult] = useState<ObservationOutput | null>(initialBoot.output);
   const [copiedParent, setCopiedParent] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -110,6 +139,7 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
   };
 
   const applyPreset = (p: (typeof presets)[number]) => {
+    setActivePresetId(p.id);
     setChildAlias(p.childAlias);
     setAgeGroup(p.ageGroup);
     setPlayZone(p.playZone);
@@ -117,10 +147,27 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
     setRawText(p.rawText);
     setPhotoDataUrl(undefined);
     setInputSource('text');
-    setResult(null);
-    setStages([]);
+
+    const pre = runObservationOffline(
+      {
+        childAlias: p.childAlias,
+        ageGroup: p.ageGroup,
+        playZone: p.playZone,
+        selectedTags: p.selectedTags,
+        rawText: p.rawText
+      },
+      customKnowledge
+    );
+    setResult(pre.output);
+    setStages([
+      { stage: 1, name: 'Stage 1 · 客观事实抽取', status: 'done', summary: pre.facts[0] ?? '已完成清洗' },
+      { stage: 2, name: 'Stage 2 · 指南与分级检索', status: 'done', summary: `命中 ${pre.citations.length} 条标准` },
+      { stage: 3, name: 'Stage 3 · 水平阶段与因材施教', status: 'done', summary: '已生成因材施教方案' },
+      { stage: 4, name: 'Stage 4 · 伦理非诊断质检', status: 'done', summary: `已拦截 ${pre.output.ethicsLog.length} 项` }
+    ]);
     setSavedNotice(false);
     setIepBeforeEdit(null);
+    setEditingIep(false);
   };
 
   const handleRun = async () => {
@@ -212,55 +259,112 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
       }))
     : [];
 
-  return (
-    <div className="space-y-5">
-      {/* Input Section */}
-      <section className="no-print rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7E2D8] pb-3">
-          <div className="flex items-center gap-2.5">
-            <ClipboardCheck className="h-5 w-5 text-[#155E63]" aria-hidden="true" />
-            <div>
-              <h2 className="text-lg font-bold text-[#1C252C]">
-                模块二 · 游戏观察记录分析与因材施教（课后评估追踪）
-              </h2>
-              <p className="text-xs text-[#52606D]">
-                紧扣幼儿园以游戏为主场景：分析幼儿发展水平、特殊儿童状态阶段与因材施教办法，支持前后追踪对比
-              </p>
-            </div>
-          </div>
+  const activePartenIndex = result
+    ? PARTEN_STEPS.findIndex((s) => result.partenStage.stageName.includes(s))
+    : -1;
 
-          <div className="flex flex-wrap gap-2">
-            {presets.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => applyPreset(p)}
-                className="min-h-[36px] rounded-lg border border-[#155E63]/25 bg-[#155E63]/5 px-3 py-1 text-xs font-semibold text-[#155E63] hover:bg-[#155E63]/10"
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
+  return (
+    <div className="atelier-enter space-y-5">
+      {/* Header + Segmented Switch */}
+      <div className="no-print flex flex-wrap items-end justify-between gap-3 border-b border-[rgba(27,42,41,0.08)] pb-4">
+        <div>
+          <span className="text-[11px] font-bold tracking-widest text-[#2D6A4F] uppercase">
+            课后游戏观察与持续追踪
+          </span>
+          <h2 className="font-editorial mt-0.5 text-2xl font-bold text-[#1B2A29]">
+            游戏观察记录分析与因材施教
+          </h2>
+          <p className="mt-1 text-xs text-[#5C6B68]">
+            立足幼儿园以游戏为主的保教场景：辨识幼儿发展水平与特殊儿童状态阶段，守牢非医学诊断红线
+          </p>
         </div>
 
-        <div className="mt-4 space-y-4">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-            <div>
-              <label htmlFor="child-alias" className="mb-1 block text-sm font-semibold text-[#1C252C]">
-                幼儿匿名化名（严禁填真实姓名）
-              </label>
-              <input
-                id="child-alias"
-                type="text"
-                value={childAlias}
-                onChange={(e) => setChildAlias(e.target.value)}
-                placeholder="仅填化名，如：小宇、朵朵"
-                className="w-full rounded-xl border border-[#E7E2D8] px-3.5 py-2.5 text-[15px]"
-              />
+        <div className="inline-flex rounded-full bg-[#EDE8DC] p-1">
+          <button
+            type="button"
+            aria-pressed={subView === 'observe'}
+            onClick={() => setSubView('observe')}
+            className={`min-h-[36px] rounded-full px-4 text-xs font-bold transition-all ${
+              subView === 'observe'
+                ? 'bg-[#FFFEFB] text-[#1B2A29] shadow-xs'
+                : 'text-[#5C6B68] hover:text-[#1B2A29]'
+            }`}
+          >
+            今日游戏观察
+          </button>
+          <button
+            type="button"
+            aria-pressed={subView === 'archive'}
+            onClick={() => setSubView('archive')}
+            className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-xs font-bold transition-all ${
+              subView === 'archive'
+                ? 'bg-[#FFFEFB] text-[#1B2A29] shadow-xs'
+                : 'text-[#5C6B68] hover:text-[#1B2A29]'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" aria-hidden="true" />
+            成长追踪档案 ({archives.length})
+          </button>
+        </div>
+      </div>
+
+      {subView === 'observe' ? (
+        <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-12">
+          {/* Left Observation Input */}
+          <aside className="no-print atelier-card rounded-3xl p-5 xl:sticky xl:top-6 xl:col-span-5 space-y-4">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-[#5C6B68]">园本观察样本：</span>
+              {presets.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  aria-pressed={activePresetId === p.id}
+                  onClick={() => applyPreset(p)}
+                  className={`min-h-[30px] rounded-full px-2.5 text-[11px] font-semibold ${
+                    activePresetId === p.id
+                      ? 'bg-[#1B2A29] text-[#FFFEFB]'
+                      : 'atelier-pill hover:bg-[#E4DDD0]'
+                  }`}
+                >
+                  {PRESET_NATURAL_LABELS[p.id] ?? p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="child-alias" className="mb-1 block text-xs font-bold text-[#5C6B68]">
+                  幼儿化名（不填真名）
+                </label>
+                <input
+                  id="child-alias"
+                  type="text"
+                  value={childAlias}
+                  onChange={(e) => setChildAlias(e.target.value)}
+                  className="w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-[#FFFEFB] px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label htmlFor="play-zone" className="mb-1 block text-xs font-bold text-[#5C6B68]">
+                  游戏情境
+                </label>
+                <select
+                  id="play-zone"
+                  value={playZone}
+                  onChange={(e) => setPlayZone(e.target.value as PlayZone)}
+                  className="min-h-[38px] w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-[#FFFEFB] px-2.5 py-1.5 text-sm"
+                >
+                  {PLAY_ZONES.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div>
-              <span className="mb-1 block text-sm font-semibold text-[#1C252C]">幼儿年龄段</span>
+              <span className="mb-1 block text-xs font-bold text-[#5C6B68]">年龄段</span>
               <div className="grid grid-cols-3 gap-2">
                 {(['3-4', '4-5', '5-6'] as AgeGroup[]).map((ag) => (
                   <button
@@ -268,10 +372,10 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
                     type="button"
                     aria-pressed={ageGroup === ag}
                     onClick={() => setAgeGroup(ag)}
-                    className={`min-h-[42px] rounded-xl border text-xs font-bold ${
+                    className={`min-h-[36px] rounded-xl border text-xs font-bold ${
                       ageGroup === ag
-                        ? 'border-[#155E63] bg-[#155E63] text-white'
-                        : 'border-[#E7E2D8] bg-[#FAF8F4] text-[#1C252C]'
+                        ? 'border-[#1B2A29] bg-[#1B2A29] text-white'
+                        : 'border-[rgba(27,42,41,0.1)] bg-[#FAF7F1]'
                     }`}
                   >
                     {ag}岁
@@ -280,33 +384,13 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="play-zone" className="mb-1 block text-sm font-semibold text-[#1C252C]">
-                游戏 / 保教情境
-              </label>
-              <select
-                id="play-zone"
-                value={playZone}
-                onChange={(e) => setPlayZone(e.target.value as PlayZone)}
-                className="min-h-[42px] w-full rounded-xl border border-[#E7E2D8] bg-white px-3 py-2 text-sm font-medium"
-              >
-                {PLAY_ZONES.map((z) => (
-                  <option key={z} value={z}>
-                    {z}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-3">
-            <div className="mb-2 text-xs font-bold text-[#52606D]">
-              高频游戏行为快捷点选（降低乡村教师打字负担，可多选）：
-            </div>
-            <div className="space-y-2">
+            <div className="atelier-card-soft rounded-2xl p-3 space-y-2">
+              <div className="text-[11px] font-bold text-[#5C6B68]">快捷行为勾选（减轻打字负担）</div>
               {(['language', 'social', 'emotion', 'cognition', 'sensory'] as DomainKey[]).map((dk) => (
-                <div key={dk} className="flex flex-wrap items-center gap-1.5">
-                  <span className="w-24 shrink-0 text-xs font-bold text-[#155E63]">{domainLabels[dk]}：</span>
+                <div key={dk} className="flex flex-wrap items-center gap-1">
+                  <span className="w-20 shrink-0 text-[11px] font-bold text-[#2D6A4F]">
+                    {domainLabels[dk]}
+                  </span>
                   {quickTagsByDomain[dk].map((tag) => {
                     const active = selectedTags.includes(tag);
                     return (
@@ -315,10 +399,10 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
                         type="button"
                         aria-pressed={active}
                         onClick={() => toggleTag(tag)}
-                        className={`min-h-[32px] rounded-full border px-2.5 py-0.5 text-xs font-medium ${
+                        className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
                           active
-                            ? 'border-[#155E63] bg-[#155E63] text-white'
-                            : 'border-[#E7E2D8] bg-white text-[#1C252C]'
+                            ? 'border-[#2D6A4F] bg-[#2D6A4F] text-white'
+                            : 'border-[rgba(27,42,41,0.1)] bg-white text-[#1B2A29]'
                         }`}
                       >
                         {tag}
@@ -328,343 +412,368 @@ export const ObservationTrackerView: React.FC<ObservationTrackerViewProps> = ({
                 </div>
               ))}
             </div>
-          </div>
 
-          <PhotoTextInput
-            label="游戏观察记录（大白话输入、拍照传纸质观察便签或传 Word）"
-            placeholder="请用大白话写下刚刚游戏中看到的情况（持续多久、孩子说了/做了什么、同伴反应）..."
-            value={rawText}
-            onChange={(next, src) => {
-              setRawText(next);
-              setInputSource(src);
-            }}
-            sceneHint="observation"
-            photoDataUrl={photoDataUrl}
-            onPhotoChange={setPhotoDataUrl}
-          />
+            <PhotoTextInput
+              label="游戏观察手记"
+              placeholder="用大白话写下刚刚看到的幼儿游戏行为..."
+              value={rawText}
+              onChange={(next, src) => {
+                setRawText(next);
+                setInputSource(src);
+              }}
+              sceneHint="observation"
+              photoDataUrl={photoDataUrl}
+              onPhotoChange={setPhotoDataUrl}
+            />
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-xs font-medium text-rose-700">
-              教育伦理承诺：严禁采集真实姓名/身份证/人脸；绝不输出任何临床医学诊断词。
-            </span>
             <button
               type="button"
               disabled={running}
               onClick={handleRun}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#155E63] px-6 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-[#0F494D] disabled:opacity-60"
+              className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-[#C85A32] px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-[#AE4925] disabled:opacity-60"
             >
               {running ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  正在分析发展水平与因材施教策略...
+                  正在研判状态阶段与因材施教...
                 </>
               ) : (
                 <>
                   <Sparkles className="h-4 w-4" aria-hidden="true" />
-                  开始游戏观察评估与因材施教生成
+                  重新分析发展水平与支持策略
                 </>
               )}
             </button>
-          </div>
-        </div>
-      </section>
+          </aside>
 
-      <PipelineTrace
-        stages={stages}
-        citations={result?.ragCitations}
-        ethicsLog={result?.ethicsLog}
-        modeUsed={result?.modeUsed}
-        fallbackReason={result?.fallbackReason}
-      />
+          {/* Right Analysis Canvas */}
+          <section className="space-y-5 xl:col-span-7">
+            <PipelineTrace
+              stages={stages}
+              citations={result?.ragCitations}
+              ethicsLog={result?.ethicsLog}
+              modeUsed={result?.modeUsed}
+              fallbackReason={result?.fallbackReason}
+            />
 
-      {result?.needsMoreInfo && (
-        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-          <div className="font-bold">{result.needsMoreInfo.prompt}</div>
-          <ul className="mt-2 list-inside list-disc space-y-1 text-xs">
-            {result.needsMoreInfo.questions.map((q) => (
-              <li key={q}>{q}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {result && !result.needsMoreInfo && (
-        <div className="space-y-5">
-          {/* Tier Banner & Actions */}
-          <div
-            className={`print-card rounded-2xl border p-4 ${
-              result.supportTier === 3
-                ? 'border-rose-300 bg-rose-50'
-                : result.supportTier === 2
-                  ? 'border-amber-300 bg-amber-50'
-                  : 'border-emerald-300 bg-emerald-50'
-            }`}
-          >
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full bg-white px-3 py-0.5 text-xs font-bold text-[#1C252C] border border-[#E7E2D8]">
-                    {result.childAlias} · {result.ageGroup}岁 · {result.playZone}
-                  </span>
-                  <span className="text-sm font-extrabold text-[#1C252C]">{result.tierLabel}</span>
-                </div>
-                <p className="mt-2 text-sm leading-relaxed text-[#1C252C]">{result.stateAndStageSummary}</p>
-              </div>
-
-              <div className="no-print flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={handleSaveToArchive}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#155E63] bg-white px-3.5 py-1.5 text-xs font-bold text-[#155E63] hover:bg-[#155E63]/5"
-                >
-                  <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
-                  {savedNotice ? '已存入下方成长档案' : '存入课后追踪档案'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#E7E2D8] bg-white px-3.5 py-1.5 text-xs font-bold text-[#1C252C]"
-                >
-                  <Printer className="h-4 w-4" aria-hidden="true" />
-                  打印 A4 支持单
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onSendToToyStudio({
-                      sourceModule: 'observation-tracker',
-                      sourceTitle: `${result.childAlias}（${result.playZone}观察追踪）`,
-                      ageGroup: result.ageGroup,
-                      targetDomains: result.suggestedToyBrief.targetDomains,
-                      designGoal: result.suggestedToyBrief.goal,
-                      constraints: result.suggestedToyBrief.constraints,
-                      preferredMoldId: result.suggestedToyBrief.moldId
-                    })
-                  }
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#D97706] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#B45309]"
-                >
-                  按观察状态微调 3D 玩教具
-                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-
-            {result.ethicsLog.length > 0 && (
-              <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs text-rose-800">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-rose-600" aria-hidden="true" />
-                <span>
-                  <strong>伦理护栏已介入：</strong> 已自动拦截并合规替换 {result.ethicsLog.length} 处临床医学诊断相关词（可在上方追踪栏展开查看完整修改前后日志）。
-                </span>
+            {result?.needsMoreInfo && (
+              <div className="atelier-card rounded-2xl border-[#B7791F]/35 bg-[#B7791F]/8 p-5 text-sm">
+                <div className="font-bold text-[#8E5B10]">{result.needsMoreInfo.prompt}</div>
+                <ul className="mt-2 list-inside list-disc space-y-1 text-xs text-[#5C6B68]">
+                  {result.needsMoreInfo.questions.map((q) => (
+                    <li key={q}>{q}</li>
+                  ))}
+                </ul>
               </div>
             )}
-          </div>
 
-          {/* Radar + Strengths & Parten */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="lg:col-span-6">
-              <RadarScoreCard
-                title="五维发展水平雷达图"
-                subtitle="1–5 分制，分数较低的领域即班级优先融合支持方向"
-                data={(['language', 'social', 'emotion', 'cognition', 'sensory'] as DomainKey[]).map((k) => ({
-                  dimension: domainLabels[k],
-                  score: result.radarScores[k]
-                }))}
-                primaryName={`${result.childAlias} 当前发展水平`}
-              />
-            </div>
+            {result && !result.needsMoreInfo && (
+              <div className="space-y-5">
+                {/* Summary Banner */}
+                <div className="print-card atelier-card rounded-3xl p-5 space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded-full bg-[#EDE8DC] px-3 py-0.5 text-xs font-bold text-[#1B2A29]">
+                          {result.childAlias} · {result.ageGroup}岁 · {result.playZone}
+                        </span>
+                        <span
+                          className={`rounded-full px-3 py-0.5 text-xs font-bold ${
+                            result.supportTier === 3
+                              ? 'bg-[#B91C1C]/12 text-[#B91C1C]'
+                              : result.supportTier === 2
+                                ? 'bg-[#B7791F]/15 text-[#8E5B10]'
+                                : 'bg-[#2D6A4F]/12 text-[#2D6A4F]'
+                          }`}
+                        >
+                          {result.tierLabel}
+                        </span>
+                      </div>
+                      <p className="mt-2.5 text-sm leading-relaxed text-[#1B2A29]">
+                        {result.stateAndStageSummary}
+                      </p>
+                    </div>
 
-            <div className="space-y-4 lg:col-span-6">
-              <div className="print-card rounded-2xl border border-[#E7E2D8] bg-white p-4 shadow-xs">
-                <h3 className="text-sm font-bold text-[#155E63]">
-                  帕滕社会性游戏阶段：{result.partenStage.stageName}
-                </h3>
-                <p className="mt-1 text-xs leading-relaxed text-[#334155]">{result.partenStage.explanation}</p>
+                    <div className="no-print flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveToArchive}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#2D6A4F] bg-white px-3.5 text-xs font-bold text-[#2D6A4F] hover:bg-[#2D6A4F]/8"
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        {savedNotice ? '已存入成长档案' : '存入档案'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => window.print()}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[rgba(27,42,41,0.12)] bg-white px-3.5 text-xs font-bold text-[#1B2A29]"
+                      >
+                        <Printer className="h-3.5 w-3.5" aria-hidden="true" />
+                        打印支持单
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSendToToyStudio({
+                            sourceModule: 'observation-tracker',
+                            sourceTitle: `${result.childAlias}（${result.playZone}观察）`,
+                            ageGroup: result.ageGroup,
+                            targetDomains: result.suggestedToyBrief.targetDomains,
+                            designGoal: result.suggestedToyBrief.goal,
+                            constraints: result.suggestedToyBrief.constraints,
+                            preferredMoldId: result.suggestedToyBrief.moldId
+                          })
+                        }
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#1B2A29] px-3.5 text-xs font-bold text-white"
+                      >
+                        定制 3D 玩教具
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
 
-                <h4 className="mt-3 text-xs font-bold text-emerald-800">幼儿优势闪光点（学习故事视角）</h4>
-                <ul className="mt-1.5 list-inside list-disc space-y-1 text-xs text-[#1C252C]">
-                  {result.childStrengths.map((s, i) => (
-                    <li key={i}>{s}</li>
-                  ))}
-                </ul>
-
-                <h4 className="mt-3 text-xs font-bold text-[#52606D]">客观轶事事实清洗</h4>
-                <ul className="mt-1 space-y-1 text-xs text-[#475569]">
-                  {result.objectiveFacts.map((f, i) => (
-                    <li key={i}>{f}</li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-          </div>
-
-          {/* 5-segment IEP + Manual Verification */}
-          <section className="print-card rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-[#1C252C]">
-                  一日生活五环节 · 因材施教融合支持方案（简化版 IEP）
-                </h3>
-                <p className="text-xs text-[#52606D]">
-                  全部采用大白话可实操建议，明天进班即可使用；支持教师人工修订定稿
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  if (editingIep) {
-                    setEditingIep(false);
-                  } else {
-                    setIepDraft({ ...result.iepPlan });
-                    setEditingIep(true);
-                  }
-                }}
-                className="no-print inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] px-3 py-1.5 text-xs font-semibold text-[#1C252C]"
-              >
-                <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                {editingIep ? '取消修订' : '教师人工校验微调'}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-              {IEP_LABELS.map(({ key, title }) => (
-                <div key={key} className="rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-3.5">
-                  <div className="text-xs font-bold text-[#155E63]">{title}</div>
-                  {editingIep && iepDraft ? (
-                    <textarea
-                      rows={4}
-                      value={iepDraft[key]}
-                      onChange={(e) => setIepDraft({ ...iepDraft, [key]: e.target.value })}
-                      className="mt-1.5 w-full rounded-lg border border-[#155E63] bg-white p-2 text-xs leading-relaxed"
-                    />
-                  ) : (
-                    <p className="mt-1.5 text-xs leading-relaxed text-[#1C252C]">{result.iepPlan[key]}</p>
+                  {result.ethicsLog.length > 0 && (
+                    <div className="flex items-center gap-2 rounded-xl border border-[#C85A32]/25 bg-[#C85A32]/6 px-3.5 py-2 text-xs text-[#8E3C1D]">
+                      <ShieldAlert className="h-4 w-4 shrink-0 text-[#C85A32]" aria-hidden="true" />
+                      <span>
+                        <strong>教育伦理护栏已生效：</strong> 已自动拦截并改写 {result.ethicsLog.length} 处医学诊断词，严格保持教育观察立场。
+                      </span>
+                    </div>
                   )}
                 </div>
-              ))}
-            </div>
 
-            {editingIep && iepDraft && (
-              <div className="mt-3 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIepBeforeEdit(iepBeforeEdit ?? result.iepPlan);
-                    setResult({ ...result, iepPlan: iepDraft });
-                    setEditingIep(false);
-                  }}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#155E63] px-4 py-2 text-xs font-bold text-white"
-                >
-                  <Save className="h-4 w-4" aria-hidden="true" />
-                  保存人工校验终版
-                </button>
-              </div>
-            )}
+                {/* Parten 6-stage ladder + Strengths */}
+                <div className="print-card atelier-card rounded-3xl p-5 space-y-4">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-editorial text-base font-bold text-[#1B2A29]">
+                        帕滕社会性游戏发展阶梯定位
+                      </h3>
+                      <span className="rounded-full bg-[#2D6A4F]/12 px-3 py-0.5 text-xs font-bold text-[#2D6A4F]">
+                        {result.partenStage.stageName}
+                      </span>
+                    </div>
 
-            {iepBeforeEdit && (
-              <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
-                <strong>AI 初稿 vs 教师人工校验终版对比留痕：</strong> 教师已结合本班具体环境完成个性化校准，已保存为最终可执行版本。
+                    <div className="mt-3 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+                      {PARTEN_STEPS.map((step, idx) => {
+                        const isCurrent = idx === activePartenIndex;
+                        const isPassed = activePartenIndex >= 0 && idx < activePartenIndex;
+                        return (
+                          <div
+                            key={step}
+                            className={`rounded-xl px-2 py-2 text-center text-[11px] font-bold transition-all ${
+                              isCurrent
+                                ? 'bg-[#C85A32] text-white shadow-xs'
+                                : isPassed
+                                  ? 'bg-[#2D6A4F]/15 text-[#2D6A4F]'
+                                  : 'bg-[#FAF7F1] text-[#8B9794]'
+                            }`}
+                          >
+                            {idx + 1}. {step}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-2.5 text-xs leading-relaxed text-[#5C6B68]">
+                      {result.partenStage.explanation}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 border-t border-[rgba(27,42,41,0.08)] pt-3 md:grid-cols-2">
+                    <div>
+                      <h4 className="text-xs font-bold text-[#2D6A4F]">幼儿优势闪光点</h4>
+                      <ul className="mt-1.5 list-inside list-disc space-y-1 text-xs text-[#1B2A29]">
+                        {result.childStrengths.map((s, i) => (
+                          <li key={i}>{s}</li>
+                        ))}
+                      </ul>
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-[#5C6B68]">客观轶事记录洗练</h4>
+                      <ul className="mt-1.5 space-y-1 text-xs text-[#5C6B68]">
+                        {result.objectiveFacts.map((f, i) => (
+                          <li key={i}>{f}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+
+                <RadarScoreCard
+                  title="五维发展水平雷达图"
+                  subtitle="1–5 分制评估，识别需要班级支架支持的发展方向"
+                  data={(['language', 'social', 'emotion', 'cognition', 'sensory'] as DomainKey[]).map((k) => ({
+                    dimension: domainLabels[k],
+                    score: result.radarScores[k]
+                  }))}
+                  primaryName={`${result.childAlias} 当前评估`}
+                />
+
+                {/* 5-segment IEP */}
+                <section className="print-card atelier-card rounded-3xl p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-editorial text-base font-bold text-[#1B2A29]">
+                        一日生活五环节 · 因材施教策略（简化 IEP）
+                      </h3>
+                      <p className="text-xs text-[#5C6B68]">明天进班就能照做，支持教师人工微调</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingIep) {
+                          setEditingIep(false);
+                        } else {
+                          setIepDraft({ ...result.iepPlan });
+                          setEditingIep(true);
+                        }
+                      }}
+                      className="no-print inline-flex min-h-[34px] items-center gap-1 rounded-full border border-[rgba(27,42,41,0.12)] bg-white px-3 text-xs font-semibold"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
+                      {editingIep ? '取消' : '人工微调'}
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                    {IEP_LABELS.map(({ key, title }) => (
+                      <div key={key} className="atelier-card-soft rounded-2xl p-3.5">
+                        <div className="text-xs font-bold text-[#2D6A4F]">{title}</div>
+                        {editingIep && iepDraft ? (
+                          <textarea
+                            rows={4}
+                            value={iepDraft[key]}
+                            onChange={(e) => setIepDraft({ ...iepDraft, [key]: e.target.value })}
+                            className="mt-1.5 w-full rounded-xl border border-[#2D6A4F] bg-white p-2 text-xs leading-relaxed"
+                          />
+                        ) : (
+                          <p className="mt-1.5 text-xs leading-relaxed text-[#1B2A29]">{result.iepPlan[key]}</p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+
+                  {editingIep && iepDraft && (
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIepBeforeEdit(iepBeforeEdit ?? result.iepPlan);
+                          setResult({ ...result, iepPlan: iepDraft });
+                          setEditingIep(false);
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full bg-[#2D6A4F] px-4 text-xs font-bold text-white"
+                      >
+                        <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                        保存人工校验终版
+                      </button>
+                    </div>
+                  )}
+
+                  {iepBeforeEdit && (
+                    <div className="rounded-xl bg-[#2D6A4F]/8 px-3 py-2 text-xs text-[#2D6A4F]">
+                      已保留教师人工校准终版，可随档案与佐证材料包一并导出。
+                    </div>
+                  )}
+                </section>
+
+                {/* Parent Letter & Referral */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div className="print-card atelier-card rounded-2xl border-l-4 border-l-[#C85A32] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#C85A32]">
+                        <HeartHandshake className="h-4 w-4" aria-hidden="true" />
+                        温和家园沟通参考信笺
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={copyParentScript}
+                        className="no-print inline-flex min-h-[30px] items-center gap-1 rounded-full bg-[#FAF7F1] px-2.5 text-xs font-semibold text-[#1B2A29]"
+                      >
+                        {copiedParent ? <Check className="h-3 w-3 text-[#2D6A4F]" /> : <Copy className="h-3 w-3" />}
+                        {copiedParent ? '已复制' : '复制话术'}
+                      </button>
+                    </div>
+                    <p className="mt-2.5 rounded-xl bg-[#FAF7F1] p-3 text-xs leading-relaxed text-[#1B2A29]">
+                      {result.parentScript}
+                    </p>
+                  </div>
+
+                  <div className="print-card atelier-card rounded-2xl p-4 space-y-2">
+                    <h3 className="text-sm font-bold text-[#B7791F]">转介与非临床观察边界说明</h3>
+                    <p className="text-xs leading-relaxed text-[#1B2A29]">{result.referralNotice}</p>
+                    <div className="rounded-xl bg-[#FAF7F1] px-3 py-2 text-[11px] text-[#5C6B68]">
+                      {result.disclaimer}
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </section>
-
-          {/* Parent Script + Referral + Disclaimer */}
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="print-card rounded-2xl border border-[#E7E2D8] bg-white p-4 shadow-xs">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#155E63]">
-                  <HeartHandshake className="h-4 w-4" aria-hidden="true" />
-                  温和家园沟通参考话术（不贴标签）
-                </h3>
-                <button
-                  type="button"
-                  onClick={copyParentScript}
-                  className="no-print inline-flex min-h-[32px] items-center gap-1 rounded-lg border border-[#E7E2D8] px-2.5 text-xs font-semibold text-[#1C252C]"
-                >
-                  {copiedParent ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                  {copiedParent ? '已复制' : '一键复制'}
-                </button>
-              </div>
-              <p className="mt-2 rounded-xl bg-[#FAF8F4] p-3 text-xs leading-relaxed text-[#1C252C]">
-                {result.parentScript}
-              </p>
-            </div>
-
-            <div className="print-card rounded-2xl border border-[#E7E2D8] bg-white p-4 shadow-xs space-y-2">
-              <h3 className="text-sm font-bold text-[#D97706]">专业转介建议与教育伦理免责声明</h3>
-              <p className="text-xs leading-relaxed text-[#1C252C]">{result.referralNotice}</p>
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-medium text-rose-900">
-                {result.disclaimer}
-              </div>
-            </div>
-          </div>
         </div>
-      )}
-
-      {/* Longitudinal Archive & Before/After Comparison */}
-      <section className="print-card rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E7E2D8] pb-3">
-          <div className="flex items-center gap-2">
-            <History className="h-5 w-5 text-[#155E63]" aria-hidden="true" />
+      ) : (
+        /* Archive Longitudinal Comparison Tab */
+        <section className="print-card atelier-card rounded-3xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgba(27,42,41,0.08)] pb-4">
             <div>
-              <h3 className="text-base font-bold text-[#1C252C]">
-                课后成长追踪档案（同一化名幼儿多次观察自动叠图对比）
+              <h3 className="font-editorial text-lg font-bold text-[#1B2A29]">
+                匿名幼儿长期发展追踪档案
               </h3>
-              <p className="text-xs text-[#52606D]">
-                已内置「小宇 9 月初评 → 11 月复评」示范追踪记录，可点击上方“存入课后追踪档案”持续累积
+              <p className="text-xs text-[#5C6B68]">
+                同一化名幼儿累计两次及以上观察记录时，自动叠加绘制前后变化曲线
               </p>
             </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            {archiveAliases.map((alias) => (
-              <button
-                key={alias}
-                type="button"
-                aria-pressed={activeArchiveAlias === alias}
-                onClick={() => setActiveArchiveAlias(alias)}
-                className={`min-h-[34px] rounded-full border px-3 py-1 text-xs font-bold ${
-                  activeArchiveAlias === alias
-                    ? 'border-[#155E63] bg-[#155E63] text-white'
-                    : 'border-[#E7E2D8] bg-[#FAF8F4] text-[#1C252C]'
-                }`}
-              >
-                {alias}（{archives.filter((a) => a.childAlias === alias).length} 次记录）
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {latestRecord && (
-          <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <div className="lg:col-span-7">
-              <RadarScoreCard
-                title={`${activeArchiveAlias} · 成长追踪发展对比`}
-                subtitle={
-                  prevRecord
-                    ? `对比 ${prevRecord.dateLabel} 与 ${latestRecord.dateLabel} 五维变化`
-                    : `当前记录：${latestRecord.dateLabel}（再存入 1 次即可生成前后对比曲线）`
-                }
-                data={archiveRadarData}
-                primaryName={latestRecord.dateLabel}
-                compareName={prevRecord?.dateLabel}
-              />
-            </div>
-            <div className="space-y-2.5 lg:col-span-5">
-              {selectedChildRecords.map((rec) => (
-                <div key={rec.id} className="rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-3">
-                  <div className="flex items-center justify-between text-xs font-bold text-[#155E63]">
-                    <span>{rec.dateLabel}</span>
-                    <span>
-                      {rec.playZone} · {rec.partenStageName}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs leading-relaxed text-[#334155]">{rec.summary}</p>
-                </div>
+            <div className="flex flex-wrap gap-2">
+              {archiveAliases.map((alias) => (
+                <button
+                  key={alias}
+                  type="button"
+                  aria-pressed={activeArchiveAlias === alias}
+                  onClick={() => setActiveArchiveAlias(alias)}
+                  className={`min-h-[36px] rounded-full px-4 text-xs font-bold ${
+                    activeArchiveAlias === alias
+                      ? 'bg-[#1B2A29] text-white'
+                      : 'atelier-pill hover:bg-[#E4DDD0]'
+                  }`}
+                >
+                  {alias}（{archives.filter((a) => a.childAlias === alias).length} 次）
+                </button>
               ))}
             </div>
           </div>
-        )}
-      </section>
+
+          {latestRecord && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <div className="lg:col-span-7">
+                <RadarScoreCard
+                  title={`${activeArchiveAlias} · 前后阶段变化雷达对比`}
+                  subtitle={
+                    prevRecord
+                      ? `对照 ${prevRecord.dateLabel} 与 ${latestRecord.dateLabel}`
+                      : `当前记录：${latestRecord.dateLabel}`
+                  }
+                  data={archiveRadarData}
+                  primaryName={latestRecord.dateLabel}
+                  compareName={prevRecord?.dateLabel}
+                />
+              </div>
+              <div className="space-y-3 lg:col-span-5">
+                {selectedChildRecords.map((rec) => (
+                  <div key={rec.id} className="atelier-card-soft rounded-2xl p-4">
+                    <div className="flex items-center justify-between text-xs font-bold text-[#2D6A4F]">
+                      <span>{rec.dateLabel}</span>
+                      <span>
+                        {rec.playZone} · {rec.partenStageName}
+                      </span>
+                    </div>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[#1B2A29]">{rec.summary}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 };

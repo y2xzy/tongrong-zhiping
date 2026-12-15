@@ -2,24 +2,30 @@
 
 @layer base {
   :root {
-    --color-bg: #FAF8F4;
-    --color-card: #FFFFFF;
-    --color-border: #E7E2D8;
-    --color-primary: #155E63;
-    --color-primary-hover: #0F494D;
-    --color-amber: #D97706;
-    --color-safe: #059669;
-    --color-danger: #DC2626;
-    --color-text: #1C252C;
-    --color-muted: #52606D;
+    --atelier-paper: #F5F2EB;
+    --atelier-surface: #FFFEFB;
+    --atelier-oat: #EDE8DC;
+    --atelier-ink: #1B2A29;
+    --atelier-muted: #5C6B68;
+    --atelier-terracotta: #C85A32;
+    --atelier-terracotta-hover: #AE4925;
+    --atelier-moss: #2D6A4F;
+    --atelier-gold: #B7791F;
+    --atelier-crimson: #B91C1C;
+    --atelier-hairline: rgba(27, 42, 41, 0.085);
   }
 
   body {
     font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
-    background-color: var(--color-bg);
-    color: var(--color-text);
+    background-color: var(--atelier-paper);
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(200, 90, 50, 0.045) 0%, transparent 38%),
+      radial-gradient(circle at 88% 16%, rgba(45, 106, 79, 0.045) 0%, transparent 42%),
+      url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='120' height='120' filter='url(%23n)' opacity='0.025'/%3E%3C/svg%3E");
+    color: var(--atelier-ink);
     font-size: 15px;
-    line-height: 1.6;
+    line-height: 1.65;
+    letter-spacing: 0.01em;
   }
 
   button,
@@ -31,9 +37,77 @@
   input:focus-visible,
   textarea:focus-visible,
   select:focus-visible {
-    outline: 2px solid #155E63;
+    outline: 2px solid var(--atelier-terracotta);
     outline-offset: 2px;
   }
+}
+
+.font-editorial {
+  font-family: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.atelier-card {
+  background-color: var(--atelier-surface);
+  border: 1px solid var(--atelier-hairline);
+  box-shadow:
+    0 1px 2px rgba(27, 42, 41, 0.03),
+    0 10px 28px -10px rgba(27, 42, 41, 0.06);
+}
+
+.atelier-card-soft {
+  background-color: #FAF7F1;
+  border: 1px solid var(--atelier-hairline);
+}
+
+.atelier-pill {
+  background-color: var(--atelier-oat);
+  color: var(--atelier-ink);
+  border: 1px solid rgba(27, 42, 41, 0.06);
+}
+
+.atelier-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: #DFD8CA;
+}
+
+.atelier-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: #1B2A29;
+  border: 2.5px solid #FFFEFB;
+  box-shadow: 0 2px 6px rgba(27, 42, 41, 0.28);
+  cursor: pointer;
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+
+.atelier-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+  background: #C85A32;
+}
+
+@keyframes atelierFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.atelier-enter {
+  animation: atelierFadeUp 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -47,21 +121,19 @@
 @media print {
   body {
     background: #FFFFFF !important;
+    background-image: none !important;
     color: #000000 !important;
-    font-size: 12pt !important;
+    font-size: 11.5pt !important;
   }
 
   .no-print {
     display: none !important;
   }
 
-  .print-only {
-    display: block !important;
-  }
-
   .print-card {
     border: 1px solid #CBD5E1 !important;
     box-shadow: none !important;
+    background: #FFFFFF !important;
     break-inside: avoid;
   }
 }

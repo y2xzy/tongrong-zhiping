@@ -55,9 +55,9 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
         return;
       }
       onUpdateKnowledge([...parsed, ...customKnowledge]);
-      setUploadMsg(`已成功解析《${file.name}》，新增 ${parsed.length} 条园本知识库并实时生效于本地 RAG 检索！`);
+      setUploadMsg(`已导入《${file.name}》，新增 ${parsed.length} 条园本知识库并实时生效。`);
     } catch {
-      setUploadMsg('读取知识库文件失败，请上传 .json / .txt / .md 文件。');
+      setUploadMsg('读取失败，请上传 .json / .txt / .md 文件。');
     } finally {
       e.target.value = '';
     }
@@ -65,54 +65,54 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
 
   const handleExportEvidencePackage = () => {
     const lines: string[] = [
-      '# 「童融智评」AI 应用场景创新大赛 · 实操佐证材料包',
+      '# 「童融智评」提示词配置、知识库与交互佐证包',
       '',
       `> 导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-      `> 当前推理底座：${llmConfig.mode === 'live' ? `${llmConfig.model} (${llmConfig.baseUrl})` : '同构本地高仿真演示引擎（支持一键切换 DeepSeek 在线推理）'}`,
-      `> 当前知识库规模：内置权威条目 ${baseCount} 条 + 自定义上传 ${customKnowledge.length} 条`,
+      `> 推理底座：${llmConfig.mode === 'live' ? `${llmConfig.model} (${llmConfig.baseUrl})` : '园本离线循证引擎（支持切换 DeepSeek 在线推理）'}`,
+      `> 知识库条目：权威内置 ${baseCount} 条 + 自定义上传 ${customKnowledge.length} 条`,
       '',
       '---',
       '',
-      '## 一、三大核心模块系统提示词原文（提示词设计佐证）',
+      '## 一、三大模块系统提示词原文',
       '',
-      '### 1. 模块一：融合教案评估与优化 System Prompt',
+      '### 1. 模块一：融合教案评估与优化',
       '```text',
       customPrompts['lesson-optimizer'],
       '```',
       '',
-      '### 2. 模块二：游戏观察记录分析与因材施教 System Prompt',
+      '### 2. 模块二：游戏观察记录分析与因材施教',
       '```text',
       customPrompts['observation-tracker'],
       '```',
       '',
-      '### 3. 模块三：玩教具方案与 3D 打印图纸生成 System Prompt',
+      '### 3. 模块三：玩教具方案与 3D 打印图纸生成',
       '```text',
       customPrompts['toy-3d-studio'],
       '```',
       '',
       '---',
       '',
-      '## 二、自定义上传知识库记录（文件上传与智能体配置佐证）',
+      '## 二、自定义上传园本知识库记录',
       ''
     ];
 
     if (customKnowledge.length === 0) {
-      lines.push('（本次会话暂未额外上传自定义文件，使用内置《3-6 岁指南》+ UDL + GB 6675.2 权威库）');
+      lines.push('（当前使用内置《3-6 岁指南》+ UDL + GB 6675.2 权威库）');
     } else {
       customKnowledge.slice(0, 15).forEach((k) => {
         lines.push(`- **[${k.id}] ${k.title}**（来源：${k.source}）：${k.content}`);
       });
     }
 
-    lines.push('', '---', '', '## 三、工具交互与四阶段执行轨迹记录', '');
+    lines.push('', '---', '', '## 三、工具交互与四阶段执行轨迹', '');
     if (interactionLogs.length === 0) {
-      lines.push('（尚无交互轨迹，请先在三大模块运行一次评估后再次导出）');
+      lines.push('（尚无交互轨迹，可在工作台运行评估后再次导出）');
     } else {
       interactionLogs.forEach((log, idx) => {
         lines.push(`### 交互 #${idx + 1} · [${log.timestamp}] ${log.module} (${log.modeUsed})`);
         lines.push(`- 输入摘要：${log.inputPreview}`);
-        lines.push(`- 知识库命中条款：${log.citationIds.join(', ') || '无'}`);
-        lines.push(`- 伦理合规拦截数：${log.ethicsCount}`);
+        lines.push(`- 检索命中：${log.citationIds.join(', ') || '无'}`);
+        lines.push(`- 伦理合规拦截：${log.ethicsCount} 项`);
         log.stages.forEach((st) => {
           lines.push(`  - ${st.name} [${st.status}]: ${st.summary}`);
         });
@@ -130,67 +130,66 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header & Evidence Export */}
-      <section className="rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <SlidersHorizontal className="h-5 w-5 text-[#155E63]" aria-hidden="true" />
-            <div>
-              <h2 className="text-lg font-bold text-[#1C252C]">
-                智能体配置、提示词工坊与实操佐证导出
-              </h2>
-              <p className="text-xs text-[#52606D]">
-                专为琼台大赛第 3 页 5 大必查环节设计：提示词设计、文件上传处理、智能体配置与一键导出交互佐证包
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="min-h-[40px] rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] px-3.5 text-xs font-bold text-[#1C252C]"
-            >
-              配置 DeepSeek / 作品二维码
-            </button>
-            <button
-              type="button"
-              onClick={handleExportEvidencePackage}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#155E63] px-4 text-xs font-bold text-white hover:bg-[#0F494D]"
-            >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              一键导出《实操佐证材料包.md》
-            </button>
-          </div>
+    <div className="atelier-enter space-y-5">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[rgba(27,42,41,0.08)] pb-4">
+        <div>
+          <span className="text-[11px] font-bold tracking-widest text-[#5C6B68] uppercase">
+            教研配置与可溯源工作台
+          </span>
+          <h2 className="font-editorial mt-0.5 text-2xl font-bold text-[#1B2A29]">
+            提示词与园本知识库工坊
+          </h2>
+          <p className="mt-1 text-xs text-[#5C6B68]">
+            透明编辑三大核心模块系统提示词、导入园本观察量表文档，并一键归档交互佐证包
+          </p>
         </div>
-      </section>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Prompt Studio */}
-        <section className="rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs lg:col-span-7 space-y-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[rgba(27,42,41,0.12)] bg-white px-4 text-xs font-bold text-[#1B2A29]"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-[#C85A32]" aria-hidden="true" />
+            DeepSeek 与二维码
+          </button>
+          <button
+            type="button"
+            onClick={handleExportEvidencePackage}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#1B2A29] px-4 text-xs font-bold text-white hover:bg-[#2C4240]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            导出佐证材料包 (.MD)
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section className="atelier-card rounded-3xl p-5 lg:col-span-7 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-[#1C252C]">1. 三大模块系统提示词（可编辑并即时生效）</h3>
+            <h3 className="font-editorial text-base font-bold text-[#1B2A29]">
+              系统提示词原文（修改即刻生效）
+            </h3>
             <button
               type="button"
               onClick={() => {
                 onUpdatePrompts({ ...DEFAULT_SYSTEM_PROMPTS });
-                setSavedToast('已恢复默认专家系统提示词');
+                setSavedToast('已恢复专家默认提示词');
                 setTimeout(() => setSavedToast(''), 2000);
               }}
-              className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[#E7E2D8] px-2.5 text-xs font-semibold text-[#52606D]"
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-[rgba(27,42,41,0.12)] bg-white px-3 text-xs font-semibold text-[#5C6B68]"
             >
-              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              恢复默认提示词
+              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              恢复默认
             </button>
           </div>
 
           <div className="flex flex-wrap gap-2">
             {(
               [
-                ['lesson-optimizer', '模块一：教案优化提示词'],
-                ['observation-tracker', '模块二：观察与因材施教提示词'],
-                ['toy-3d-studio', '模块三：3D 玩教具生成提示词']
+                ['lesson-optimizer', '模块一 · 融合教案'],
+                ['observation-tracker', '模块二 · 观察与因材施教'],
+                ['toy-3d-studio', '模块三 · 3D 玩教具']
               ] as Array<[keyof CustomPromptMap, string]>
             ).map(([id, label]) => (
               <button
@@ -198,10 +197,8 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
                 type="button"
                 aria-pressed={activeTab === id}
                 onClick={() => setActiveTab(id)}
-                className={`min-h-[36px] rounded-lg border px-3 text-xs font-bold ${
-                  activeTab === id
-                    ? 'border-[#155E63] bg-[#155E63] text-white'
-                    : 'border-[#E7E2D8] bg-[#FAF8F4] text-[#1C252C]'
+                className={`min-h-[34px] rounded-full px-3.5 text-xs font-bold ${
+                  activeTab === id ? 'bg-[#1B2A29] text-white' : 'atelier-pill'
                 }`}
               >
                 {label}
@@ -210,33 +207,32 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
           </div>
 
           <textarea
-            rows={11}
+            rows={12}
             value={customPrompts[activeTab]}
             onChange={(e) => {
               onUpdatePrompts({ ...customPrompts, [activeTab]: e.target.value });
-              setSavedToast('提示词修改已自动保存，下次推理即刻生效');
+              setSavedToast('修改已保存，下次在线推理自动应用');
             }}
-            className="w-full rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-3 font-mono text-xs leading-relaxed text-[#1C252C]"
+            className="w-full rounded-2xl border border-[rgba(27,42,41,0.1)] bg-[#FAF7F1] p-4 font-mono text-xs leading-relaxed text-[#1B2A29]"
           />
 
           {savedToast && (
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#2D6A4F]">
               <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
               {savedToast}
             </div>
           )}
         </section>
 
-        {/* Knowledge Base Upload + Logs */}
-        <section className="space-y-4 lg:col-span-5">
-          <div className="rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs space-y-3">
+        <section className="space-y-5 lg:col-span-5">
+          <div className="atelier-card rounded-3xl p-5 space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#1C252C]">
-                <Database className="h-4 w-4 text-[#155E63]" aria-hidden="true" />
-                2. 本地可热插拔知识库管理
+              <h3 className="flex items-center gap-1.5 font-editorial text-base font-bold text-[#1B2A29]">
+                <Database className="h-4 w-4 text-[#2D6A4F]" aria-hidden="true" />
+                园本知识库管理
               </h3>
-              <span className="rounded-full bg-[#E6F4F1] px-2.5 py-0.5 text-xs font-bold text-[#155E63]">
-                内置 {baseCount} 条 + 上传 {customKnowledge.length} 条
+              <span className="tabular-nums rounded-full bg-[#2D6A4F]/12 px-2.5 py-0.5 text-[11px] font-bold text-[#2D6A4F]">
+                内置 {baseCount} + 上传 {customKnowledge.length} 条
               </span>
             </div>
 
@@ -252,58 +248,58 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
               <button
                 type="button"
                 onClick={() => kbInputRef.current?.click()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#155E63] px-3.5 text-xs font-bold text-white hover:bg-[#0F494D]"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#C85A32] px-4 text-xs font-bold text-white hover:bg-[#AE4925]"
               >
                 <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                上传园本量表/指南文档 (.json/.txt/.md)
+                导入园本量表/指南 (.json/.txt/.md)
               </button>
               {customKnowledge.length > 0 && (
                 <button
                   type="button"
                   onClick={() => onUpdateKnowledge([])}
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 text-xs font-bold text-rose-700"
+                  className="inline-flex min-h-[38px] items-center gap-1 rounded-full bg-[#B91C1C]/10 px-3 text-xs font-bold text-[#B91C1C]"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  清空上传条目
+                  清空
                 </button>
               )}
             </div>
 
             {uploadMsg && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-xs text-emerald-800">
+              <div className="rounded-xl bg-[#2D6A4F]/10 px-3 py-2 text-xs text-[#2D6A4F]">
                 {uploadMsg}
               </div>
             )}
 
-            <div className="max-h-40 space-y-1.5 overflow-y-auto">
+            <div className="max-h-40 space-y-2 overflow-y-auto">
               {customKnowledge.map((entry) => (
-                <div key={entry.id} className="rounded-lg border border-[#E7E2D8] bg-[#FAF8F4] p-2 text-xs">
-                  <div className="font-bold text-[#155E63]">{entry.title}</div>
-                  <div className="line-clamp-2 text-[#52606D]">{entry.content}</div>
+                <div key={entry.id} className="atelier-card-soft rounded-xl p-2.5 text-xs">
+                  <div className="font-bold text-[#1B2A29]">{entry.title}</div>
+                  <div className="line-clamp-2 text-[11px] text-[#5C6B68]">{entry.content}</div>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#E7E2D8] bg-white p-5 shadow-xs space-y-2.5">
-            <h3 className="text-sm font-bold text-[#1C252C]">
-              3. 工具交互实时留痕（共 {interactionLogs.length} 条）
+          <div className="atelier-card rounded-3xl p-5 space-y-2.5">
+            <h3 className="font-editorial text-base font-bold text-[#1B2A29]">
+              本次教研交互轨迹（{interactionLogs.length} 条）
             </h3>
             {interactionLogs.length === 0 ? (
-              <p className="text-xs text-[#52606D]">
-                在前面三个模块运行评估或生成 3D 图纸后，每一步耗时、RAG 命中条款和伦理拦截都会自动记录于此，支持上方一键打包导出。
+              <p className="text-xs text-[#5C6B68]">
+                在三大工作台运行分析或生成 3D 图纸后，每阶段推理与检索记录都会自动沉淀于此。
               </p>
             ) : (
               <div className="max-h-56 space-y-2 overflow-y-auto">
                 {interactionLogs.map((log) => (
-                  <div key={log.id} className="rounded-xl border border-[#E7E2D8] bg-[#FAF8F4] p-2.5 text-xs">
-                    <div className="flex items-center justify-between font-bold text-[#155E63]">
+                  <div key={log.id} className="atelier-card-soft rounded-xl p-2.5 text-xs">
+                    <div className="flex items-center justify-between font-bold text-[#2D6A4F]">
                       <span>{log.module}</span>
-                      <span>{log.timestamp}</span>
+                      <span className="tabular-nums text-[#5C6B68]">{log.timestamp}</span>
                     </div>
-                    <div className="mt-0.5 truncate text-[#1C252C]">{log.inputPreview}</div>
-                    <div className="mt-0.5 text-[11px] text-[#52606D]">
-                      引用：{log.citationIds.join(', ')} · 伦理拦截 {log.ethicsCount} 处
+                    <div className="mt-0.5 truncate text-[#1B2A29]">{log.inputPreview}</div>
+                    <div className="mt-0.5 text-[11px] text-[#5C6B68]">
+                      引用：{log.citationIds.join(', ')} · 合规拦截 {log.ethicsCount} 项
                     </div>
                   </div>
                 ))}
