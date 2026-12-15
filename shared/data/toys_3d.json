@@ -1,0 +1,124 @@
+{
+  "version": "2026.12-v1",
+  "note": "5套幼教参数化3D玩教具预设库，学前/3D打印负责人可随时更新实物图路径、成本与默认尺寸。",
+  "molds": [
+    {
+      "moldId": "tactile_board",
+      "name": "多纹理触觉感知配对板",
+      "tagline": "看颜色 + 摸凹凸双通道，降低触觉防御、提升感知配对",
+      "targetDomains": ["sensory", "cognition"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "把视觉颜色/图形与物理立体纹理（圆点、条纹、波浪）绑定，帮助触觉敏感、注意力分散或语言较慢的幼儿用指尖触摸建立稳定感知。",
+      "inclusivePlaySteps": [
+        "1. 集体认识：老师边说“红红的圆点像小雨滴”，边让全班幼儿用食指摸过同一块凸点纹理，语言慢的孩子只需点头或指认颜色即可。",
+        "2. 盲摸猜猜乐：将纹理板装进乡村布袋，普通幼儿与特需幼儿轮流伸手触摸，描述“是条纹还是圆点”，实现无障碍趣味共玩。",
+        "3. 渐进脱敏：对触觉防御幼儿先从较平缓的圆点开始，适应后再切换到波浪棱线，保护探索信心。"
+      ],
+      "ruralAdaptationTips": "可用对比色（红/黄/蓝）PLA分色打印或用丙烯安全颜料涂底区分，若村园暂无多色耗材，在凹凸纹理旁贴剪纸色块即可。",
+      "defaultParams": {
+        "widthMm": 150,
+        "depthMm": 100,
+        "thicknessMm": 8,
+        "featureCount": 4,
+        "featureSizeMm": 40,
+        "reliefHeightMm": 3.5,
+        "clearanceMm": 0.6,
+        "textureStyle": "dots"
+      }
+    },
+    {
+      "moldId": "emotion_wheel",
+      "name": "情绪表达与视觉沟通卡座",
+      "tagline": "不会说就指卡片，让情绪和需求“看得见”",
+      "targetDomains": ["language", "emotion", "social"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "为少语、语言迟缓或情绪急躁时“说不出口就推人”的幼儿提供稳固防倾倒倾斜底座，摆放手绘情绪脸谱/“我要玩/休息一下”硬纸板卡片。",
+      "inclusivePlaySteps": [
+        "1. 晨间心情签到：全班幼儿入园时轮流把自己的名字夹夹在底座对应的“开心/有点累/想安静”纸卡槽旁。",
+        "2. 冲突替代沟通：当游戏发生争抢前，老师引导幼儿指一指“轮流玩”或“换一换”槽位卡片，替代直接哭闹推手。",
+        "3. 同伴读懂彼此：普通小朋友学会看底座上的“需要安静”卡片，主动给予小伙伴缓冲空间。"
+      ],
+      "ruralAdaptationTips": "底座一次打印可长期复用，卡片直接用废弃快递纸箱裁剪手绘贴上，单次卡片制作几乎零成本。",
+      "defaultParams": {
+        "widthMm": 165,
+        "depthMm": 65,
+        "thicknessMm": 10,
+        "featureCount": 3,
+        "featureSizeMm": 48,
+        "reliefHeightMm": 16,
+        "clearanceMm": 0.8,
+        "slotAngleDeg": 72
+      }
+    },
+    {
+      "moldId": "adaptive_pegboard",
+      "name": "大握柄精细动作插柱配对盘",
+      "tagline": "加粗防滑握柄 + 宽松插孔，锻炼手眼协调与轮流等待",
+      "targetDomains": ["sensory", "cognition", "social"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "针对手指抓握力弱、容易因插不进细小积木而发脾气摔玩具的幼儿，设计超大直径安全握柄插柱与宽松防卡死插孔，建立精细动作成功感。",
+      "inclusivePlaySteps": [
+        "1. 一人一根轮流插：两名幼儿搭档，你插一根我插一根，练习自然等待与眼神交接。",
+        "2. 教案融合匹配：在颜色/数量课上，语言表达慢的幼儿可通过插入对应数量的大握柄柱子来回答“一共几个”。",
+        "3. 渐进挑战：插孔已预设宽松公差，等幼儿手指灵活性提高后可增加单盘插柱数量。"
+      ],
+      "ruralAdaptationTips": "大插柱高度与直径均远大于 GB 6675.2 防吞咽安全标准（≥35mm），耐摔易清洗，适合全班长期混用。",
+      "defaultParams": {
+        "widthMm": 150,
+        "depthMm": 110,
+        "thicknessMm": 10,
+        "featureCount": 6,
+        "featureSizeMm": 44,
+        "reliefHeightMm": 42,
+        "clearanceMm": 0.8
+      }
+    },
+    {
+      "moldId": "visual_schedule",
+      "name": "一日生活视觉日程滑块板",
+      "tagline": "一推一滑明晰流程，告别活动切换情绪崩溃",
+      "targetDomains": ["emotion", "cognition"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "把“先做什么、做完推滑块、接下来去哪里”变成可触摸推动的实体轨道，帮规则理解弱或怕突发变化的幼儿建立安全感。",
+      "inclusivePlaySteps": [
+        "1. 过渡前 2 分钟预告：切换活动前请幼儿自己把“建构游戏”旁的大滑块推向右侧“已完成”区。",
+        "2. 班级小管家职务：邀请需要规则支持的幼儿担任“流程播报员”，随老师一起推动集体大日程滑块。",
+        "3. 视觉清晰提示：槽位旁可贴入园、喝水、游戏、吃点心手绘小图标，一板通用全学期。"
+      ],
+      "ruralAdaptationTips": "顶部预留挂孔，用麻绳挂在教室矮墙或幼儿小椅子旁即可，大推钮方便抓握且防脱落吞咽。",
+      "defaultParams": {
+        "widthMm": 175,
+        "depthMm": 95,
+        "thicknessMm": 8,
+        "featureCount": 4,
+        "featureSizeMm": 38,
+        "reliefHeightMm": 10,
+        "clearanceMm": 0.7,
+        "includeHangingHole": true
+      }
+    },
+    {
+      "moldId": "shape_sorter",
+      "name": "分层几何形状认知嵌板",
+      "tagline": "大抓握提手 + 高对比凹槽，人人都能成功嵌合",
+      "targetDomains": ["cognition", "sensory", "language"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "相比普通扁平木质拼图，为每块几何嵌块加装 ≥35mm 防误吞大抓握提手并扩大嵌槽公差，让精细动作弱的幼儿也能轻松拿起放准。",
+      "inclusivePlaySteps": [
+        "1. 摸边认形状：引导幼儿手指绕着圆形、方形、三角形边缘走一圈，体验“圆圆滑滑 vs 有尖角”。",
+        "2. 配对游戏：普通幼儿口述“我要找三角形屋顶”，小伙伴抓取对应大提手嵌块放入。",
+        "3. 延伸分类：配合《认识颜色与形状》教案，用同一块嵌板完成“按形状找家”分层任务。"
+      ],
+      "ruralAdaptationTips": "建议以明亮黄、蓝、红 PLA 打印嵌块，底板用浅米白或原色，视觉对比度最高，利于视感知专注。",
+      "defaultParams": {
+        "widthMm": 160,
+        "depthMm": 120,
+        "thicknessMm": 9,
+        "featureCount": 3,
+        "featureSizeMm": 42,
+        "reliefHeightMm": 18,
+        "clearanceMm": 0.9
+      }
+    }
+  ]
+}

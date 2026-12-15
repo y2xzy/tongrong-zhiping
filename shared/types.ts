@@ -1,0 +1,334 @@
+export type ModuleId =
+  | 'lesson-optimizer'
+  | 'observation-tracker'
+  | 'toy-3d-studio'
+  | 'agent-studio'
+  | 'comparison-lab';
+
+export type RegistryModuleId = ModuleId | 'digital-human-lessons' | 'printer-direct-link';
+
+export type AgeGroup = '3-4' | '4-5' | '5-6';
+
+export type DomainKey = 'language' | 'social' | 'emotion' | 'cognition' | 'sensory';
+
+export type PlayZone =
+  | '建构区'
+  | '角色区'
+  | '美工区'
+  | '户外感统'
+  | '绘本阅读'
+  | '集体活动'
+  | '生活过渡环节';
+
+export type MoldId =
+  | 'tactile_board'
+  | 'emotion_wheel'
+  | 'adaptive_pegboard'
+  | 'visual_schedule'
+  | 'shape_sorter';
+
+export interface ModuleRegistryItem {
+  id: RegistryModuleId;
+  title: string;
+  subtitle: string;
+  stageTag: '课前备课' | '课后追踪' | '教具赋能' | '赛事支撑' | '后续扩展';
+  status: 'active' | 'planned';
+  iconName: string;
+  description: string;
+}
+
+export interface KnowledgeEntry {
+  id: string;
+  source: string;
+  category: 'guide' | 'udl' | 'parten' | 'rti' | 'custom';
+  title: string;
+  ageGroups: AgeGroup[];
+  domains: DomainKey[];
+  keywords: string[];
+  content: string;
+  score?: number;
+}
+
+export interface EthicsLogItem {
+  original: string;
+  replacement: string;
+  reason: string;
+}
+
+export interface AgentStageEvent {
+  stage: 1 | 2 | 3 | 4;
+  name: string;
+  status: 'running' | 'done' | 'warn';
+  summary: string;
+  detail?: unknown;
+}
+
+export interface LessonInput {
+  title: string;
+  ageGroup: AgeGroup;
+  rawText: string;
+  needsFocus: string[];
+  inputSource?: 'text' | 'file' | 'photo';
+  photoDataUrl?: string;
+}
+
+export interface LessonWeakness {
+  section: string;
+  risk: string;
+  affectedNeeds: string[];
+}
+
+export interface LessonOptimizedSection {
+  title: string;
+  original: string;
+  optimized: string;
+  scaffolds: string[];
+  ruralMaterials: string;
+  emergencyTip: string;
+}
+
+export interface LessonOutput {
+  module: 'lesson-optimizer';
+  modeUsed: 'live' | 'offline';
+  fallbackReason?: string;
+  needsMoreInfo?: {
+    prompt: string;
+    questions: string[];
+  };
+  lessonTitle: string;
+  ageGroup: AgeGroup;
+  strengths: string[];
+  weaknesses: LessonWeakness[];
+  radarScores: {
+    goalLayering: number;
+    multiSensory: number;
+    environmentInclusion: number;
+    peerSupport: number;
+    ruralFeasibility: number;
+  };
+  optimizedSections: LessonOptimizedSection[];
+  suggestedToyBrief: {
+    moldId: MoldId;
+    goal: string;
+    targetDomains: DomainKey[];
+    ageGroup: AgeGroup;
+    constraints: string;
+  };
+  ragCitations: KnowledgeEntry[];
+  ethicsLog: EthicsLogItem[];
+  disclaimer: string;
+}
+
+export interface ObservationInput {
+  childAlias: string;
+  ageGroup: AgeGroup;
+  playZone: PlayZone;
+  rawText: string;
+  selectedTags: string[];
+  inputSource?: 'text' | 'file' | 'photo';
+  photoDataUrl?: string;
+}
+
+export interface ObservationIEPPlan {
+  arrivalTransition: string;
+  groupActivity: string;
+  zonePlay: string;
+  peerSupport: string;
+  dailyCare: string;
+}
+
+export interface ObservationOutput {
+  module: 'observation-tracker';
+  modeUsed: 'live' | 'offline';
+  fallbackReason?: string;
+  needsMoreInfo?: {
+    prompt: string;
+    questions: string[];
+  };
+  childAlias: string;
+  ageGroup: AgeGroup;
+  playZone: PlayZone;
+  objectiveFacts: string[];
+  partenStage: {
+    stageName: string;
+    explanation: string;
+  };
+  childStrengths: string[];
+  radarScores: Record<DomainKey, number>;
+  domainEvidence: Record<DomainKey, string>;
+  supportTier: 1 | 2 | 3;
+  tierLabel: string;
+  stateAndStageSummary: string;
+  iepPlan: ObservationIEPPlan;
+  parentScript: string;
+  referralNotice: string;
+  suggestedToyBrief: {
+    moldId: MoldId;
+    goal: string;
+    targetDomains: DomainKey[];
+    ageGroup: AgeGroup;
+    constraints: string;
+  };
+  ragCitations: KnowledgeEntry[];
+  ethicsLog: EthicsLogItem[];
+  disclaimer: string;
+}
+
+export interface ToyParams {
+  widthMm: number;
+  depthMm: number;
+  thicknessMm: number;
+  featureCount: number;
+  featureSizeMm: number;
+  reliefHeightMm: number;
+  clearanceMm: number;
+  textureStyle?: 'dots' | 'stripes' | 'waves';
+  slotAngleDeg?: number;
+  includeHangingHole?: boolean;
+}
+
+export interface SafetyViolation {
+  field: keyof ToyParams;
+  label: string;
+  currentMm: number;
+  minMm?: number;
+  maxMm?: number;
+  standardRef: string;
+  message: string;
+}
+
+export interface SafetyCheckResult {
+  passed: boolean;
+  standardName: string;
+  minPartCheckMm: number;
+  minWallMm: number;
+  maxBedMm: number;
+  violations: SafetyViolation[];
+  badgeText: string;
+}
+
+export interface Triangle {
+  normal: [number, number, number];
+  vertices: [
+    [number, number, number],
+    [number, number, number],
+    [number, number, number]
+  ];
+}
+
+export interface MeshData {
+  moldId: MoldId;
+  triangleCount: number;
+  triangles: Triangle[];
+  bounds: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+    widthMm: number;
+    depthMm: number;
+    heightMm: number;
+  };
+  estimatedVolumeCm3: number;
+}
+
+export interface CostEstimate {
+  material: string;
+  weightGrams: number;
+  materialCostYuan: number;
+  printTimeHours: number;
+  sliceSettings: {
+    layerHeightMm: number;
+    infillPercent: number;
+    supports: string;
+    nozzleTempC: number;
+    bedTempC: number;
+  };
+}
+
+export interface CADGenerationResult {
+  moldId: MoldId;
+  params: ToyParams;
+  mesh: MeshData;
+  stlText: string;
+  scadText: string;
+  blueprintSvg: string;
+  safety: SafetyCheckResult;
+  costEstimate: CostEstimate;
+}
+
+export interface Toy3DInput {
+  sourceModule: 'lesson-optimizer' | 'observation-tracker' | 'standalone';
+  sourceTitle: string;
+  ageGroup: AgeGroup;
+  targetDomains: DomainKey[];
+  designGoal: string;
+  constraints: string;
+  preferredMoldId?: MoldId;
+}
+
+export interface Toy3DOutput {
+  module: 'toy-3d-studio';
+  modeUsed: 'live' | 'offline';
+  fallbackReason?: string;
+  moldId: MoldId;
+  toyName: string;
+  sourceContext: string;
+  educationalValue: string;
+  inclusivePlaySteps: string[];
+  ruralAdaptationTips: string;
+  recommendedParams: ToyParams;
+  cadResult: CADGenerationResult;
+  ragCitations: KnowledgeEntry[];
+  ethicsLog: EthicsLogItem[];
+  disclaimer: string;
+}
+
+export type AnyModulePayload =
+  | { module: 'lesson-optimizer'; input: LessonInput }
+  | { module: 'observation-tracker'; input: ObservationInput }
+  | { module: 'toy-3d-studio'; input: Toy3DInput };
+
+export type AnyModuleOutput = LessonOutput | ObservationOutput | Toy3DOutput;
+
+export type CustomPromptMap = {
+  'lesson-optimizer': string;
+  'observation-tracker': string;
+  'toy-3d-studio': string;
+};
+
+export interface LLMConfig {
+  mode: 'live' | 'offline';
+  baseUrl: string;
+  model: string;
+  apiKey: string;
+  temperature: number;
+  printerBedMm: number;
+}
+
+export interface ChildArchiveRecord {
+  id: string;
+  childAlias: string;
+  dateLabel: string;
+  ageGroup: AgeGroup;
+  playZone: PlayZone;
+  supportTier: 1 | 2 | 3;
+  partenStageName: string;
+  radarScores: Record<DomainKey, number>;
+  summary: string;
+  isPreset?: boolean;
+}
+
+export interface InteractionLogEntry {
+  id: string;
+  timestamp: string;
+  module: ModuleId;
+  modeUsed: 'live' | 'offline';
+  inputPreview: string;
+  stages: AgentStageEvent[];
+  citationIds: string[];
+  ethicsCount: number;
+  manualEdited?: boolean;
+}
