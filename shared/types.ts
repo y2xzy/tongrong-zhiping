@@ -12,13 +12,34 @@ export type AgeGroup = '3-4' | '4-5' | '5-6';
 export type DomainKey = 'language' | 'social' | 'emotion' | 'cognition' | 'sensory';
 
 export type PlayZone =
+  | '入园问好'
+  | '进餐'
+  | '午睡'
+  | '盥洗如厕'
+  | '游戏活动'
+  | '同伴交往'
+  | '集体活动'
+  | '生活过渡环节'
   | '建构区'
   | '角色区'
   | '美工区'
   | '户外感统'
-  | '绘本阅读'
-  | '集体活动'
-  | '生活过渡环节';
+  | '绘本阅读';
+
+export type SceneCategory = 'daily' | 'play';
+
+export type GentleSupportLevel =
+  | '可以继续观察'
+  | '可以提供少量支持'
+  | '建议进一步观察或转介';
+
+export interface StructuredSupportBlocks {
+  behavior: string;
+  support: string;
+  firstAction: string;
+  parentTip: string;
+  labels?: [string, string, string, string];
+}
 
 export type MoldId =
   | 'tactile_board'
@@ -117,6 +138,8 @@ export interface LessonOutput {
   ragCitations: KnowledgeEntry[];
   ethicsLog: EthicsLogItem[];
   disclaimer: string;
+  specialNeedsNote?: string;
+  structuredSummary?: StructuredSupportBlocks;
 }
 
 export interface ObservationInput {
@@ -148,6 +171,9 @@ export interface ObservationOutput {
   childAlias: string;
   ageGroup: AgeGroup;
   playZone: PlayZone;
+  sceneCategory?: SceneCategory;
+  observationMethod?: string;
+  gentleSupportLevel?: GentleSupportLevel;
   objectiveFacts: string[];
   partenStage: {
     stageName: string;
@@ -172,6 +198,7 @@ export interface ObservationOutput {
   ragCitations: KnowledgeEntry[];
   ethicsLog: EthicsLogItem[];
   disclaimer: string;
+  structuredSummary?: StructuredSupportBlocks;
 }
 
 export interface ToyParams {
@@ -338,6 +365,18 @@ export type ChatIntent = 'auto' | 'lesson-optimizer' | 'observation-tracker' | '
 
 export type CanvasArtifact = LessonOutput | ObservationOutput | Toy3DOutput;
 
+export type SessionCategory = 'daily' | 'play' | 'lesson' | 'toy';
+
+export interface SavedClassPlan {
+  id: string;
+  title: string;
+  category: SessionCategory;
+  createdAt: string;
+  summary: string;
+  blocks?: StructuredSupportBlocks;
+  artifact?: CanvasArtifact;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -350,11 +389,14 @@ export interface ChatMessage {
   artifact?: CanvasArtifact;
   followUps?: string[];
   modeUsed?: 'live' | 'offline';
+  structuredBlocks?: StructuredSupportBlocks;
+  savedToFavorites?: boolean;
 }
 
 export interface ChatSession {
   id: string;
   title: string;
+  category?: SessionCategory;
   updatedAt: number;
   messages: ChatMessage[];
   activeArtifact?: CanvasArtifact;
@@ -364,6 +406,10 @@ export interface ChatTurnRequest {
   message: string;
   preferredIntent?: ChatIntent;
   ageGroupHint?: AgeGroup;
+  sceneHint?: PlayZone;
+  childAliasHint?: string;
+  specialNeedsNote?: string;
+  allowCreateCompanionActivity?: boolean;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
   activeArtifact?: CanvasArtifact;
   photoDataUrl?: string;
@@ -378,4 +424,6 @@ export interface ChatTurnResponse {
   followUps: string[];
   modeUsed: 'live' | 'offline';
   suggestedTitle?: string;
+  suggestedCategory?: SessionCategory;
+  structuredBlocks?: StructuredSupportBlocks;
 }

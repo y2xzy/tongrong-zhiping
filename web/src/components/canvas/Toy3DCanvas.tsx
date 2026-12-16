@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { clampToSafeParams, generateToyCAD, getDefaultMoldParams, MOLD_CATALOG } from '@shared/cad';
 import type { MoldId, Toy3DOutput, ToyParams } from '@shared/types';
 import {
@@ -10,28 +10,44 @@ import {
   Download,
   FileText,
   Layers,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles,
+  Wrench
 } from 'lucide-react';
 import { downloadTextFile, exportToyPrintGuideToWord } from '../../lib/exporters';
 import { ThreeModelViewer } from '../cad/ThreeModelViewer';
+import { LayerLinesBadge } from '../common/HainanAccents';
 
 interface Toy3DCanvasProps {
   toy: Toy3DOutput;
   printerBedMm: number;
   onUpdateToy: (next: Toy3DOutput) => void;
+  onGenerateCompanionActivity: (toy: Toy3DOutput) => void;
 }
 
 type SizePreset = 'small-safe' | 'standard' | 'classroom-large';
 
-export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onUpdateToy }) => {
+const MOLD_WORKSHOP_META: Record<MoldId, { scene: string; difficulty: string }> = {
+  tactile_board: { scene: '小/中班科学感知、触觉防卫安抚', difficulty: '入门易打 · 平放无需支撑' },
+  emotion_wheel: { scene: '入园问好、情绪冷静角、同伴冲突沟通', difficulty: '入门易打 · 底座一体成型' },
+  adaptive_pegboard: { scene: '精细动作训练、颜色数量配对活动', difficulty: '常规易打 · 建议先打 1 套试公差' },
+  visual_schedule: { scene: '入园/进餐/午睡/游戏切换预告', difficulty: '入门易打 · 滑块免胶水卡扣' },
+  shape_sorter: { scene: '几何图形认知、手眼协调配对', difficulty: '常规易打 · 拿取件已放大防吞' }
+};
+
+export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
+  toy,
+  printerBedMm,
+  onUpdateToy,
+  onGenerateCompanionActivity
+}) => {
   const [params, setParams] = useState<ToyParams>(() => toy.recommendedParams);
   const [moldId, setMoldId] = useState<MoldId>(toy.moldId);
   const [sizePreset, setSizePreset] = useState<SizePreset>('standard');
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  // Sync if a new toy output arrives from chat
-  React.useEffect(() => {
+  useEffect(() => {
     setMoldId(toy.moldId);
     setParams(toy.recommendedParams);
     setSizePreset('standard');
@@ -43,6 +59,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
   );
 
   const catalogItem = MOLD_CATALOG.find((m) => m.moldId === moldId) ?? MOLD_CATALOG[0];
+  const workshopMeta = MOLD_WORKSHOP_META[moldId];
 
   const handleSwitchMold = (nextId: MoldId) => {
     const nextMeta = MOLD_CATALOG.find((m) => m.moldId === nextId) ?? MOLD_CATALOG[0];
@@ -99,17 +116,18 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="space-y-2 border-b border-[rgba(24,34,32,0.08)] pb-5">
-        <div className="text-[13px] font-semibold text-[#C2572E]">
-          来源：{toy.sourceContext}
+      {/* Header with subtle 3D layer-line visual signature */}
+      <div className="relative space-y-2.5 border-b border-[rgba(26,40,36,0.08)] pb-5">
+        <LayerLinesBadge className="absolute right-0 top-0 h-8 w-24" />
+        <div className="text-[13px] font-semibold text-[#3E82A6]">
+          玩教具小工坊 · 专属低成本 3D 融合教具
         </div>
-        <h2 className="font-editorial text-2xl font-bold text-[#182220]">{catalogItem.name}</h2>
-        <p className="text-[14.5px] text-[#52605D]">
-          导出模型发给打印店或学校 3D 打印机就能制作（当前暂不硬件直连打印机）
-        </p>
+        <h2 className="font-editorial text-2xl font-bold text-[#1A2824] pr-24">
+          {catalogItem.name}
+        </h2>
+        <p className="text-[14px] text-[#53635E]">来源需求：{toy.sourceContext}</p>
 
-        {/* 5 Mold Switcher Pills */}
+        {/* 5 Mold Selector Pills */}
         <div className="no-print flex flex-wrap gap-2 pt-2">
           {MOLD_CATALOG.map((m) => {
             const active = m.moldId === moldId;
@@ -121,8 +139,8 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
                 onClick={() => handleSwitchMold(m.moldId)}
                 className={`min-h-[38px] rounded-full px-3.5 text-[13px] font-semibold transition-colors ${
                   active
-                    ? 'bg-[#182220] text-white'
-                    : 'bg-[#F5F3EE] text-[#182220] hover:bg-[#E7E3DA]'
+                    ? 'bg-[#2E735C] text-white'
+                    : 'bg-[#F6F3EC] text-[#1A2824] hover:bg-[#EAE5D9]'
                 }`}
               >
                 {m.name}
@@ -132,16 +150,16 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
         </div>
       </div>
 
-      {/* View Mode Tabs + Plain Safety Banner */}
+      {/* 3D / 2D Stage + Safety Badge */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-full bg-[#F5F3EE] p-1">
+          <div className="inline-flex rounded-full bg-[#F4F1E8] p-1">
             <button
               type="button"
               aria-pressed={viewMode === '3d'}
               onClick={() => setViewMode('3d')}
               className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-all ${
-                viewMode === '3d' ? 'bg-white text-[#182220] shadow-2xs' : 'text-[#52605D]'
+                viewMode === '3d' ? 'bg-white text-[#1A2824] shadow-2xs' : 'text-[#53635E]'
               }`}
             >
               <Box className="h-4 w-4" aria-hidden="true" />
@@ -152,19 +170,18 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
               aria-pressed={viewMode === '2d'}
               onClick={() => setViewMode('2d')}
               className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-all ${
-                viewMode === '2d' ? 'bg-white text-[#182220] shadow-2xs' : 'text-[#52605D]'
+                viewMode === '2d' ? 'bg-white text-[#1A2824] shadow-2xs' : 'text-[#53635E]'
               }`}
             >
               <Layers className="h-4 w-4" aria-hidden="true" />
-              打印尺寸图 (2D)
+              工程尺寸图纸 (2D)
             </button>
           </div>
 
-          {/* Plain-Chinese Safety Guarantee */}
           <div
             className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-semibold ${
               liveCad.safety.passed
-                ? 'bg-[#E9F3EE] text-[#1E5641]'
+                ? 'bg-[#E6F3EC] text-[#2E735C]'
                 : 'bg-[#FEF2F2] text-[#B91C1C]'
             }`}
           >
@@ -175,13 +192,12 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
             )}
             <span>
               {liveCad.safety.passed
-                ? '已过国标防误吞检测 · 宝宝放不进嘴里'
+                ? '已过国标防误吞检测 · 独立件 ≥35mm'
                 : '部分零件偏小，请点下方恢复安全大小'}
             </span>
           </div>
         </div>
 
-        {/* 3D / 2D Stage */}
         {viewMode === '3d' ? (
           <ThreeModelViewer meshData={liveCad.mesh} safetyPassed={liveCad.safety.passed} />
         ) : (
@@ -192,141 +208,156 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
         )}
       </div>
 
-      {/* Symmetrical Balanced Bottom 2-Column Section (Zero empty corner voids!) */}
-      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 items-stretch">
-        {/* Left: Teacher-Friendly Size + Cost + Downloads */}
-        <section className="surface-card flex flex-col justify-between rounded-2xl p-5 space-y-4">
-          <div className="space-y-4">
-            <h3 className="font-editorial text-lg font-bold text-[#182220]">
-              1. 选大小与下载图纸
-            </h3>
+      {/* Workshop Spec Strip: Scene, Difficulty, Material, Cost */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="surface-soft rounded-2xl p-3.5">
+          <div className="text-[12.5px] font-semibold text-[#53635E]">适用场景</div>
+          <div className="mt-1 text-[13.5px] font-semibold text-[#1A2824]">{workshopMeta.scene}</div>
+        </div>
+        <div className="surface-soft rounded-2xl p-3.5">
+          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635E]">
+            <Wrench className="h-3.5 w-3.5 text-[#3E82A6]" aria-hidden="true" />
+            制作难度
+          </div>
+          <div className="mt-1 text-[13.5px] font-semibold text-[#1A2824]">{workshopMeta.difficulty}</div>
+        </div>
+        <div className="surface-soft rounded-2xl p-3.5">
+          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635E]">
+            <Coins className="h-3.5 w-3.5 text-[#2E735C]" aria-hidden="true" />
+            环保 PLA 材料与成本
+          </div>
+          <div className="tabular-nums mt-1 text-[14px] font-bold text-[#1A2824]">
+            约 ¥{liveCad.costEstimate.materialCostYuan}（{liveCad.costEstimate.weightGrams}g）
+          </div>
+        </div>
+        <div className="surface-soft rounded-2xl p-3.5">
+          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635E]">
+            <Clock className="h-3.5 w-3.5 text-[#D66F3A]" aria-hidden="true" />
+            参考耗时
+          </div>
+          <div className="tabular-nums mt-1 text-[14px] font-bold text-[#1A2824]">
+            约 {liveCad.costEstimate.printTimeHours} 小时
+          </div>
+        </div>
+      </section>
 
-            {/* 3 Plain-Language Size Buttons */}
-            <div className="space-y-2">
-              <div className="text-[13.5px] font-semibold text-[#52605D]">给哪个班用？选一个挡位就行</div>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  { id: 'small-safe' as SizePreset, label: '小班加厚款', sub: '更防吞好抓' },
-                  { id: 'standard' as SizePreset, label: '标准教学款', sub: '推荐常规用' },
-                  { id: 'classroom-large' as SizePreset, label: '大号展示款', sub: '老师台前用' }
-                ].map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    aria-pressed={sizePreset === opt.id}
-                    onClick={() => applySizePreset(opt.id)}
-                    className={`min-h-[54px] rounded-xl border px-2 py-2 text-center transition-colors ${
-                      sizePreset === opt.id
-                        ? 'border-[#1E5641] bg-[#E9F3EE] text-[#1E5641]'
-                        : 'border-[rgba(24,34,32,0.1)] bg-[#FAF9F6] text-[#182220] hover:bg-[#F0EDE6]'
-                    }`}
-                  >
-                    <div className="text-[13.5px] font-bold">{opt.label}</div>
-                    <div className="text-[12px] opacity-80">{opt.sub}</div>
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Plain Cost & Time Strip */}
-            <div className="grid grid-cols-2 gap-3 rounded-xl bg-[#FAF9F6] p-3.5 border border-[rgba(24,34,32,0.06)]">
-              <div className="flex items-center gap-2.5">
-                <Coins className="h-5 w-5 text-[#1E5641] shrink-0" aria-hidden="true" />
-                <div>
-                  <div className="text-[12.5px] text-[#52605D]">预计材料费</div>
-                  <div className="tabular-nums text-[16px] font-bold text-[#182220]">
-                    约 ¥{liveCad.costEstimate.materialCostYuan}
-                  </div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <Clock className="h-5 w-5 text-[#C2572E] shrink-0" aria-hidden="true" />
-                <div>
-                  <div className="text-[12.5px] text-[#52605D]">常规打印耗时</div>
-                  <div className="tabular-nums text-[16px] font-bold text-[#182220]">
-                    约 {liveCad.costEstimate.printTimeHours} 小时
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-[#E9F3EE]/55 p-3 text-[13px] leading-relaxed text-[#182220]">
-              <span className="font-bold text-[#1E5641]">老师怎么打印？</span>
-              <span>点下面两个按钮把文件保存下来，直接微信发给有 3D 打印机的学校创客室或打印店即可，推荐使用环保 PLA 耗材。</span>
-            </div>
-
-            {!liveCad.safety.passed && (
-              <div className="rounded-xl bg-[#FEF2F2] p-3 text-[13px] text-[#B91C1C] space-y-2">
-                {liveCad.safety.violations.map((v, i) => (
-                  <div key={i}>• {v.message}</div>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => setParams(clampToSafeParams(moldId, params, printerBedMm || 200))}
-                  className="rounded-lg bg-[#B91C1C] px-3 py-1.5 text-[12.5px] font-semibold text-white"
-                >
-                  一键放大到安全尺寸
-                </button>
-              </div>
-            )}
+      {/* Primary 3 Workshop Buttons + STL Download */}
+      <section className="surface-card rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[16px] font-bold text-[#1A2824]">选择尺寸挡位并带走图纸</h3>
+            <p className="text-[13px] text-[#53635E]">
+              打印注意事项：务必选用环保无味 PLA 耗材，打印完用细砂纸轻磨边角毛刺后再进班使用
+            </p>
           </div>
 
-          <div className="space-y-2.5 pt-2">
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'small-safe' as SizePreset, label: '小班加厚款' },
+              { id: 'standard' as SizePreset, label: '标准教学款' },
+              { id: 'classroom-large' as SizePreset, label: '大号展示款' }
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                aria-pressed={sizePreset === opt.id}
+                onClick={() => applySizePreset(opt.id)}
+                className={`min-h-[36px] rounded-full border px-3.5 text-[13px] font-semibold transition-colors ${
+                  sizePreset === opt.id
+                    ? 'border-[#2E735C] bg-[#E6F3EC] text-[#2E735C]'
+                    : 'border-[rgba(26,40,36,0.12)] bg-[#FBF9F4] text-[#1A2824]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!liveCad.safety.passed && (
+          <div className="rounded-xl bg-[#FEF2F2] p-3 text-[13px] text-[#B91C1C] space-y-2">
+            {liveCad.safety.violations.map((v, i) => (
+              <div key={i}>• {v.message}</div>
+            ))}
             <button
               type="button"
-              disabled={!liveCad.safety.passed}
-              onClick={() =>
-                downloadTextFile(`${catalogItem.name}-${moldId}.stl`, liveCad.stlText, 'model/stl')
-              }
-              className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-[#1E5641] px-4 text-[14.5px] font-semibold text-white hover:bg-[#174433] disabled:opacity-45"
+              onClick={() => setParams(clampToSafeParams(moldId, params, printerBedMm || 200))}
+              className="rounded-full bg-[#B91C1C] px-3.5 py-1 text-[12.5px] font-semibold text-white"
             >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              下载 3D 打印图纸 (.STL)
-            </button>
-
-            <button
-              type="button"
-              onClick={() => exportToyPrintGuideToWord(currentToyForExport)}
-              className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-[rgba(24,34,32,0.14)] bg-white px-4 text-[14px] font-semibold text-[#182220] hover:bg-[#F5F3EE]"
-            >
-              <FileText className="h-4 w-4 text-[#C2572E]" aria-hidden="true" />
-              下载打印委托单与玩法说明 (.doc)
+              一键恢复安全尺寸
             </button>
           </div>
-        </section>
+        )}
 
-        {/* Right: Classroom Play Steps + Rural DIY Fallback */}
-        <section className="surface-card flex flex-col justify-between rounded-2xl p-5 space-y-4">
-          <div className="space-y-3">
-            <h3 className="font-editorial text-lg font-bold text-[#182220]">
-              2. 拿回班里怎么带全班玩
-            </h3>
-            <p className="text-[14px] text-[#52605D]">{catalogItem.educationalValue}</p>
-            <ol className="space-y-2">
-              {catalogItem.inclusivePlaySteps.map((step, i) => (
-                <li key={i} className="rounded-xl bg-[#FAF9F6] px-3.5 py-2.5 text-[14px] text-[#182220]">
-                  {step}
-                </li>
-              ))}
-            </ol>
-          </div>
+        {/* The 3 Requested Core Action Buttons + Direct STL */}
+        <div className="flex flex-wrap gap-2.5">
+          <button
+            type="button"
+            onClick={() => setViewMode((v) => (v === '2d' ? '3d' : '2d'))}
+            className="inline-flex min-h-[44px] flex-1 min-w-[136px] items-center justify-center gap-1.5 rounded-full border border-[#3E82A6]/35 bg-[#EBF4F8] px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#2D6380] hover:bg-[#DCECF4]"
+          >
+            <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+            {viewMode === '2d' ? '切回 3D 预览' : '查看图纸'}
+          </button>
 
-          <div className="rounded-xl border border-[#C2572E]/20 bg-[#FCF0EA]/70 p-3.5 text-[13.5px] text-[#182220]">
-            <span className="font-bold text-[#C2572E]">暂时没条件打印时的身边替代法：</span>
-            <span>{catalogItem.ruralAdaptationTips}</span>
-          </div>
-        </section>
-      </div>
+          <button
+            type="button"
+            onClick={() => exportToyPrintGuideToWord(currentToyForExport)}
+            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-full border border-[rgba(26,40,36,0.14)] bg-white px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#1A2824] hover:bg-[#F6F3EC]"
+          >
+            <FileText className="h-4 w-4 shrink-0 text-[#D66F3A]" aria-hidden="true" />
+            下载打印说明
+          </button>
 
-      {/* Collapsible Engineering Sliders & OpenSCAD Export */}
-      <div className="rounded-2xl border border-[rgba(24,34,32,0.08)] bg-white">
+          <button
+            type="button"
+            onClick={() => onGenerateCompanionActivity(currentToyForExport)}
+            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-full border border-[#D66F3A]/35 bg-[#FDF1EA] px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#B94A1E] hover:bg-[#FAE2D4]"
+          >
+            <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+            生成配套活动
+          </button>
+
+          <button
+            type="button"
+            disabled={!liveCad.safety.passed}
+            onClick={() =>
+              downloadTextFile(`${catalogItem.name}-${moldId}.stl`, liveCad.stlText, 'model/stl')
+            }
+            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-full bg-[#2E735C] px-4 text-[13.5px] font-semibold whitespace-nowrap text-white hover:bg-[#245B49] disabled:opacity-45"
+          >
+            <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
+            下载 .STL 图纸
+          </button>
+        </div>
+      </section>
+
+      {/* Play Steps + Rural DIY Fallback */}
+      <section className="surface-card rounded-2xl p-5 space-y-4">
+        <h3 className="text-[17px] font-bold text-[#1A2824]">拿回班里怎么带全班玩</h3>
+        <p className="text-[14px] text-[#53635E]">{catalogItem.educationalValue}</p>
+        <ol className="space-y-2">
+          {catalogItem.inclusivePlaySteps.map((step, i) => (
+            <li key={i} className="rounded-xl bg-[#FBF9F4] px-4 py-3 text-[14px] text-[#1A2824]">
+              {step}
+            </li>
+          ))}
+        </ol>
+        <div className="rounded-xl border border-[#D66F3A]/20 bg-[#FDF1EA]/75 p-4 text-[14px] text-[#1A2824]">
+          <span className="font-bold text-[#B94A1E]">暂时没条件打印时的乡村身边替代法：</span>
+          <span>{catalogItem.ruralAdaptationTips}</span>
+        </div>
+      </section>
+
+      {/* Collapsible Millimeter Controls */}
+      <div className="rounded-2xl border border-[rgba(26,40,36,0.08)] bg-white">
         <button
           type="button"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen((v) => !v)}
-          className="flex min-h-[48px] w-full items-center justify-between px-5 text-[14px] font-semibold text-[#52605D] hover:text-[#182220]"
+          className="flex min-h-[48px] w-full items-center justify-between px-5 text-[14px] font-semibold text-[#53635E] hover:text-[#1A2824]"
         >
-          <span>高级设置：微调毫米尺寸、纹理风格与工程源码 (.SCAD / .SVG)</span>
+          <span>高级微调：毫米尺寸、纹理与源码 (.SVG / .SCAD)</span>
           <ChevronDown
             className={`h-4 w-4 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
             aria-hidden="true"
@@ -334,7 +365,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
         </button>
 
         {advancedOpen && (
-          <div className="border-t border-[rgba(24,34,32,0.08)] p-5 space-y-4">
+          <div className="border-t border-[rgba(26,40,36,0.08)] p-5 space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <div className="flex justify-between text-[13px] mb-1">
@@ -354,7 +385,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
 
               <div>
                 <div className="flex justify-between text-[13px] mb-1">
-                  <span>独立件尺寸（防吞安全线 ≥35mm）</span>
+                  <span>独立件尺寸（安全线 ≥35mm）</span>
                   <span className="tabular-nums font-bold">{params.featureSizeMm} mm</span>
                 </div>
                 <input
@@ -403,7 +434,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
 
             {moldId === 'tactile_board' && (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13px] font-semibold text-[#52605D]">触觉纹理：</span>
+                <span className="text-[13px] font-semibold text-[#53635E]">触觉纹理：</span>
                 {(
                   [
                     { id: 'dots', label: '圆点阵' },
@@ -418,8 +449,8 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
                     onClick={() => setParams({ ...params, textureStyle: t.id })}
                     className={`min-h-[34px] rounded-full px-3 text-[13px] font-semibold ${
                       (params.textureStyle ?? 'dots') === t.id
-                        ? 'bg-[#182220] text-white'
-                        : 'bg-[#F5F3EE] text-[#182220]'
+                        ? 'bg-[#2E735C] text-white'
+                        : 'bg-[#F6F3EC] text-[#1A2824]'
                     }`}
                   >
                     {t.label}
@@ -428,13 +459,13 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2.5 border-t border-[rgba(24,34,32,0.08)] pt-3">
+            <div className="flex flex-wrap gap-2.5 border-t border-[rgba(26,40,36,0.08)] pt-3">
               <button
                 type="button"
                 onClick={() =>
                   downloadTextFile(`${moldId}-blueprint.svg`, liveCad.blueprintSvg, 'image/svg+xml')
                 }
-                className="min-h-[38px] rounded-xl border border-[rgba(24,34,32,0.12)] px-3.5 text-[13px] font-semibold text-[#182220] hover:bg-[#F5F3EE]"
+                className="min-h-[38px] rounded-full border border-[rgba(26,40,36,0.12)] px-4 text-[13px] font-semibold text-[#1A2824] hover:bg-[#F6F3EC]"
               >
                 下载 2D 工程图 (.SVG)
               </button>
@@ -443,7 +474,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({ toy, printerBedMm, onU
                 onClick={() =>
                   downloadTextFile(`${moldId}-parametric.scad`, liveCad.scadText, 'text/plain')
                 }
-                className="min-h-[38px] rounded-xl border border-[rgba(24,34,32,0.12)] px-3.5 text-[13px] font-semibold text-[#182220] hover:bg-[#F5F3EE]"
+                className="min-h-[38px] rounded-full border border-[rgba(26,40,36,0.12)] px-4 text-[13px] font-semibold text-[#1A2824] hover:bg-[#F6F3EC]"
               >
                 下载 OpenSCAD 源码 (.SCAD)
               </button>

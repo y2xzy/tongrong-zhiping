@@ -228,9 +228,28 @@ export async function runAgentModule(
       } else if (payload.module === 'observation-tracker') {
         const offline = baseOffline.output as ObservationOutput;
         const tier = parsed.supportTier === 1 || parsed.supportTier === 2 || parsed.supportTier === 3 ? parsed.supportTier : offline.supportTier;
+        const gentleLevel =
+          parsed.gentleSupportLevel === '可以继续观察' ||
+          parsed.gentleSupportLevel === '可以提供少量支持' ||
+          parsed.gentleSupportLevel === '建议进一步观察或转介'
+            ? parsed.gentleSupportLevel
+            : tier === 3
+              ? '建议进一步观察或转介'
+              : tier === 2
+                ? '可以提供少量支持'
+                : '可以继续观察';
         finalOutput = {
           ...offline,
           modeUsed: 'live',
+          sceneCategory:
+            parsed.sceneCategory === 'daily' || parsed.sceneCategory === 'play'
+              ? parsed.sceneCategory
+              : offline.sceneCategory,
+          observationMethod:
+            typeof parsed.observationMethod === 'string' && parsed.observationMethod
+              ? parsed.observationMethod
+              : offline.observationMethod,
+          gentleSupportLevel: gentleLevel,
           objectiveFacts:
             Array.isArray(parsed.objectiveFacts) && parsed.objectiveFacts.length > 0
               ? (parsed.objectiveFacts as string[])

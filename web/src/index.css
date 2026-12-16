@@ -2,26 +2,28 @@
 
 @layer base {
   :root {
-    --bg-canvas: #FAF9F6;
-    --bg-sidebar: #F3F1EC;
+    --bg-canvas: #FBF9F4;
+    --bg-sidebar: #F4F1E8;
     --bg-surface: #FFFFFF;
-    --bg-subtle: #F5F3EE;
-    --border-subtle: rgba(24, 34, 32, 0.085);
-    --text-primary: #182220;
-    --text-secondary: #52605D;
-    --brand-primary: #1E5641;
-    --brand-hover: #174433;
-    --brand-soft: #E9F3EE;
-    --accent-warm: #C2572E;
-    --accent-warm-soft: #FCF0EA;
+    --bg-subtle: #F6F3EC;
+    --border-subtle: rgba(26, 40, 36, 0.085);
+    --text-primary: #1A2824;
+    --text-secondary: #53635E;
+    --brand-primary: #2E735C;
+    --brand-hover: #245B49;
+    --brand-soft: #E6F3EC;
+    --accent-mangrove: #D66F3A;
+    --accent-mangrove-soft: #FDF1EA;
+    --accent-bay: #3E82A6;
+    --accent-bay-soft: #EBF4F8;
   }
 
   body {
-    font-family: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-family: "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
     background-color: var(--bg-canvas);
     color: var(--text-primary);
-    font-size: 15px;
-    line-height: 1.7;
+    font-size: 15.5px;
+    line-height: 1.72;
     letter-spacing: 0.01em;
     -webkit-font-smoothing: antialiased;
   }
@@ -43,7 +45,7 @@
 }
 
 .font-editorial {
-  font-family: "Source Han Serif SC", "Noto Serif SC", "Songti SC", "STSong", Georgia, serif;
+  font-family: "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
   text-wrap: balance;
 }
 
@@ -54,7 +56,7 @@
 .surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgba(24, 34, 32, 0.03), 0 8px 24px -12px rgba(24, 34, 32, 0.07);
+  box-shadow: 0 1px 2px rgba(26, 40, 36, 0.03), 0 8px 24px -14px rgba(26, 40, 36, 0.07);
 }
 
 .surface-soft {
@@ -78,14 +80,14 @@
   border-radius: 999px;
   background: var(--brand-primary);
   border: 2.5px solid #FFFFFF;
-  box-shadow: 0 2px 6px rgba(24, 34, 32, 0.25);
+  box-shadow: 0 2px 6px rgba(26, 40, 36, 0.22);
   cursor: pointer;
   transition: transform 150ms ease, background-color 150ms ease;
 }
 
 .atelier-slider::-webkit-slider-thumb:hover {
   transform: scale(1.08);
-  background: var(--accent-warm);
+  background: var(--accent-mangrove);
 }
 
 @keyframes gentleSlideUp {

@@ -1,4 +1,10 @@
-import type { ChildArchiveRecord, LessonOutput, ObservationOutput, Toy3DOutput } from '@shared/types';
+import type {
+  ChildArchiveRecord,
+  LessonOutput,
+  ObservationOutput,
+  StructuredSupportBlocks,
+  Toy3DOutput
+} from '@shared/types';
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
   const blob = new Blob([content], { type: mime });
@@ -159,4 +165,26 @@ export function exportToyPrintGuideToWord(toy: Toy3DOutput): void {
     </div>
   `;
   downloadWordDoc(`${toy.toyName}-3D打印委托与玩法单.doc`, `${toy.toyName}打印与玩法单`, body);
+}
+
+export function exportQuickSummaryToWord(
+  title: string,
+  blocks?: StructuredSupportBlocks,
+  plainReply?: string
+): void {
+  const labels = blocks?.labels ?? ['孩子表现', '可能需要的支持', '班级可以先做的一件事', '家园沟通建议'];
+  const body = blocks
+    ? `
+      <h1>${escapeHtml(title)} · 观察与班级支持小结</h1>
+      <p class="note">导出自「童融智评」乡村普惠幼儿园融合教育伙伴</p>
+      <div class="box"><strong>${escapeHtml(labels[0])}：</strong><br/>${escapeHtml(blocks.behavior)}</div>
+      <div class="box"><strong>${escapeHtml(labels[1])}：</strong><br/>${escapeHtml(blocks.support)}</div>
+      <div class="box"><strong>${escapeHtml(labels[2])}：</strong><br/>${escapeHtml(blocks.firstAction)}</div>
+      <div class="box"><strong>${escapeHtml(labels[3])}：</strong><br/>${escapeHtml(blocks.parentTip)}</div>
+    `
+    : `
+      <h1>${escapeHtml(title)} · 融合支持小结</h1>
+      <div class="box">${escapeHtml(plainReply || '')}</div>
+    `;
+  downloadWordDoc(`${title}-支持小结.doc`, `${title}支持小结`, body);
 }

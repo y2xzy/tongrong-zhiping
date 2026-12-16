@@ -103,6 +103,16 @@ export function enforceObservationEthics(output: ObservationOutput): Observation
       '当前以幼儿园日常融合支持与家园协同观察为主；若持续6-8周改善不明显，可沟通家长自愿赴妇幼保健院做一次常规发育指导。';
   }
 
+  const cleanStructured = output.structuredSummary
+    ? {
+        ...output.structuredSummary,
+        behavior: clean(output.structuredSummary.behavior),
+        support: clean(output.structuredSummary.support),
+        firstAction: clean(output.structuredSummary.firstAction),
+        parentTip: clean(output.structuredSummary.parentTip)
+      }
+    : undefined;
+
   return {
     ...output,
     objectiveFacts: sanitizedFacts,
@@ -121,7 +131,8 @@ export function enforceObservationEthics(output: ObservationOutput): Observation
     parentScript: sanitizedParentScript,
     referralNotice: sanitizedReferral,
     ethicsLog: logs,
-    disclaimer: STANDARD_NON_CLINICAL_DISCLAIMER
+    disclaimer: STANDARD_NON_CLINICAL_DISCLAIMER,
+    structuredSummary: cleanStructured
   };
 }
 
@@ -160,6 +171,15 @@ export function enforceLessonEthics(output: LessonOutput): LessonOutput {
     })),
     ethicsLog: logs,
     disclaimer:
-      '【融合备课伦理提示】教案优化坚持通用学习设计（UDL）与去标签包容视角，不贴医疗诊断标签，支持教师根据本班实际进一步人工修订。'
+      '【融合备课伦理提示】教案优化坚持通用学习设计（UDL）与去标签包容视角，不贴医疗诊断标签，支持教师根据本班实际进一步人工修订。',
+    structuredSummary: output.structuredSummary
+      ? {
+          ...output.structuredSummary,
+          behavior: clean(output.structuredSummary.behavior),
+          support: clean(output.structuredSummary.support),
+          firstAction: clean(output.structuredSummary.firstAction),
+          parentTip: clean(output.structuredSummary.parentTip)
+        }
+      : undefined
   };
 }

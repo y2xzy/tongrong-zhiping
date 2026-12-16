@@ -6,7 +6,8 @@ import type {
   CustomPromptMap,
   InteractionLogEntry,
   KnowledgeEntry,
-  LLMConfig
+  LLMConfig,
+  SavedClassPlan
 } from '@shared/types';
 
 const KEYS = {
@@ -15,7 +16,8 @@ const KEYS = {
   knowledge: 'trzp_custom_knowledge_v1',
   archives: 'trzp_child_archives_v1',
   logs: 'trzp_interaction_logs_v1',
-  sessions: 'trzp_chat_sessions_v1'
+  sessions: 'trzp_chat_sessions_v1',
+  savedPlans: 'trzp_saved_class_plans_v1'
 };
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
@@ -154,6 +156,25 @@ export function saveChatSessions(sessions: ChatSession[]): void {
           : s.activeArtifact
     }));
     localStorage.setItem(KEYS.sessions, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota overflow silently
+  }
+}
+
+export function loadSavedPlans(): SavedClassPlan[] {
+  try {
+    const raw = localStorage.getItem(KEYS.savedPlans);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedClassPlan[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSavedPlans(plans: SavedClassPlan[]): void {
+  try {
+    localStorage.setItem(KEYS.savedPlans, JSON.stringify(plans.slice(0, 40)));
   } catch {
     // Ignore quota overflow silently
   }

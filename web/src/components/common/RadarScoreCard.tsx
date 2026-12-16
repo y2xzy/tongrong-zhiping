@@ -70,8 +70,8 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
                 <Radar
                   name={compareName}
                   dataKey="compareScore"
-                  stroke="#C2572E"
-                  fill="#C2572E"
+                  stroke="#D66F3A"
+                  fill="#D66F3A"
                   fillOpacity={0.14}
                   strokeWidth={2}
                   strokeDasharray="4 4"
@@ -80,8 +80,8 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
               <Radar
                 name={primaryName}
                 dataKey="score"
-                stroke="#1E5641"
-                fill="#1E5641"
+                stroke="#2E735C"
+                fill="#2E735C"
                 fillOpacity={0.24}
                 strokeWidth={2.4}
               />
@@ -121,14 +121,14 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
                     {typeof row.compareScore === 'number' && (
                       <span className="text-[#6E7A77]">{row.compareScore} →</span>
                     )}
-                    <span className="font-bold text-[#1E5641]">{row.score}</span>
+                    <span className="font-bold text-[#2E735C]">{row.score}</span>
                     <span className="text-[12.5px] text-[#6E7A77]">/ 5</span>
                     {delta !== null && delta !== 0 && (
                       <span
                         className={`rounded-full px-2 py-0.5 text-[12px] font-bold ${
                           delta > 0
-                            ? 'bg-[#E9F3EE] text-[#1E5641]'
-                            : 'bg-[#FCF0EA] text-[#C2572E]'
+                            ? 'bg-[#E6F3EC] text-[#2E735C]'
+                            : 'bg-[#FDF1EA] text-[#D66F3A]'
                         }`}
                       >
                         {delta > 0 ? `+${delta}` : delta}
@@ -138,7 +138,7 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
                 </div>
                 <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E5E1D8]">
                   <div
-                    className="h-full rounded-full bg-[#1E5641] transition-all duration-300"
+                    className="h-full rounded-full bg-[#2E735C] transition-all duration-300"
                     style={{ width: `${pct}%` }}
                   />
                 </div>

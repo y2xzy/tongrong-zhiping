@@ -45,20 +45,20 @@ export const ChildArchiveView: React.FC<ChildArchiveViewProps> = ({
     : [];
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col bg-[#FAF9F6]">
-      <header className="no-print flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[rgba(24,34,32,0.06)] px-4 sm:px-6">
+    <div className="flex h-full min-w-0 flex-1 flex-col bg-[#FBF9F4]">
+      <header className="no-print flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[rgba(26,40,36,0.07)] px-4 sm:px-6">
         <div className="flex items-center gap-2.5 min-w-0">
           {!sidebarOpen && (
             <button
               type="button"
               onClick={onOpenSidebar}
-              aria-label="展开历史对话栏"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#52605D] hover:bg-[#EDEAE2] hover:text-[#182220]"
+              aria-label="展开导航栏"
+              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[#53635E] hover:bg-[#EFECE2] hover:text-[#1A2824]"
             >
               <PanelLeftOpen className="h-5 w-5" aria-hidden="true" />
             </button>
           )}
-          <h1 className="truncate text-[15px] font-semibold text-[#182220]">
+          <h1 className="truncate text-[15px] font-semibold text-[#1A2824]">
             孩子的成长追踪档案（化名保密）
           </h1>
         </div>
@@ -68,16 +68,16 @@ export const ChildArchiveView: React.FC<ChildArchiveViewProps> = ({
             <button
               type="button"
               onClick={() => exportArchiveToWord(selectedAlias, childRecords)}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[rgba(24,34,32,0.12)] bg-white px-3.5 text-[13.5px] font-semibold text-[#182220] hover:bg-[#F5F3EE]"
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-[rgba(26,40,36,0.12)] bg-white px-3.5 text-[13.5px] font-semibold text-[#1A2824] hover:bg-[#F6F3EC]"
             >
-              <Download className="h-4 w-4 text-[#52605D]" aria-hidden="true" />
+              <Download className="h-4 w-4 text-[#53635E]" aria-hidden="true" />
               <span className="hidden sm:inline">导出成长档案 (.doc)</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => onStartObservationForChild(selectedAlias)}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#1E5641] px-4 text-[13.5px] font-semibold text-white hover:bg-[#174433]"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#2E735C] px-4 text-[13.5px] font-semibold text-white hover:bg-[#245B49]"
           >
             <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
             记一次新观察
@@ -110,8 +110,8 @@ export const ChildArchiveView: React.FC<ChildArchiveViewProps> = ({
                     onClick={() => setSelectedAlias(alias)}
                     className={`min-h-[40px] rounded-full px-4 text-[14px] font-semibold transition-colors ${
                       active
-                        ? 'bg-[#1E5641] text-white'
-                        : 'border border-[rgba(24,34,32,0.1)] bg-white text-[#182220] hover:bg-[#F5F3EE]'
+                        ? 'bg-[#2E735C] text-white'
+                        : 'border border-[rgba(26,40,36,0.1)] bg-white text-[#1A2824] hover:bg-[#F6F3EC]'
                     }`}
                   >
                     {alias}（{count} 次）
@@ -153,7 +153,7 @@ export const ChildArchiveView: React.FC<ChildArchiveViewProps> = ({
                       className="flex w-full items-start justify-between gap-4 p-5 text-left hover:bg-[#FAF9F6]"
                     >
                       <div className="space-y-1.5 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-[#1E5641]">
+                        <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-[#2E735C]">
                           <span>{rec.dateLabel}</span>
                           <span>·</span>
                           <span>{rec.playZone}</span>
