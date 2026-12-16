@@ -220,8 +220,11 @@ export function detectIntent(
     text
   );
   const toySignals = /3d|stl|教具|图纸|打印|模型|配对板|沟通卡座|插柱|日程板|嵌板/i.test(text);
+  const generalChatSignals = /^(你好|您好|嗨|哈喽|早上好|下午好|晚上好|你是谁|你叫什么|你能做什么|你会什么|你可以干嘛|帮帮我|谢谢|多谢|再见)/.test(
+    text
+  );
 
-  if (text.length < 18 && !lessonSignals && !toySignals && !/观察|示例/.test(text)) {
+  if (generalChatSignals || (text.length < 18 && !lessonSignals && !toySignals && !/观察|示例/.test(text))) {
     return { kind: 'clarify' };
   }
 
@@ -572,13 +575,103 @@ export async function runChatTurn(
   );
 
   if (action.kind === 'clarify') {
-    const stages: AgentStageEvent[] = [
-      { stage: 1, name: 'Stage 1 · 理解您的保教场景', status: 'done', summary: '等待补充日常观察或原教案内容' }
-    ];
-    options.onStageEvent?.(stages[0]);
+    const msg = req.message.trim();
+    const isLive = options.llmConfig.mode === 'live' && Boolean(options.llmConfig.apiKey?.trim());
+    const stages: AgentStageEvent[] = [];
+
+    if (isLive) {
+      const s1Run: AgentStageEvent = {
+        stage: 1,
+        name: 'Stage 1 · 在线对话理解',
+        status: 'running',
+        summary: `正在调用 ${options.llmConfig.model} 回答您的问题...`
+      };
+      options.onStageEvent?.(s1Run);
+
+      try {
+        const chatSystemPrompt = `你是“童融智评”——专门陪伴海南乡村普惠性幼儿园一线老师开展学前融合教育的温和AI伙伴（不是冷冰冰的客服机器，也绝不输出医学诊断词）。
+【你的三大核心本领】
+1. 观察记录评估：帮老师读懂孩子在入园、进餐、午睡、游戏和同伴交往里的日常表现与细微需要，给出明天进班就能做的办法和温和家园沟通话术。
+2. 融合教案优化：在老师原教案骨架上，结合小/中/大班差异与班内特殊幼儿需求（如冲动推打、说话慢、怕吵等），提出低成本、随手材料即可落地的修改方案，并支持导出 Word。
+3. 玩教具小工坊：根据教案或孩子需要，直接出防误吞（≥35mm）的 3D 打印玩教具图纸（.STL）和打印说明。
+
+【回答要求】
+- 根据老师这一句的真实内容自然、有温度地回复（如果是在问“你是谁/你能做什么”，就亲切介绍自己；如果是咨询带班小困惑，就直接给出大白话实用小建议）。
+- 用简洁大白话分点或分段，尽量不使用繁琐 Markdown 星号（**）等格式符号。`;
+
+        const rawReply = await callChatCompletions(
+          options.llmConfig,
+          [
+            { role: 'system', content: chatSystemPrompt },
+            ...req.history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
+            { role: 'user', content: msg }
+          ],
+          1500
+        );
+
+        const cleanReply = sanitizeTextAndLog(rawReply).sanitized;
+        const done1: AgentStageEvent = {
+          stage: 1,
+          name: 'Stage 1 · 在线大模型自由对话',
+          status: 'done',
+          summary: `由 ${options.llmConfig.model} 实时生成回复`
+        };
+        stages.push(done1);
+        options.onStageEvent?.(done1);
+
+        return {
+          replyText: cleanReply,
+          resolvedModule: 'clarify',
+          stages,
+          followUps: [
+            '加载「入园问好不直视（日常）」观察示例',
+            '加载《认识红色和黄色》+ 冲动倾向幼儿试试',
+            '直接看看防误吞 3D 玩教具图纸'
+          ],
+          modeUsed: 'live'
+        };
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : '在线接口暂不可用';
+        const warn1: AgentStageEvent = {
+          stage: 1,
+          name: 'Stage 1 · 在线对话降级提示',
+          status: 'warn',
+          summary: `${reason}，已自动切回离线问答`
+        };
+        stages.push(warn1);
+        options.onStageEvent?.(warn1);
+      }
+    }
+
+    // Varied, natural offline replies (never repeat the exact same boilerplate for greetings / identity / capabilities)
+    let offlineReply = '';
+    if (/^(你好|您好|嗨|哈喽|早上好|下午好|晚上好)/.test(msg)) {
+      offlineReply =
+        '老师您好！辛苦啦，我是您的融合教育伙伴「童融智评」。不管是孩子在园里的日常点滴、明天的教案怎么调，还是想做件顺手的 3D 小教具，都可以直接跟我聊。';
+    } else if (/你是谁|你叫什么/.test(msg)) {
+      offlineReply =
+        '我是「童融智评」，专门帮乡村普惠园一线老师分担融合保教压力的小助手。我不会用晦涩的特教黑话考您，只帮您把日常观察理顺、把现有教案微调得让每个孩子都跟得上。';
+    } else if (/能做什么|会什么|怎么用|干嘛/.test(msg)) {
+      offlineReply =
+        '我可以陪您做三件最省事的实事：\n1）看孩子：您把入园、进餐、午睡或游戏里的观察随记发给我（支持拍照和语音），我帮您理清孩子需要什么支持、明天进班先做哪一步、家长微信怎么说；\n2）改教案：把您写好的教案发过来，我在您原教案上帮您排查容易掉队或起冲突的小风险，换成农村随手能找的材料；\n3）出教具图纸：根据这节课直接配一套防误吞的 3D 打印玩教具模型和打印说明。';
+    } else {
+      offlineReply =
+        '老师我听着呢！您可以直接把今天遇到的幼儿表现（比如入园、进餐、午睡或游戏中的一小段画面）或者您现有的教案发给我，我马上结合班级年龄段帮您出主意。也可以先点下面的示范按钮试试看：';
+    }
+
+    if (stages.length === 0) {
+      const doneOffline: AgentStageEvent = {
+        stage: 1,
+        name: 'Stage 1 · 离线对话响应',
+        status: 'done',
+        summary: '已识别您的意图并给出自然引导'
+      };
+      stages.push(doneOffline);
+      options.onStageEvent?.(doneOffline);
+    }
+
     return {
-      replyText:
-        '老师您好！为了能给出真正贴合您班上孩子的建议，方便告诉下面任意一件事吗？\n1）**观察孩子**：描述一段今天在入园、进餐、午睡或游戏里的具体表现；\n2）**调整教案**：把您写好的原教案粘贴或传上来，再附一句班上特殊孩子的情况（如怕吵或易冲动推人）。',
+      replyText: offlineReply,
       resolvedModule: 'clarify',
       stages,
       followUps: [
@@ -586,7 +679,7 @@ export async function runChatTurn(
         '加载《认识红色和黄色》+ 冲动倾向幼儿试试',
         '直接看看防误吞 3D 玩教具图纸'
       ],
-      modeUsed: options.llmConfig.mode
+      modeUsed: 'offline'
     };
   }
 

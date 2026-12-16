@@ -113,6 +113,20 @@ function getLoadingStatusText(intent: ChatIntent): string {
   return '正在结合儿童发展参考为您整理…';
 }
 
+function renderFormattedText(text: string): React.ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-[#1A2824]">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   session,
   sidebarOpen,
@@ -375,8 +389,17 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <div className="surface-card min-w-0 flex-1 rounded-2xl p-4 sm:p-5 space-y-4">
                       {/* Partner Status + Collapsible Thinking Strip */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(26,40,36,0.07)] pb-2.5">
-                        <span className="text-[13.5px] font-semibold text-[#2E735C]">
-                          融合教育伙伴 · 已为您梳理完成
+                        <span className="inline-flex items-center gap-2 text-[13.5px] font-semibold text-[#2E735C]">
+                          <span>融合教育伙伴</span>
+                          <span
+                            className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${
+                              msg.modeUsed === 'live'
+                                ? 'bg-[#E6F3EC] text-[#2E735C]'
+                                : 'bg-[#F6F3EC] text-[#53635E]'
+                            }`}
+                          >
+                            {msg.modeUsed === 'live' ? '在线大模型回复' : '离线循证兜底'}
+                          </span>
                         </span>
                         {msg.stages && msg.stages.length > 0 && (
                           <button
@@ -409,7 +432,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       )}
 
                       <p className="whitespace-pre-wrap text-[15.5px] leading-relaxed text-[#1A2824]">
-                        {msg.content}
+                        {renderFormattedText(msg.content)}
                       </p>
 
                       {/* Auto-Structured 4 Actionable Sections */}
@@ -460,53 +483,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       )}
 
                       {/* Practical Bottom Actions: Copy / Export / Favorite */}
-                      <div className="flex flex-wrap items-center gap-2 border-t border-[rgba(26,40,36,0.07)] pt-3">
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyMessage(msg)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3 text-[13px] font-medium text-[#1A2824] hover:bg-[#EAE5D9]"
-                        >
-                          {copiedMsgId === msg.id ? (
-                            <Check className="h-3.5 w-3.5 text-[#2E735C]" aria-hidden="true" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5 text-[#53635E]" aria-hidden="true" />
-                          )}
-                          {copiedMsgId === msg.id ? '已复制建议' : '复制建议'}
-                        </button>
+                      {(Boolean(msg.artifact) || Boolean(msg.structuredBlocks)) && (
+                        <div className="flex flex-wrap items-center gap-2 border-t border-[rgba(26,40,36,0.07)] pt-3">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(msg)}
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3 text-[13px] font-medium text-[#1A2824] hover:bg-[#EAE5D9]"
+                          >
+                            {copiedMsgId === msg.id ? (
+                              <Check className="h-3.5 w-3.5 text-[#2E735C]" aria-hidden="true" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5 text-[#53635E]" aria-hidden="true" />
+                            )}
+                            {copiedMsgId === msg.id ? '已复制建议' : '复制建议'}
+                          </button>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            exportQuickSummaryToWord(
-                              session.title || '观察与支持小结',
-                              msg.structuredBlocks,
-                              msg.content
-                            )
-                          }
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3 text-[13px] font-medium text-[#1A2824] hover:bg-[#EAE5D9]"
-                        >
-                          <Download className="h-3.5 w-3.5 text-[#53635E]" aria-hidden="true" />
-                          导出观察小结
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              exportQuickSummaryToWord(
+                                session.title || '观察与支持小结',
+                                msg.structuredBlocks,
+                                msg.content
+                              )
+                            }
+                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3 text-[13px] font-medium text-[#1A2824] hover:bg-[#EAE5D9]"
+                          >
+                            <Download className="h-3.5 w-3.5 text-[#53635E]" aria-hidden="true" />
+                            导出观察小结
+                          </button>
 
-                        <button
-                          type="button"
-                          disabled={msg.savedToFavorites}
-                          onClick={() => onSaveToClassPlans(msg)}
-                          className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
-                            msg.savedToFavorites
-                              ? 'bg-[#E6F3EC] text-[#2E735C]'
-                              : 'bg-[#F6F3EC] text-[#1A2824] hover:bg-[#EAE5D9]'
-                          }`}
-                        >
-                          {msg.savedToFavorites ? (
-                            <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                          ) : (
-                            <Bookmark className="h-3.5 w-3.5 text-[#3E82A6]" aria-hidden="true" />
-                          )}
-                          {msg.savedToFavorites ? '已收藏到班级方案' : '收藏到班级方案'}
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            disabled={msg.savedToFavorites}
+                            onClick={() => onSaveToClassPlans(msg)}
+                            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
+                              msg.savedToFavorites
+                                ? 'bg-[#E6F3EC] text-[#2E735C]'
+                                : 'bg-[#F6F3EC] text-[#1A2824] hover:bg-[#EAE5D9]'
+                            }`}
+                          >
+                            {msg.savedToFavorites ? (
+                              <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                            ) : (
+                              <Bookmark className="h-3.5 w-3.5 text-[#3E82A6]" aria-hidden="true" />
+                            )}
+                            {msg.savedToFavorites ? '已收藏到班级方案' : '收藏到班级方案'}
+                          </button>
+                        </div>
+                      )}
 
                       {/* Follow-Up Suggestions */}
                       {msg.followUps && msg.followUps.length > 0 && (

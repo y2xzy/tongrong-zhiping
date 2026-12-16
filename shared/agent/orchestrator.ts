@@ -53,7 +53,7 @@ export interface ChatCompletionMessage {
 export async function callChatCompletions(
   config: LLMConfig,
   messages: ChatCompletionMessage[],
-  maxTokens = 2400
+  maxTokens = 6144
 ): Promise<string> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 65000);
