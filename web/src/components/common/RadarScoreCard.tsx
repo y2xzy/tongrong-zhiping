@@ -22,6 +22,7 @@ interface RadarScoreCardProps {
   data: RadarDatum[];
   primaryName: string;
   compareName?: string;
+  layout?: 'auto' | 'stacked';
 }
 
 export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
@@ -29,36 +30,48 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
   subtitle,
   data,
   primaryName,
-  compareName
+  compareName,
+  layout = 'auto'
 }) => {
+  const isStacked = layout === 'stacked';
+
   return (
-    <div className="print-card atelier-card rounded-2xl p-4 sm:p-5">
-      <div className="mb-3">
-        <h3 className="font-editorial text-base font-bold text-[#1B2A29]">{title}</h3>
-        {subtitle && <p className="mt-0.5 text-xs text-[#5C6B68]">{subtitle}</p>}
+    <section
+      aria-label={title}
+      className="surface-card rounded-2xl p-5 sm:p-6"
+    >
+      <div className="mb-4">
+        <h3 className="font-editorial text-lg font-bold text-[#182220]">{title}</h3>
+        {subtitle && <p className="mt-1 text-[13.5px] text-[#52605D]">{subtitle}</p>}
       </div>
 
-      <div className="grid grid-cols-1 items-center gap-4 md:grid-cols-12">
-        <div className="h-[245px] w-full md:col-span-7">
+      <div
+        className={
+          isStacked
+            ? 'grid grid-cols-1 gap-5'
+            : 'grid grid-cols-1 items-center gap-6 lg:grid-cols-12'
+        }
+      >
+        <div className={isStacked ? 'h-[250px] w-full' : 'h-[260px] w-full lg:col-span-6'}>
           <ResponsiveContainer width="100%" height="100%">
-            <RadarChart cx="50%" cy="50%" outerRadius="72%" data={data}>
-              <PolarGrid stroke="#D8D2C5" />
+            <RadarChart cx="50%" cy="50%" outerRadius="70%" data={data}>
+              <PolarGrid stroke="#DAD4C8" />
               <PolarAngleAxis
                 dataKey="dimension"
-                tick={{ fill: '#1B2A29', fontSize: 11.5, fontWeight: 600 }}
+                tick={{ fill: '#182220', fontSize: 12.5, fontWeight: 600 }}
               />
               <PolarRadiusAxis
                 angle={90}
                 domain={[0, 5]}
                 tickCount={6}
-                tick={{ fontSize: 10, fill: '#7B8885' }}
+                tick={{ fontSize: 11, fill: '#6E7A77' }}
               />
               {compareName && (
                 <Radar
                   name={compareName}
                   dataKey="compareScore"
-                  stroke="#C85A32"
-                  fill="#C85A32"
+                  stroke="#C2572E"
+                  fill="#C2572E"
                   fillOpacity={0.14}
                   strokeWidth={2}
                   strokeDasharray="4 4"
@@ -67,25 +80,28 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
               <Radar
                 name={primaryName}
                 dataKey="score"
-                stroke="#2D6A4F"
-                fill="#2D6A4F"
-                fillOpacity={0.25}
+                stroke="#1E5641"
+                fill="#1E5641"
+                fillOpacity={0.24}
                 strokeWidth={2.4}
               />
               <Tooltip
                 contentStyle={{
-                  backgroundColor: '#FFFEFB',
-                  borderColor: '#E5DFD2',
+                  backgroundColor: '#FFFFFF',
+                  borderColor: '#E5E0D5',
                   borderRadius: '12px',
-                  fontSize: '12px'
+                  fontSize: '13px'
                 }}
               />
-              <Legend wrapperStyle={{ fontSize: '11.5px' }} />
+              <Legend wrapperStyle={{ fontSize: '12.5px' }} />
             </RadarChart>
           </ResponsiveContainer>
         </div>
 
-        <div className="space-y-2 md:col-span-5" aria-label="维度数值汇总">
+        <div
+          className={isStacked ? 'grid grid-cols-1 gap-2.5 sm:grid-cols-2' : 'space-y-2.5 lg:col-span-6'}
+          aria-label="各维度评分明细"
+        >
           {data.map((row) => {
             const delta =
               typeof row.compareScore === 'number'
@@ -95,22 +111,24 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
             return (
               <div
                 key={row.dimension}
-                className="atelier-card-soft rounded-xl px-3 py-2 text-xs"
+                className="rounded-xl border border-[rgba(24,34,32,0.08)] bg-[#FAF9F6] px-3.5 py-2.5"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-medium text-[#1B2A29]">{row.dimension}</span>
-                  <div className="tabular-nums flex items-center gap-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="min-w-0 truncate text-[13.5px] font-semibold text-[#182220]">
+                    {row.dimension}
+                  </span>
+                  <div className="tabular-nums flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13.5px]">
                     {typeof row.compareScore === 'number' && (
-                      <span className="text-[#8B9794]">{row.compareScore} →</span>
+                      <span className="text-[#6E7A77]">{row.compareScore} →</span>
                     )}
-                    <span className="font-bold text-[#2D6A4F]">{row.score}</span>
-                    <span className="text-[11px] text-[#8B9794]">/ 5</span>
+                    <span className="font-bold text-[#1E5641]">{row.score}</span>
+                    <span className="text-[12.5px] text-[#6E7A77]">/ 5</span>
                     {delta !== null && delta !== 0 && (
                       <span
-                        className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                        className={`rounded-full px-2 py-0.5 text-[12px] font-bold ${
                           delta > 0
-                            ? 'bg-[#2D6A4F]/12 text-[#2D6A4F]'
-                            : 'bg-[#C85A32]/12 text-[#C85A32]'
+                            ? 'bg-[#E9F3EE] text-[#1E5641]'
+                            : 'bg-[#FCF0EA] text-[#C2572E]'
                         }`}
                       >
                         {delta > 0 ? `+${delta}` : delta}
@@ -118,9 +136,9 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
                     )}
                   </div>
                 </div>
-                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#E6E0D3]">
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E5E1D8]">
                   <div
-                    className="h-full rounded-full bg-[#2D6A4F] transition-all"
+                    className="h-full rounded-full bg-[#1E5641] transition-all duration-300"
                     style={{ width: `${pct}%` }}
                   />
                 </div>
@@ -129,6 +147,6 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
           })}
         </div>
       </div>
-    </div>
+    </section>
   );
 };

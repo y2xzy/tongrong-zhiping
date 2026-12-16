@@ -1,8 +1,11 @@
+import { runChatTurn } from '@shared/agent/chatEngine';
 import { runAgentModule } from '@shared/agent/orchestrator';
 import type {
   AgentStageEvent,
   AnyModuleOutput,
   AnyModulePayload,
+  ChatTurnRequest,
+  ChatTurnResponse,
   CustomPromptMap,
   KnowledgeEntry,
   LLMConfig
@@ -16,13 +19,62 @@ export interface ExecuteAgentParams {
   onStageEvent: (event: AgentStageEvent) => void;
 }
 
+export interface ExecuteChatTurnParams {
+  request: ChatTurnRequest;
+  llmConfig: LLMConfig;
+  customPrompts: CustomPromptMap;
+  customKnowledge: KnowledgeEntry[];
+  onStageEvent: (event: AgentStageEvent) => void;
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/**
- * Runs the 4-stage pipeline preferring the backend SSE endpoint (`/api/run-module`),
- * and seamlessly falling back to the isomorphic in-browser engine on static hosting
- * or network interruption with gentle stage pacing for clarity.
- */
+async function consumeSSEStream<T>(
+  resp: Response,
+  onStageEvent: (event: AgentStageEvent) => void
+): Promise<T> {
+  if (!resp.body) {
+    throw new Error('Response body unavailable');
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let finalResult: T | null = null;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() ?? '';
+
+    for (const block of blocks) {
+      const lines = block.split('\n');
+      let eventName = 'message';
+      let dataLine = '';
+      for (const line of lines) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+      }
+      if (!dataLine) continue;
+      const parsed = JSON.parse(dataLine);
+      if (eventName === 'stage') {
+        onStageEvent(parsed as AgentStageEvent);
+      } else if (eventName === 'result') {
+        finalResult = parsed as T;
+      } else if (eventName === 'error') {
+        throw new Error(parsed.message || 'SSE Error');
+      }
+    }
+  }
+
+  if (!finalResult) {
+    throw new Error('SSE stream ended without result');
+  }
+  return finalResult;
+}
+
 export async function executeAgentPipeline({
   payload,
   llmConfig,
@@ -30,7 +82,7 @@ export async function executeAgentPipeline({
   customKnowledge,
   onStageEvent
 }: ExecuteAgentParams): Promise<{ output: AnyModuleOutput; stages: AgentStageEvent[] }> {
-  const tryBackend = async (): Promise<{ output: AnyModuleOutput; stages: AgentStageEvent[] }> => {
+  try {
     const resp = await fetch('/api/run-module', {
       method: 'POST',
       headers: {
@@ -46,62 +98,18 @@ export async function executeAgentPipeline({
       })
     });
 
-    if (!resp.ok || !resp.body) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
     const contentType = resp.headers.get('content-type') || '';
     if (!contentType.includes('text/event-stream')) {
       const json = (await resp.json()) as { ok: boolean; output: AnyModuleOutput; stages: AgentStageEvent[] };
       if (!json.ok) throw new Error('Backend returned failure');
       for (const s of json.stages ?? []) {
         onStageEvent(s);
-        await sleep(120);
+        await sleep(100);
       }
       return { output: json.output, stages: json.stages ?? [] };
     }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let finalResult: { output: AnyModuleOutput; stages: AgentStageEvent[] } | null = null;
-
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const blocks = buffer.split('\n\n');
-      buffer = blocks.pop() ?? '';
-
-      for (const block of blocks) {
-        const lines = block.split('\n');
-        let eventName = 'message';
-        let dataLine = '';
-        for (const line of lines) {
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          if (line.startsWith('data:')) dataLine += line.slice(5).trim();
-        }
-        if (!dataLine) continue;
-        const parsed = JSON.parse(dataLine);
-        if (eventName === 'stage') {
-          onStageEvent(parsed as AgentStageEvent);
-        } else if (eventName === 'result') {
-          finalResult = parsed as { output: AnyModuleOutput; stages: AgentStageEvent[] };
-        } else if (eventName === 'error') {
-          throw new Error(parsed.message || 'SSE Error');
-        }
-      }
-    }
-
-    if (!finalResult) {
-      throw new Error('SSE stream ended without result');
-    }
-    return finalResult;
-  };
-
-  try {
-    return await tryBackend();
+    return await consumeSSEStream<{ output: AnyModuleOutput; stages: AgentStageEvent[] }>(resp, onStageEvent);
   } catch {
     const collected: AgentStageEvent[] = [];
     const res = await runAgentModule(payload, {
@@ -113,9 +121,58 @@ export async function executeAgentPipeline({
 
     for (const ev of collected) {
       onStageEvent(ev);
-      if (ev.status !== 'running') {
-        await sleep(140);
+      if (ev.status !== 'running') await sleep(120);
+    }
+    return res;
+  }
+}
+
+export async function executeChatTurn({
+  request,
+  llmConfig,
+  customPrompts,
+  customKnowledge,
+  onStageEvent
+}: ExecuteChatTurnParams): Promise<ChatTurnResponse> {
+  try {
+    const resp = await fetch('/api/chat', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'text/event-stream'
+      },
+      body: JSON.stringify({
+        request,
+        llmConfig,
+        customPrompts,
+        customKnowledge,
+        stream: true
+      })
+    });
+
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
+    const contentType = resp.headers.get('content-type') || '';
+    if (!contentType.includes('text/event-stream')) {
+      const json = (await resp.json()) as ChatTurnResponse & { ok: boolean };
+      if (!json.ok) throw new Error('Chat backend failure');
+      for (const s of json.stages ?? []) {
+        onStageEvent(s);
+        await sleep(90);
       }
+      return json;
+    }
+    return await consumeSSEStream<ChatTurnResponse>(resp, onStageEvent);
+  } catch {
+    const collected: AgentStageEvent[] = [];
+    const res = await runChatTurn(request, {
+      llmConfig,
+      customPrompts,
+      customKnowledge,
+      onStageEvent: (ev) => collected.push(ev)
+    });
+    for (const ev of collected) {
+      onStageEvent(ev);
+      if (ev.status !== 'running') await sleep(100);
     }
     return res;
   }
@@ -124,7 +181,9 @@ export async function executeAgentPipeline({
 export async function testBackendHealth(): Promise<{
   backendReachable: boolean;
   hasServerDeepSeekKey: boolean;
+  defaultBaseUrl: string;
   defaultModel: string;
+  hasVisionOcr: boolean;
 }> {
   try {
     const resp = await fetch('/api/health');
@@ -132,18 +191,24 @@ export async function testBackendHealth(): Promise<{
     const data = (await resp.json()) as {
       ok: boolean;
       hasServerDeepSeekKey: boolean;
-      defaultModel: string;
+      defaultBaseUrl?: string;
+      defaultModel?: string;
+      hasVisionOcr?: boolean;
     };
     return {
       backendReachable: Boolean(data.ok),
       hasServerDeepSeekKey: Boolean(data.hasServerDeepSeekKey),
-      defaultModel: data.defaultModel || 'deepseek-chat'
+      defaultBaseUrl: data.defaultBaseUrl || 'https://api.deepseek.com/v1',
+      defaultModel: data.defaultModel || 'deepseek-chat',
+      hasVisionOcr: Boolean(data.hasVisionOcr)
     };
   } catch {
     return {
       backendReachable: false,
       hasServerDeepSeekKey: false,
-      defaultModel: 'deepseek-chat'
+      defaultBaseUrl: 'https://api.deepseek.com/v1',
+      defaultModel: 'deepseek-chat',
+      hasVisionOcr: false
     };
   }
 }

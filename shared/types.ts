@@ -319,6 +319,7 @@ export interface ChildArchiveRecord {
   radarScores: Record<DomainKey, number>;
   summary: string;
   isPreset?: boolean;
+  fullOutput?: ObservationOutput;
 }
 
 export interface InteractionLogEntry {
@@ -331,4 +332,50 @@ export interface InteractionLogEntry {
   citationIds: string[];
   ethicsCount: number;
   manualEdited?: boolean;
+}
+
+export type ChatIntent = 'auto' | 'lesson-optimizer' | 'observation-tracker' | 'toy-3d-studio';
+
+export type CanvasArtifact = LessonOutput | ObservationOutput | Toy3DOutput;
+
+export interface ChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  createdAt: number;
+  intent?: ChatIntent;
+  photoDataUrl?: string;
+  attachmentName?: string;
+  stages?: AgentStageEvent[];
+  artifact?: CanvasArtifact;
+  followUps?: string[];
+  modeUsed?: 'live' | 'offline';
+}
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messages: ChatMessage[];
+  activeArtifact?: CanvasArtifact;
+}
+
+export interface ChatTurnRequest {
+  message: string;
+  preferredIntent?: ChatIntent;
+  ageGroupHint?: AgeGroup;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  activeArtifact?: CanvasArtifact;
+  photoDataUrl?: string;
+  attachmentName?: string;
+}
+
+export interface ChatTurnResponse {
+  replyText: string;
+  resolvedModule: 'lesson-optimizer' | 'observation-tracker' | 'toy-3d-studio' | 'clarify';
+  artifact?: CanvasArtifact;
+  stages: AgentStageEvent[];
+  followUps: string[];
+  modeUsed: 'live' | 'offline';
+  suggestedTitle?: string;
 }

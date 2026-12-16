@@ -308,17 +308,24 @@ export function runObservationOffline(
     };
   }
 
-  // Stage 1: sanitize diagnostic induction words out of objective facts & extract facts
-  const { sanitized: cleanRaw, logs: preLogs } = sanitizeTextAndLog(cleanedText);
-  const sentenceParts = cleanRaw
+  // Stage 1: sanitize diagnostic induction words out of objective facts & filter out subjective anxiety/guess sentences
+  const { sanitized: _cleanRaw, logs: preLogs } = sanitizeTextAndLog(cleanedText);
+  const rawSentences = cleanedText
     .split(/[。！？\r\n]+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 4);
 
+  const diagnosticOrSubjectiveRe =
+    /自闭症|孤独症|多动症|ADHD|阿斯伯格|智障|智力障碍|脑瘫|抑郁症|感统失调|发育迟缓症|好焦虑|不知道怎么教|是不是有|偷偷问|确诊|疑似/;
+
+  const cleanObjectiveSentences = rawSentences.filter((s) => !diagnosticOrSubjectiveRe.test(s));
+
   const objectiveFacts =
-    sentenceParts.length > 0
-      ? sentenceParts.slice(0, 4).map((s) => `【${input.playZone}客观记录】${s}`)
-      : [`【${input.playZone}行为特征】${input.selectedTags.join('、')}`];
+    cleanObjectiveSentences.length > 0
+      ? cleanObjectiveSentences.slice(0, 4).map((s) => `【${input.playZone}客观记录】${s}`)
+      : input.selectedTags.length > 0
+        ? [`【${input.playZone}客观行为观察】幼儿表现出：${input.selectedTags.join('、')}`]
+        : [`【${input.playZone}客观记录】已关注幼儿在游戏中的行为表现与同伴互动状态`];
 
   const allSignals = `${cleanedText} ${input.selectedTags.join(' ')}`;
 

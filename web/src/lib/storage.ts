@@ -1,6 +1,7 @@
 import demoCases from '@shared/data/demo_cases.json';
 import { DEFAULT_SYSTEM_PROMPTS } from '@shared/agent/prompts';
 import type {
+  ChatSession,
   ChildArchiveRecord,
   CustomPromptMap,
   InteractionLogEntry,
@@ -9,11 +10,12 @@ import type {
 } from '@shared/types';
 
 const KEYS = {
-  llmConfig: 'trzp_llm_config_v1',
+  llmConfig: 'trzp_llm_config_v2',
   prompts: 'trzp_custom_prompts_v1',
   knowledge: 'trzp_custom_knowledge_v1',
   archives: 'trzp_child_archives_v1',
-  logs: 'trzp_interaction_logs_v1'
+  logs: 'trzp_interaction_logs_v1',
+  sessions: 'trzp_chat_sessions_v1'
 };
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
@@ -37,6 +39,10 @@ export function loadLLMConfig(): LLMConfig {
 
 export function saveLLMConfig(config: LLMConfig): void {
   localStorage.setItem(KEYS.llmConfig, JSON.stringify(config));
+}
+
+export function hasSavedLLMConfig(): boolean {
+  return Boolean(localStorage.getItem(KEYS.llmConfig));
 }
 
 export function loadCustomPrompts(): CustomPromptMap {
@@ -98,4 +104,57 @@ export function loadInteractionLogs(): InteractionLogEntry[] {
 
 export function saveInteractionLogs(logs: InteractionLogEntry[]): void {
   localStorage.setItem(KEYS.logs, JSON.stringify(logs.slice(0, 30)));
+}
+
+export function loadChatSessions(): ChatSession[] {
+  try {
+    const raw = localStorage.getItem(KEYS.sessions);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as ChatSession[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persists recent chat sessions while stripping large inline photo data URLs
+ * and raw STL text blobs to stay safely under browser localStorage quotas.
+ */
+export function saveChatSessions(sessions: ChatSession[]): void {
+  try {
+    const trimmed = sessions.slice(0, 15).map((s) => ({
+      ...s,
+      messages: s.messages.map((m) => ({
+        ...m,
+        photoDataUrl: undefined,
+        artifact: m.artifact
+          ? m.artifact.module === 'toy-3d-studio'
+            ? {
+                ...m.artifact,
+                cadResult: {
+                  ...m.artifact.cadResult,
+                  stlText: '',
+                  mesh: { ...m.artifact.cadResult.mesh, triangles: [] }
+                }
+              }
+            : m.artifact
+          : undefined
+      })),
+      activeArtifact:
+        s.activeArtifact?.module === 'toy-3d-studio'
+          ? {
+              ...s.activeArtifact,
+              cadResult: {
+                ...s.activeArtifact.cadResult,
+                stlText: '',
+                mesh: { ...s.activeArtifact.cadResult.mesh, triangles: [] }
+              }
+            }
+          : s.activeArtifact
+    }));
+    localStorage.setItem(KEYS.sessions, JSON.stringify(trimmed));
+  } catch {
+    // Ignore quota overflow silently
+  }
 }

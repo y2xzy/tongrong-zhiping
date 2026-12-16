@@ -45,13 +45,18 @@ const STAGE_NAMES: Record<AnyModulePayload['module'], [string, string, string, s
   ]
 };
 
-async function callOpenAICompatible(
+export interface ChatCompletionMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+
+export async function callChatCompletions(
   config: LLMConfig,
-  systemPrompt: string,
-  userPrompt: string
+  messages: ChatCompletionMessage[],
+  maxTokens = 2400
 ): Promise<string> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 25000);
+  const timeout = setTimeout(() => controller.abort(), 65000);
   try {
     const base = config.baseUrl.replace(/\/+$/, '');
     const resp = await fetch(`${base}/chat/completions`, {
@@ -63,10 +68,8 @@ async function callOpenAICompatible(
       body: JSON.stringify({
         model: config.model || 'deepseek-chat',
         temperature: config.temperature ?? 0.3,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt }
-        ]
+        max_tokens: maxTokens,
+        messages
       }),
       signal: controller.signal
     });
@@ -77,9 +80,15 @@ async function callOpenAICompatible(
     }
 
     const data = (await resp.json()) as {
-      choices?: Array<{ message?: { content?: string } }>;
+      choices?: Array<{
+        message?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+        };
+      }>;
     };
-    const content = data?.choices?.[0]?.message?.content;
+    const msg = data?.choices?.[0]?.message;
+    const content = msg?.content?.trim() || msg?.reasoning_content?.trim();
     if (!content) {
       throw new Error('模型返回空内容');
     }
@@ -87,6 +96,17 @@ async function callOpenAICompatible(
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function callOpenAICompatible(
+  config: LLMConfig,
+  systemPrompt: string,
+  userPrompt: string
+): Promise<string> {
+  return callChatCompletions(config, [
+    { role: 'system', content: systemPrompt },
+    { role: 'user', content: userPrompt }
+  ]);
 }
 
 export async function runAgentModule(

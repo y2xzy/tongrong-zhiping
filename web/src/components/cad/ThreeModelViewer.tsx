@@ -279,12 +279,12 @@ export const ThreeModelViewer: React.FC<ThreeModelViewerProps> = ({ meshData, sa
   }, [meshData, safetyPassed, wireframe, swatchHex, showSafetyGauge]);
 
   return (
-    <div className="atelier-card relative overflow-hidden rounded-2xl">
+    <div className="surface-card relative overflow-hidden rounded-2xl">
       {/* Top Floating Control Bar */}
       <div className="pointer-events-none absolute inset-x-3 top-3 z-10 flex flex-wrap items-center justify-between gap-2">
         {/* Left: PLA Filament Swatches */}
-        <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-[rgba(27,42,41,0.1)] bg-[#FFFEFB]/90 px-3 py-1.5 shadow-sm backdrop-blur-md">
-          <span className="text-[11px] font-semibold text-[#5C6B68] mr-1">PLA 耗材</span>
+        <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-[rgba(24,34,32,0.1)] bg-white/95 px-3.5 py-1.5 shadow-sm backdrop-blur-md">
+          <span className="text-[12.5px] font-semibold text-[#52605D]">教具颜色</span>
           {PLA_SWATCHES.map((sw) => {
             const active = swatchHex === sw.hex && safetyPassed;
             return (
@@ -292,11 +292,11 @@ export const ThreeModelViewer: React.FC<ThreeModelViewerProps> = ({ meshData, sa
                 key={sw.id}
                 type="button"
                 title={sw.label}
-                aria-label={`切换耗材颜色：${sw.label}`}
+                aria-label={`切换教具颜色：${sw.label}`}
                 aria-pressed={active}
                 onClick={() => setSwatchHex(sw.hex)}
                 className={`h-5 w-5 rounded-full border transition-transform ${
-                  active ? 'scale-115 ring-2 ring-[#1B2A29] ring-offset-1' : 'border-black/15 hover:scale-105'
+                  active ? 'scale-110 ring-2 ring-[#182220] ring-offset-1' : 'border-black/15 hover:scale-105'
                 }`}
                 style={{ backgroundColor: sw.css }}
               />
@@ -305,75 +305,71 @@ export const ThreeModelViewer: React.FC<ThreeModelViewerProps> = ({ meshData, sa
         </div>
 
         {/* Right: View & Safety Gauge Controls */}
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-full border border-[rgba(27,42,41,0.1)] bg-[#FFFEFB]/90 p-1 shadow-sm backdrop-blur-md">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1 rounded-full border border-[rgba(24,34,32,0.1)] bg-white/95 p-1 shadow-sm backdrop-blur-md">
           <button
             type="button"
             aria-pressed={showSafetyGauge}
             onClick={() => setShowSafetyGauge((v) => !v)}
-            className={`inline-flex min-h-[30px] items-center gap-1 rounded-full px-2.5 text-[11px] font-bold transition-colors ${
+            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold transition-colors ${
               showSafetyGauge
                 ? 'bg-[#B7791F] text-white'
-                : 'text-[#1B2A29] hover:bg-[#EDE8DC]'
+                : 'text-[#182220] hover:bg-[#F3F1EC]'
             }`}
           >
-            <Cylinder className="h-3.5 w-3.5" aria-hidden="true" />
-            Ø31.7mm 安全筒参照
+            <Cylinder className="h-4 w-4" aria-hidden="true" />
+            防吞对比筒
           </button>
 
           <button
             type="button"
             aria-pressed={wireframe}
             onClick={() => setWireframe((w) => !w)}
-            aria-label="切换线框视图"
-            className={`inline-flex min-h-[30px] items-center gap-1 rounded-full px-2.5 text-[11px] font-semibold ${
-              wireframe ? 'bg-[#1B2A29] text-white' : 'text-[#5C6B68] hover:bg-[#EDE8DC]'
+            aria-label="切换网格线条视图"
+            className={`inline-flex min-h-[34px] items-center gap-1 rounded-full px-2.5 text-[12.5px] font-medium ${
+              wireframe ? 'bg-[#182220] text-white' : 'text-[#52605D] hover:bg-[#F3F1EC]'
             }`}
           >
-            <Grid className="h-3.5 w-3.5" aria-hidden="true" />
-            线框
+            <Grid className="h-4 w-4" aria-hidden="true" />
+            结构线
           </button>
 
           <button
             type="button"
             aria-pressed={autoRotate}
             onClick={() => setAutoRotate((r) => !r)}
-            aria-label={autoRotate ? '暂停旋转展示' : '开启旋转展示'}
-            className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-full text-[#5C6B68] hover:bg-[#EDE8DC]"
+            aria-label={autoRotate ? '暂停自动旋转' : '开启自动旋转'}
+            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[#52605D] hover:bg-[#F3F1EC]"
           >
-            {autoRotate ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {autoRotate ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
           </button>
 
           <button
             type="button"
             onClick={resetCamera}
-            aria-label="重置 3D 视角"
-            className="inline-flex h-[30px] w-[30px] items-center justify-center rounded-full text-[#5C6B68] hover:bg-[#EDE8DC]"
+            aria-label="恢复默认角度"
+            className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-full text-[#52605D] hover:bg-[#F3F1EC]"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-4 w-4" />
           </button>
         </div>
       </div>
 
       <div
         ref={containerRef}
-        className="h-[395px] w-full cursor-grab active:cursor-grabbing"
-        aria-label="可交互 3D 玩教具模型摄影棚画布"
+        className="h-[340px] sm:h-[370px] w-full cursor-grab active:cursor-grabbing"
+        aria-label="可拖动旋转的 3D 玩教具立体预览"
       />
 
-      {/* Bottom Metric Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[rgba(27,42,41,0.08)] bg-[#FFFEFB] px-4 py-2 text-[11px] text-[#5C6B68]">
+      {/* Bottom Plain-Language Metric Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[rgba(24,34,32,0.08)] bg-white px-4 py-2.5 text-[13px] text-[#52605D]">
         <span className="tabular-nums">
-          模型包络：<strong className="text-[#1B2A29]">{meshData.bounds.widthMm} × {meshData.bounds.depthMm} × {meshData.bounds.heightMm} mm</strong>
+          成品大小：<strong className="text-[#182220]">{meshData.bounds.widthMm} × {meshData.bounds.depthMm} × {meshData.bounds.heightMm} 毫米</strong>
         </span>
-        <div className="tabular-nums flex items-center gap-4">
-          {showSafetyGauge && (
-            <span className="font-semibold text-[#B7791F]">
-              琥珀柱体 = GB 6675.2 小零件测试筒 (Ø31.7×57.1mm)
-            </span>
-          )}
-          <span>三角面片：{meshData.triangleCount}</span>
-          <span>实体体积：{meshData.estimatedVolumeCm3} cm³</span>
-        </div>
+        <span className="text-[12.5px]">
+          {showSafetyGauge
+            ? '琥珀色圆筒 = 国家标准防误吞测试筒（宽 31.7 毫米）'
+            : '用鼠标或手指拖动可 360° 看立体效果'}
+        </span>
       </div>
     </div>
   );

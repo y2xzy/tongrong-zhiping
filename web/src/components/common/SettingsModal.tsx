@@ -48,7 +48,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     QRCode.toDataURL(qrUrlInput.trim(), {
       width: 240,
       margin: 2,
-      color: { dark: '#1B2A29', light: '#FFFEFB' }
+      color: { dark: '#182220', light: '#FFFFFF' }
     })
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
@@ -68,7 +68,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } catch {
       setTestResult({
         ok: false,
-        message: '本地代理未响应，当前可使用内置离线循证引擎稳定运行。'
+        message: '本地服务未响应，当前可直接使用离线模式稳定运行。'
       });
     } finally {
       setTesting(false);
@@ -89,25 +89,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const ctx = card.getContext('2d');
     if (!ctx) return;
 
-    ctx.fillStyle = '#F5F2EB';
+    ctx.fillStyle = '#FAF9F6';
     ctx.fillRect(0, 0, card.width, card.height);
 
-    ctx.fillStyle = '#FFFEFB';
-    ctx.strokeStyle = 'rgba(27, 42, 41, 0.1)';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = 'rgba(24, 34, 32, 0.1)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.roundRect(28, 28, 424, 524, 24);
     ctx.fill();
     ctx.stroke();
 
-    ctx.fillStyle = '#1B2A29';
+    ctx.fillStyle = '#182220';
     ctx.font = 'bold 26px "Source Han Serif SC", "Songti SC", serif';
     ctx.textAlign = 'center';
     ctx.fillText('童融智评', 240, 86);
 
-    ctx.fillStyle = '#5C6B68';
+    ctx.fillStyle = '#52605D';
     ctx.font = '14px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('乡村普惠幼儿园融合教育 AI 智能体工作台', 240, 116);
+    ctx.fillText('乡村普惠幼儿园融合教育 AI 智能体', 240, 116);
 
     const img = new Image();
     img.src = qrDataUrl;
@@ -116,11 +116,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
     ctx.drawImage(img, 100, 148, 280, 280);
 
-    ctx.fillStyle = '#C85A32';
+    ctx.fillStyle = '#1E5641';
     ctx.font = 'bold 14px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('扫码直接体验 · 融合备课 / 观察追踪 / 3D图纸', 240, 474);
+    ctx.fillText('微信扫码体验 · 改教案 / 看孩子 / 做教具', 240, 474);
 
-    ctx.fillStyle = '#7B8885';
+    ctx.fillStyle = '#6E7A77';
     ctx.font = '12px "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.fillText('琼台师范学院 · 学前与信息跨学科创新团队', 240, 506);
 
@@ -135,23 +135,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ref={dialogRef}
       onClose={onClose}
       aria-labelledby="settings-modal-title"
-      className="m-auto w-[min(95vw,760px)] rounded-3xl border border-[rgba(27,42,41,0.1)] bg-[#FFFEFB] p-0 text-[#1B2A29] shadow-2xl backdrop:bg-[#1B2A29]/45"
+      className="m-auto w-[min(95vw,780px)] rounded-3xl border border-[rgba(24,34,32,0.1)] bg-white p-0 text-[#182220] shadow-2xl backdrop:bg-[#182220]/45"
     >
-      <div className="flex items-center justify-between border-b border-[rgba(27,42,41,0.08)] px-6 py-4">
+      <div className="flex items-center justify-between border-b border-[rgba(24,34,32,0.08)] px-6 py-4">
         <div className="flex items-center gap-3">
-          <BrandMark className="h-8 w-8" />
+          <BrandMark className="h-9 w-9" />
           <div>
-            <h2 id="settings-modal-title" className="font-editorial text-base font-bold">
-              工作台引擎配置 & 作品二维码名片
+            <h2 id="settings-modal-title" className="font-editorial text-lg font-bold">
+              大模型引擎配置与作品二维码
             </h2>
-            <p className="text-xs text-[#5C6B68]">随时切换 DeepSeek 实时推理或离线循证引擎</p>
+            <p className="text-[13px] text-[#52605D]">支持本地网关大模型实时推理或断网离线模式</p>
           </div>
         </div>
         <button
           type="button"
           aria-label="关闭设置弹窗"
           onClick={onClose}
-          className="flex h-9 w-9 items-center justify-center rounded-full text-[#5C6B68] hover:bg-[#EDE8DC]"
+          className="flex h-10 w-10 items-center justify-center rounded-full text-[#52605D] hover:bg-[#F3F1EC]"
         >
           <X className="h-5 w-5" />
         </button>
@@ -159,130 +159,136 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       <form onSubmit={handleSave} className="max-h-[82vh] overflow-y-auto p-6 space-y-5">
         <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-          {/* Left: LLM Config */}
-          <section className="space-y-3.5 rounded-2xl bg-[#FAF7F1] p-4 border border-[rgba(27,42,41,0.08)] md:col-span-7">
-            <div className="flex items-center justify-between">
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#1B2A29]">
-                <Settings className="h-4 w-4 text-[#C85A32]" aria-hidden="true" />
-                推理底座设置
+          <section className="space-y-4 rounded-2xl border border-[rgba(24,34,32,0.08)] bg-[#FAF9F6] p-4 md:col-span-7">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-2 text-[15px] font-bold text-[#182220]">
+                <Settings className="h-4 w-4 text-[#1E5641]" aria-hidden="true" />
+                智能体推理引擎
               </h3>
               {hasServerKey && (
-                <span className="rounded-full bg-[#2D6A4F]/12 px-2.5 py-0.5 text-[11px] font-bold text-[#2D6A4F]">
-                  服务端密钥已就绪
+                <span className="rounded-full bg-[#E9F3EE] px-3 py-1 text-[12.5px] font-semibold text-[#1E5641]">
+                  服务端已自动连通
                 </span>
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                aria-pressed={draft.mode === 'offline'}
-                onClick={() => setDraft({ ...draft, mode: 'offline' })}
-                className={`min-h-[44px] rounded-xl border p-2.5 text-left text-xs transition-all ${
-                  draft.mode === 'offline'
-                    ? 'border-[#1B2A29] bg-[#1B2A29] text-[#FFFEFB]'
-                    : 'border-[rgba(27,42,41,0.1)] bg-white text-[#1B2A29]'
-                }`}
-              >
-                <div className="font-bold">园本离线循证模式</div>
-                <div className="mt-0.5 text-[11px] opacity-80">断网零配置 · 秒级响应</div>
-              </button>
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 aria-pressed={draft.mode === 'live'}
                 onClick={() => setDraft({ ...draft, mode: 'live' })}
-                className={`min-h-[44px] rounded-xl border p-2.5 text-left text-xs transition-all ${
+                className={`min-h-[48px] rounded-xl border p-3 text-left transition-all ${
                   draft.mode === 'live'
-                    ? 'border-[#C85A32] bg-[#C85A32] text-white'
-                    : 'border-[rgba(27,42,41,0.1)] bg-white text-[#1B2A29]'
+                    ? 'border-[#1E5641] bg-[#1E5641] text-white'
+                    : 'border-[rgba(24,34,32,0.1)] bg-white text-[#182220]'
                 }`}
               >
-                <div className="font-bold">DeepSeek 在线模式</div>
-                <div className="mt-0.5 text-[11px] opacity-85">实时生成 · 提示词即时生效</div>
+                <div className="text-[14px] font-bold">在线大模型模式</div>
+                <div className="mt-0.5 text-[12.5px] opacity-85">真实多轮对话与推理</div>
+              </button>
+              <button
+                type="button"
+                aria-pressed={draft.mode === 'offline'}
+                onClick={() => setDraft({ ...draft, mode: 'offline' })}
+                className={`min-h-[48px] rounded-xl border p-3 text-left transition-all ${
+                  draft.mode === 'offline'
+                    ? 'border-[#182220] bg-[#182220] text-white'
+                    : 'border-[rgba(24,34,32,0.1)] bg-white text-[#182220]'
+                }`}
+              >
+                <div className="text-[14px] font-bold">园本离线兜底模式</div>
+                <div className="mt-0.5 text-[12.5px] opacity-85">乡村断网可用 · 秒响应</div>
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div>
-                <label className="mb-1 block text-xs font-semibold text-[#5C6B68]">API Base URL</label>
+                <label htmlFor="cfg-baseurl" className="mb-1 block text-[13px] font-semibold text-[#52605D]">
+                  API 接口地址（Base URL）
+                </label>
                 <input
+                  id="cfg-baseurl"
                   type="url"
                   value={draft.baseUrl}
                   onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
-                  className="w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-white px-3 py-2 text-xs"
+                  className="min-h-[40px] w-full rounded-xl border border-[rgba(24,34,32,0.12)] bg-white px-3 text-[13.5px]"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label htmlFor="cfg-model" className="mb-1 block text-[13px] font-semibold text-[#52605D]">
+                  模型名称
+                </label>
+                <input
+                  id="cfg-model"
+                  type="text"
+                  value={draft.model}
+                  onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                  className="min-h-[40px] w-full rounded-xl border border-[rgba(24,34,32,0.12)] bg-white px-3 text-[13.5px]"
+                />
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#5C6B68]">模型名称</label>
-                  <input
-                    type="text"
-                    value={draft.model}
-                    onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                    className="w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-white px-3 py-2 text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-[#5C6B68]">
-                    热床打印上限 (mm)
+                  <label htmlFor="cfg-bed" className="mb-1 block text-[13px] font-semibold text-[#52605D]">
+                    3D 打印机尺寸上限 (mm)
                   </label>
                   <input
+                    id="cfg-bed"
                     type="number"
                     min={120}
                     max={350}
                     value={draft.printerBedMm}
                     onChange={(e) => setDraft({ ...draft, printerBedMm: Number(e.target.value) || 200 })}
-                    className="tabular-nums w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-white px-3 py-2 text-xs"
+                    className="tabular-nums min-h-[40px] w-full rounded-xl border border-[rgba(24,34,32,0.12)] bg-white px-3 text-[13.5px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="cfg-key" className="mb-1 block text-[13px] font-semibold text-[#52605D]">
+                    API 密钥（留空用服务端）
+                  </label>
+                  <input
+                    id="cfg-key"
+                    type="password"
+                    value={draft.apiKey}
+                    onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
+                    placeholder={hasServerKey ? '服务端已就绪' : '输入 API Key'}
+                    className="min-h-[40px] w-full rounded-xl border border-[rgba(24,34,32,0.12)] bg-white px-3 text-[13.5px]"
                   />
                 </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#5C6B68]">
-                  API Key（留空则优先用服务端 .env 或离线模式）
-                </label>
-                <input
-                  type="password"
-                  value={draft.apiKey}
-                  onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-                  placeholder="sk-..."
-                  className="w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-white px-3 py-2 text-xs"
-                />
-              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               <button
                 type="button"
                 onClick={handleTest}
                 disabled={testing}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-[#1B2A29]/20 bg-white px-3.5 text-xs font-semibold text-[#1B2A29] hover:border-[#1B2A29]"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-full border border-[rgba(24,34,32,0.18)] bg-white px-4 text-[13.5px] font-semibold text-[#182220] hover:border-[#1E5641]"
               >
-                {testing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {testing && <Loader2 className="h-4 w-4 animate-spin" />}
                 测试连通性
               </button>
               {testResult && (
                 <span
-                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
-                    testResult.ok ? 'text-[#2D6A4F]' : 'text-[#B91C1C]'
+                  className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${
+                    testResult.ok ? 'text-[#1E5641]' : 'text-[#B91C1C]'
                   }`}
                 >
-                  {testResult.ok ? <CheckCircle2 className="h-3.5 w-3.5" /> : <XCircle className="h-3.5 w-3.5" />}
+                  {testResult.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
                   {testResult.message}
                 </span>
               )}
             </div>
           </section>
 
-          {/* Right: Branded QR Card */}
-          <section className="flex flex-col justify-between rounded-2xl border border-[rgba(27,42,41,0.08)] bg-[#F5F2EB] p-4 md:col-span-5">
+          <section className="flex flex-col justify-between rounded-2xl border border-[rgba(24,34,32,0.08)] bg-[#F3F1EC] p-4 md:col-span-5">
             <div>
-              <h3 className="flex items-center gap-1.5 text-sm font-bold text-[#1B2A29]">
-                <QrCode className="h-4 w-4 text-[#2D6A4F]" aria-hidden="true" />
+              <h3 className="flex items-center gap-1.5 text-[15px] font-bold text-[#182220]">
+                <QrCode className="h-4 w-4 text-[#1E5641]" aria-hidden="true" />
                 作品体验二维码名片
               </h3>
-              <p className="mt-0.5 text-[11px] text-[#5C6B68]">可下载高清名片直接贴入申报表</p>
+              <p className="mt-1 text-[13px] text-[#52605D]">可下载高清名片直接贴入申报表</p>
 
-              <div className="mt-3 flex justify-center rounded-2xl bg-[#FFFEFB] p-3 border border-[rgba(27,42,41,0.08)]">
+              <div className="mt-3 flex justify-center rounded-2xl border border-[rgba(24,34,32,0.08)] bg-white p-3">
                 {qrDataUrl && (
                   <img
                     src={qrDataUrl}
@@ -292,39 +298,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
               </div>
 
-              <label className="mt-3 mb-1 block text-[11px] font-semibold text-[#5C6B68]">
+              <label htmlFor="cfg-qrurl" className="mt-3 mb-1 block text-[13px] font-semibold text-[#52605D]">
                 二维码指向网址
               </label>
               <input
+                id="cfg-qrurl"
                 type="url"
                 value={qrUrlInput}
                 onChange={(e) => setQrUrlInput(e.target.value)}
-                className="w-full rounded-xl border border-[rgba(27,42,41,0.12)] bg-white px-2.5 py-1.5 text-xs"
+                className="min-h-[38px] w-full rounded-xl border border-[rgba(24,34,32,0.12)] bg-white px-3 text-[13px]"
               />
             </div>
 
             <button
               type="button"
               onClick={() => void downloadBrandedQr()}
-              className="mt-3 inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#1B2A29] px-3 text-xs font-bold text-[#FFFEFB] hover:bg-[#2C4240]"
+              className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#182220] px-4 text-[13.5px] font-semibold text-white hover:bg-[#2B3B38]"
             >
-              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <Download className="h-4 w-4" aria-hidden="true" />
               下载品牌二维码名片 PNG
             </button>
           </section>
         </div>
 
-        <div className="flex justify-end gap-2.5 border-t border-[rgba(27,42,41,0.08)] pt-4">
+        <div className="flex justify-end gap-3 border-t border-[rgba(24,34,32,0.08)] pt-4">
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[40px] rounded-xl px-4 text-xs font-semibold text-[#5C6B68] hover:bg-[#EDE8DC]"
+            className="min-h-[42px] rounded-xl px-5 text-[14px] font-semibold text-[#52605D] hover:bg-[#F3F1EC]"
           >
             取消
           </button>
           <button
             type="submit"
-            className="min-h-[40px] rounded-xl bg-[#C85A32] px-5 text-xs font-bold text-white hover:bg-[#AE4925]"
+            className="min-h-[42px] rounded-xl bg-[#1E5641] px-6 text-[14px] font-semibold text-white hover:bg-[#174433]"
           >
             保存配置
           </button>

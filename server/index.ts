@@ -4,8 +4,9 @@ import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
-import type { AnyModulePayload, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
+import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -41,9 +42,19 @@ app.get('/api/health', (_req, res) => {
 
 app.post('/api/test-llm', async (req, res) => {
   const body = (req.body ?? {}) as Partial<LLMConfig>;
+  const hasExplicitKey = Boolean(body.apiKey?.trim());
   const apiKey = body.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || '';
-  const baseUrl = (body.baseUrl?.trim() || process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
-  const model = body.model?.trim() || process.env.LLM_MODEL || 'deepseek-chat';
+  const baseUrl = (
+    (hasExplicitKey ? body.baseUrl?.trim() : '') ||
+    process.env.LLM_BASE_URL ||
+    body.baseUrl?.trim() ||
+    'https://api.deepseek.com/v1'
+  ).replace(/\/+$/, '');
+  const model =
+    (hasExplicitKey ? body.model?.trim() : '') ||
+    process.env.LLM_MODEL ||
+    body.model?.trim() ||
+    'deepseek-chat';
 
   if (!apiKey) {
     res.status(400).json({ ok: false, message: '未提供 API Key（当前也可直接使用离线高仿真演示模式）' });
@@ -60,14 +71,24 @@ app.post('/api/test-llm', async (req, res) => {
       },
       body: JSON.stringify({
         model,
-        max_tokens: 16,
-        messages: [{ role: 'user', content: '回复OK' }]
+        max_tokens: 512,
+        messages: [{ role: 'user', content: '仅回复OK' }]
       })
     });
 
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
       res.status(resp.status).json({ ok: false, message: `连接失败 HTTP ${resp.status}: ${txt.slice(0, 120)}` });
+      return;
+    }
+
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null } }>;
+    };
+    const msg = data?.choices?.[0]?.message;
+    const reply = msg?.content?.trim() || msg?.reasoning_content?.trim() || '';
+    if (!reply) {
+      res.status(502).json({ ok: false, message: '接口连通但模型返回空内容，请检查模型名是否正确' });
       return;
     }
 
@@ -177,10 +198,11 @@ app.post('/api/run-module', async (req, res) => {
   }
 
   const effectiveKey = body.llmConfig?.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || '';
+  const hasExplicitKey = Boolean(body.llmConfig?.apiKey?.trim());
   const effectiveConfig: LLMConfig = {
     mode: body.llmConfig?.mode === 'live' && effectiveKey ? 'live' : body.llmConfig?.mode === 'live' && !effectiveKey ? 'offline' : body.llmConfig?.mode ?? (effectiveKey ? 'live' : 'offline'),
-    baseUrl: body.llmConfig?.baseUrl?.trim() || process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1',
-    model: body.llmConfig?.model?.trim() || process.env.LLM_MODEL || 'deepseek-chat',
+    baseUrl: (hasExplicitKey ? body.llmConfig?.baseUrl?.trim() : '') || process.env.LLM_BASE_URL || body.llmConfig?.baseUrl?.trim() || 'https://api.deepseek.com/v1',
+    model: (hasExplicitKey ? body.llmConfig?.model?.trim() : '') || process.env.LLM_MODEL || body.llmConfig?.model?.trim() || 'deepseek-chat',
     apiKey: effectiveKey,
     temperature: body.llmConfig?.temperature ?? 0.3,
     printerBedMm: body.llmConfig?.printerBedMm ?? 200
@@ -225,6 +247,94 @@ app.post('/api/run-module', async (req, res) => {
     res.end();
   }
 });
+
+app.post('/api/chat', async (req, res) => {
+  const clientIp = req.ip || 'local';
+  if (!checkRateLimit(clientIp)) {
+    res.status(429).json({ ok: false, message: '请求过于频繁，请稍后再试或切换离线演示模式。' });
+    return;
+  }
+
+  const body = (req.body ?? {}) as {
+    request?: ChatTurnRequest;
+    llmConfig?: Partial<LLMConfig>;
+    customPrompts?: Partial<CustomPromptMap>;
+    customKnowledge?: KnowledgeEntry[];
+    stream?: boolean;
+  };
+
+  if (!body.request?.message) {
+    res.status(400).json({ ok: false, message: '缺少对话内容' });
+    return;
+  }
+
+  const effectiveKey = body.llmConfig?.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || '';
+  const hasExplicitKey = Boolean(body.llmConfig?.apiKey?.trim());
+  const effectiveConfig: LLMConfig = {
+    mode:
+      body.llmConfig?.mode === 'offline'
+        ? 'offline'
+        : effectiveKey
+          ? 'live'
+          : 'offline',
+    baseUrl:
+      (hasExplicitKey ? body.llmConfig?.baseUrl?.trim() : '') ||
+      process.env.LLM_BASE_URL ||
+      body.llmConfig?.baseUrl?.trim() ||
+      'https://api.deepseek.com/v1',
+    model:
+      (hasExplicitKey ? body.llmConfig?.model?.trim() : '') ||
+      process.env.LLM_MODEL ||
+      body.llmConfig?.model?.trim() ||
+      'deepseek-chat',
+    apiKey: effectiveKey,
+    temperature: body.llmConfig?.temperature ?? 0.3,
+    printerBedMm: body.llmConfig?.printerBedMm ?? 200
+  };
+
+  const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
+
+  if (!wantStream) {
+    try {
+      const result = await runChatTurn(body.request, {
+        llmConfig: effectiveConfig,
+        customPrompts: body.customPrompts,
+        customKnowledge: body.customKnowledge
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : '智能体执行失败' });
+    }
+    return;
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+
+  const sendEvent = (eventName: string, data: unknown) => {
+    res.write(`event: ${eventName}\n`);
+    res.write(`data: ${JSON.stringify(data)}\n\n`);
+  };
+
+  try {
+    const result = await runChatTurn(body.request, {
+      llmConfig: effectiveConfig,
+      customPrompts: body.customPrompts,
+      customKnowledge: optionsCustomKnowledge(body.customKnowledge),
+      onStageEvent: (ev) => sendEvent('stage', ev)
+    });
+    sendEvent('result', result);
+  } catch (err) {
+    sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+  } finally {
+    res.end();
+  }
+});
+
+function optionsCustomKnowledge(entries?: KnowledgeEntry[]): KnowledgeEntry[] {
+  return Array.isArray(entries) ? entries : [];
+}
 
 // Production static file hosting
 const distDir = path.resolve(__dirname, '../dist');
