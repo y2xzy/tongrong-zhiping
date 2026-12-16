@@ -151,9 +151,12 @@ export function inferDomainsFromLesson(text: string, needsFocus: string[]): Doma
 export function chooseMoldByContext(text: string, domains: DomainKey[], preferred?: MoldId): MoldId {
   if (preferred) return preferred;
   const t = text.toLowerCase();
+  if (/握笔|握勺|拿笔|撒饭|蜡笔|画笔|铁勺|勺子/.test(t)) return 'grip_helper';
+  if (/冷静角|安静角|呼吸|指尖|深呼吸|午睡.*哭|尖叫.*捂耳/.test(t)) return 'calm_maze';
+  if (/轮流|等待|抢玩具|双人|推挤|排队抢/.test(t)) return 'turn_token_tray';
   if (/日程|过渡|排队|换活动|广播|流程|崩溃|入园|午睡|进餐/.test(t)) return 'visual_schedule';
   if (/情绪|说不出口|沟通|卡|推人|哭闹|交流|暴力|打人|攻击|抢|直视/.test(t)) return 'emotion_wheel';
-  if (/插|抓握|精细|捏|萝卜|撕纸|手部|勺子/.test(t)) return 'adaptive_pegboard';
+  if (/插|抓握|精细|捏|萝卜|撕纸|手部/.test(t)) return 'adaptive_pegboard';
   if (/形状|几何|拼图|嵌/.test(t)) return 'shape_sorter';
   if (/颜色|纽扣|触觉|感官|摸|科学|挑食/.test(t)) return 'tactile_board';
 
@@ -161,6 +164,68 @@ export function chooseMoldByContext(text: string, domains: DomainKey[], preferre
   if (domains.includes('sensory')) return 'tactile_board';
   if (domains.includes('cognition')) return 'shape_sorter';
   return 'tactile_board';
+}
+
+export function buildLessonStructuredSummary(lesson: Pick<LessonOutput, 'ageGroup' | 'strengths' | 'weaknesses' | 'optimizedSections' | 'specialNeedsNote'>): StructuredSupportBlocks {
+  const ageProfile = AGE_PROFILES[lesson.ageGroup] ?? AGE_PROFILES['4-5'];
+  const needs = `${lesson.specialNeedsNote || ''} ${lesson.weaknesses.map((w) => w.risk).join(' ')}`;
+  const hasAggression = /暴力|打人|推人|推打|咬人|攻击|抢夺|冲动/.test(needs);
+  const firstWeakness = lesson.weaknesses[0]?.risk ?? '部分环节节奏偏快、缺视觉与安全缓冲';
+  const firstMaterial = lesson.optimizedSections[0]?.ruralMaterials ?? '用废旧纸盒剪画大图卡，一人一份分装材料';
+  return {
+    labels: ['原教案亮点与风险', '班内需要调整的地方', '明天进班先改这 1 件事', '家园同步小建议'],
+    behavior: `${lesson.strengths[0] ?? '保留原教案教学主线。'} 但按${ageProfile.classLabel}看，主要风险在：${firstWeakness}`,
+    support: hasAggression
+      ? '针对情绪冲动/推打倾向，重点需要“一人一份材料边界 + 安全座位间距 + 不动手替代卡”。'
+      : `针对${ageProfile.classLabel}需要支持的孩子，重点需要缩短集中听讲到 ${ageProfile.maxListenMinutes} 分钟内，并补上大图卡和多感官操作材料。`,
+    firstAction: hasAggression
+      ? '明早上课前先把操作材料分装成“一人一小碗/一盘”，把易冲动孩子安排在老师斜前方且留出伸手安全距离。'
+      : `明天导入前准备随手教具（${firstMaterial.slice(0, 36)}），集中讲解压缩在 ${ageProfile.maxListenMinutes} 分钟以内，讲完立刻动手体验。`,
+    parentTip: `可以这样跟家长聊：“今天课上咱们用大道具和图片带孩子一起玩，家里也可以多陪孩子练习‘先等一下、用嘴说不用手推’，${ageProfile.parentToneTip}”`
+  };
+}
+
+export function buildObservationStructuredSummary(
+  obs: Pick<
+    ObservationOutput,
+    | 'childAlias'
+    | 'ageGroup'
+    | 'playZone'
+    | 'sceneCategory'
+    | 'gentleSupportLevel'
+    | 'partenStage'
+    | 'objectiveFacts'
+    | 'radarScores'
+    | 'iepPlan'
+    | 'parentScript'
+  >
+): StructuredSupportBlocks {
+  const ageProfile = AGE_PROFILES[obs.ageGroup] ?? AGE_PROFILES['4-5'];
+  const domainNames: Record<DomainKey, string> = {
+    language: '语言与沟通',
+    social: '社交互动',
+    emotion: '情绪与行为调节',
+    cognition: '专注力与认知',
+    sensory: '感觉统合与动作'
+  };
+  const weakest = (Object.entries(obs.radarScores) as Array<[DomainKey, number]>)
+    .sort((a, b) => a[1] - b[1])
+    .slice(0, 2)
+    .map(([k]) => domainNames[k]);
+
+  const rawFactText = obs.objectiveFacts.map((f) => f.replace(/^【[^】]+】/, '')).join('；');
+  const firstAction =
+    obs.sceneCategory === 'daily'
+      ? obs.iepPlan.arrivalTransition || obs.iepPlan.dailyCare
+      : obs.iepPlan.zonePlay || obs.iepPlan.groupActivity;
+
+  return {
+    labels: ['孩子表现', '可能需要的支持', '班级可以先做的一件事', '家园沟通建议'],
+    behavior: `${obs.childAlias}（${ageProfile.classLabel}）在「${obs.playZone}」表现出：${rawFactText}。`,
+    support: `综合评估：${obs.gentleSupportLevel ?? '可以提供少量支持'}。当前处于「${obs.partenStage.stageName}」，重点需要在${weakest.join('与')}上给予${ageProfile.classLabel}适龄低压力支架。`,
+    firstAction,
+    parentTip: obs.parentScript
+  };
 }
 
 export function runLessonOffline(
@@ -377,6 +442,28 @@ export function runLessonOffline(
     parentTip: `可以这样跟家长聊：“今天课上咱们用大道具和图片带孩子一起玩，家里也可以多陪孩子练习‘先等一下、用嘴说不用手推’，${ageProfile.parentToneTip}”`
   };
 
+  const prepChecklist: LessonOutput['prepChecklist'] = [
+    {
+      id: 'prep-1',
+      text: hasAggression
+        ? '用小纸盘或塑料碗分好“一人一份”操作材料，课前摆好安全座位间距'
+        : `用硬纸箱画 2 张 A5 大步骤图卡，缩短集中听讲到 ${ageProfile.maxListenMinutes} 分钟内`,
+      done: false
+    },
+    {
+      id: 'prep-2',
+      text: hasSmallParts
+        ? `把小塑料纽扣/豆粒换成直径 ≥4cm 大瓶盖或《${moldMeta.name}》防吞材料`
+        : `备好农村随手操作物（如大瓶盖、软布条或《${moldMeta.name}》）方便直接抓握`,
+      done: false
+    },
+    {
+      id: 'prep-3',
+      text: '在教室一角铺好旧棉垫并放上酸奶瓶小沙锤，留好温和切换与安静降温区',
+      done: false
+    }
+  ];
+
   const rawOutput: LessonOutput = {
     module: 'lesson-optimizer',
     modeUsed: 'offline',
@@ -394,6 +481,7 @@ export function runLessonOffline(
       ruralFeasibility: baseScores.ruralFeasibility
     },
     optimizedSections,
+    prepChecklist,
     suggestedToyBrief: {
       moldId: targetMold,
       goal: `配合${ageProfile.classLabel}《${input.title || '本节教案'}》，定制防误吞“${moldMeta.name}”支持融合教学`,
@@ -729,6 +817,34 @@ export function runObservationOffline(
     parentTip: parentScript
   };
 
+  const grandparentScript = `阿公/阿婆您好呀！今天${alias}在班里挺听话的，对熟悉的环境也很安心。就是${
+    hasEyeAvoidance || hasRareResponse
+      ? '早上刚来见到人有点害羞，不太好意思看着大人眼睛打招呼'
+      : hasMealIssue
+        ? '吃饭时对有汤汁的小青菜还有点挑，自己拿小勺也容易洒出来'
+        : hasAggression
+          ? '跟小伙伴玩的时候一着急还不会用嘴商量，容易直接伸手推'
+          : '人多热闹的时候有点紧张'
+  }。咱不着急哈，明天我在园里用大图片卡慢慢带着他练；您回家接娃路上别批评他，多夸一句“今天自己进班真棒”，在家吃饭玩耍时多等他 3 秒慢慢说就行啦！`;
+
+  const checklistSteps: ObservationOutput['checklistSteps'] = [
+    {
+      id: 'chk-1',
+      text: structuredSummary.firstAction.slice(0, 56),
+      done: false
+    },
+    {
+      id: 'chk-2',
+      text: `准备《${moldMeta.name}》或废纸箱/大瓶盖替代卡片放在顺手位置`,
+      done: false
+    },
+    {
+      id: 'chk-3',
+      text: '离园前挑 1 分钟用柔和家常话跟家长/阿公阿婆同步今天一个小进步',
+      done: false
+    }
+  ];
+
   const rawOutput: ObservationOutput = {
     module: 'observation-tracker',
     modeUsed: 'offline',
@@ -749,10 +865,12 @@ export function runObservationOffline(
     stateAndStageSummary,
     iepPlan,
     parentScript,
+    grandparentScript,
     referralNotice:
       supportTier === 3
         ? `观察到${alias}在${ageProfile.classLabel}出现较明显的目光回避、呼名少应或感官情绪紧绷信号。建议园内贴身温暖支持的同时，由园长与班主任在私密共情的氛围下沟通家长，温和建议前往当地妇幼保健院儿童保健科做一次常规发展发育筛查，早支持不焦虑。`
         : '',
+    checklistSteps,
     suggestedToyBrief: {
       moldId: targetMold,
       goal: `针对${alias}（${ageProfile.classLabel}）在「${input.playZone}」的观察需求，定制“${moldMeta.name}”辅助日常支持`,
@@ -822,6 +940,7 @@ export function runToy3DOffline(
       fallbackReason,
       moldId,
       toyName: catalogItem.name,
+      ageGroup: input.ageGroup,
       sourceContext: `${input.sourceTitle} — ${cleanGoal}`,
       educationalValue: cleanValue,
       inclusivePlaySteps: catalogItem.inclusivePlaySteps,

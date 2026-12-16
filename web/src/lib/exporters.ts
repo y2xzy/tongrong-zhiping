@@ -31,14 +31,14 @@ function downloadWordDoc(filename: string, title: string, bodyHtml: string): voi
 <meta charset="utf-8" />
 <title>${escapeHtml(title)}</title>
 <style>
-  body { font-family: "Microsoft YaHei", "SimSun", sans-serif; color: #182220; line-height: 1.7; font-size: 11pt; }
-  h1 { font-size: 16pt; color: #1E5641; border-bottom: 2px solid #1E5641; padding-bottom: 6px; }
-  h2 { font-size: 13pt; color: #182220; margin-top: 16px; }
+  body { font-family: "Microsoft YaHei", "SimSun", sans-serif; color: #1C2B25; line-height: 1.7; font-size: 11pt; }
+  h1 { font-size: 16pt; color: #2B6E57; border-bottom: 2px solid #2B6E57; padding-bottom: 6px; }
+  h2 { font-size: 13pt; color: #1C2B25; margin-top: 16px; }
   table { width: 100%; border-collapse: collapse; margin: 10px 0; }
   th, td { border: 1px solid #cbd5e1; padding: 8px 10px; text-align: left; vertical-align: top; }
-  th { background-color: #f1f5f2; }
-  .box { border: 1px solid #d5ddd8; background: #faf9f6; padding: 10px 12px; margin: 10px 0; }
-  .note { color: #52605d; font-size: 9.5pt; }
+  th { background-color: #E5F2EC; }
+  .box { border: 1px solid #d5ddd8; background: #FBF8F2; padding: 10px 12px; margin: 10px 0; }
+  .note { color: #53635C; font-size: 9.5pt; }
 </style>
 </head>
 <body>
@@ -76,6 +76,13 @@ export function exportLessonToWord(lesson: LessonOutput): void {
       ${lesson.weaknesses.map((w) => `• 【${escapeHtml(w.section)}】${escapeHtml(w.risk)}`).join('<br/>')}
     </div>
     ${sectionsHtml}
+    ${
+      lesson.prepChecklist && lesson.prepChecklist.length > 0
+        ? `<div class="box"><strong>三、进班前乡村材料准备单：</strong><br/>${lesson.prepChecklist
+            .map((c) => `□ ${escapeHtml(c.text)}`)
+            .join('<br/>')}</div>`
+        : ''
+    }
     <p class="note">${escapeHtml(lesson.disclaimer)}</p>
   `;
   downloadWordDoc(`${lesson.lessonTitle}-融合优化教案.doc`, lesson.lessonTitle, body);
@@ -102,9 +109,21 @@ export function exportObservationToWord(obs: ObservationOutput): void {
       <tr><td>5. 生活照料与安静角</td><td>${escapeHtml(obs.iepPlan.dailyCare)}</td></tr>
     </table>
     <div class="box">
-      <strong>三、发给家长的温和沟通参考话术：</strong><br/>
-      ${escapeHtml(obs.parentScript)}
+      <strong>三、发给家长 / 祖辈的温和沟通话术：</strong><br/>
+      <strong>1. 发给爸爸妈妈（微信）：</strong><br/>${escapeHtml(obs.parentScript)}
+      ${
+        obs.grandparentScript
+          ? `<br/><br/><strong>2. 跟爷爷奶奶 / 阿公阿婆口头聊：</strong><br/>${escapeHtml(obs.grandparentScript)}`
+          : ''
+      }
     </div>
+    ${
+      obs.checklistSteps && obs.checklistSteps.length > 0
+        ? `<div class="box"><strong>四、明天进班 3 步行动清单：</strong><br/>${obs.checklistSteps
+            .map((c) => `□ ${escapeHtml(c.text)}`)
+            .join('<br/>')}</div>`
+        : ''
+    }
     <p class="note"><strong>转介与边界提醒：</strong>${escapeHtml(obs.referralNotice)}</p>
     <p class="note">${escapeHtml(obs.disclaimer)}</p>
   `;

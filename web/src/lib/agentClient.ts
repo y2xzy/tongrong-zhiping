@@ -25,6 +25,7 @@ export interface ExecuteChatTurnParams {
   customPrompts: CustomPromptMap;
   customKnowledge: KnowledgeEntry[];
   onStageEvent: (event: AgentStageEvent) => void;
+  signal?: AbortSignal;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -132,7 +133,8 @@ export async function executeChatTurn({
   llmConfig,
   customPrompts,
   customKnowledge,
-  onStageEvent
+  onStageEvent,
+  signal
 }: ExecuteChatTurnParams): Promise<ChatTurnResponse> {
   try {
     const resp = await fetch('/api/chat', {
@@ -147,7 +149,8 @@ export async function executeChatTurn({
         customPrompts,
         customKnowledge,
         stream: true
-      })
+      }),
+      signal
     });
 
     if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
@@ -162,13 +165,17 @@ export async function executeChatTurn({
       return json;
     }
     return await consumeSSEStream<ChatTurnResponse>(resp, onStageEvent);
-  } catch {
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
+    }
     const collected: AgentStageEvent[] = [];
     const res = await runChatTurn(request, {
       llmConfig,
       customPrompts,
       customKnowledge,
-      onStageEvent: (ev) => collected.push(ev)
+      onStageEvent: (ev) => collected.push(ev),
+      signal
     });
     for (const ev of collected) {
       onStageEvent(ev);

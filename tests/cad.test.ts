@@ -5,8 +5,8 @@ import type { MoldId } from '../shared/types';
 describe('Parametric 3D CAD Engine & GB 6675.2 Safety Guardrail', () => {
   const allMolds: MoldId[] = MOLD_CATALOG.map((m) => m.moldId);
 
-  it('generates valid ASCII STL, OpenSCAD, and 2D blueprint SVG for all 5 molds', () => {
-    expect(allMolds).toHaveLength(5);
+  it('generates valid ASCII STL, OpenSCAD, and 2D blueprint SVG for all 8 molds', () => {
+    expect(allMolds).toHaveLength(8);
 
     for (const moldId of allMolds) {
       const params = getDefaultMoldParams(moldId);

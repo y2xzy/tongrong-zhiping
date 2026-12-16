@@ -2,13 +2,14 @@ import React, { useRef, useState } from 'react';
 import mammoth from 'mammoth';
 import type { AgeGroup, ChatIntent } from '@shared/types';
 import {
+  BookOpen,
   Camera,
+  ChevronDown,
   FileText,
   Loader2,
   Mic,
   MicOff,
   SendHorizontal,
-  Sparkles,
   Upload,
   X
 } from 'lucide-react';
@@ -24,6 +25,7 @@ interface ChatComposerProps {
   onAgeGroupChange: (next: AgeGroup) => void;
   sending: boolean;
   compact?: boolean;
+  onToast?: (msg: string) => void;
   onSubmit: (opts: {
     text: string;
     photoDataUrl?: string;
@@ -31,12 +33,11 @@ interface ChatComposerProps {
   }) => void;
 }
 
-const INTENT_OPTIONS: Array<{ value: ChatIntent; label: string }> = [
-  { value: 'auto', label: '自动识别场景' },
-  { value: 'observation-tracker', label: '观察记录评估' },
-  { value: 'lesson-optimizer', label: '生成活动建议' },
-  { value: 'toy-3d-studio', label: '定制 3D 玩教具' }
-];
+const MODE_LABELS: Record<Exclude<ChatIntent, 'auto'>, string> = {
+  'observation-tracker': '指定：观察记录评估',
+  'lesson-optimizer': '指定：教案微调',
+  'toy-3d-studio': '指定：3D 玩教具图纸'
+};
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
   value,
@@ -47,6 +48,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onAgeGroupChange,
   sending,
   compact = false,
+  onToast,
   onSubmit
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -56,6 +58,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [attachmentName, setAttachmentName] = useState<string | undefined>();
   const [ocrStatus, setOcrStatus] = useState<{ text: string } | null>(null);
   const [busyUpload, setBusyUpload] = useState(false);
+  const [sampleMenuOpen, setSampleMenuOpen] = useState(false);
+  const [draggingOver, setDraggingOver] = useState(false);
 
   const { supported: speechSupported, listening, speechError, toggleListening } = useSpeechInput(
     (transcript) => {
@@ -63,12 +67,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
   );
 
-  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processImageFile = async (file: File) => {
     setBusyUpload(true);
-    setAttachmentName(file.name);
-
+    setAttachmentName(file.name || '课堂照片.png');
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -91,13 +92,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setOcrStatus({ text: '照片读取失败，请重新选择图片或直接打字。' });
     } finally {
       setBusyUpload(false);
-      e.target.value = '';
     }
   };
 
-  const handleDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const processDocFile = async (file: File) => {
     setBusyUpload(true);
     setAttachmentName(file.name);
     setPhotoDataUrl(undefined);
@@ -118,22 +116,74 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setOcrStatus({ text: 'Word 解析失败，建议另存为 .docx 或直接粘贴内容。' });
     } finally {
       setBusyUpload(false);
-      e.target.value = '';
     }
   };
 
-  const handleInsertSample = () => {
-    if (intent === 'lesson-optimizer') {
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processImageFile(file);
+  };
+
+  const handleDocUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await processDocFile(file);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = Array.from(e.clipboardData.items || []);
+    const imgItem = items.find((it) => it.type.startsWith('image/'));
+    if (imgItem) {
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        onToast?.('检测到剪贴板照片，正在识别文字…');
+        await processImageFile(file);
+      }
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDraggingOver(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    if (file.type.startsWith('image/')) {
+      await processImageFile(file);
+    } else if (/\.(docx|txt|md)$/i.test(file.name)) {
+      await processDocFile(file);
+    } else {
+      setOcrStatus({ text: '目前支持图片（拍照/截图）及 .docx / .txt 教案文档。' });
+    }
+  };
+
+  const applySample = (kind: 'arrival' | 'meal' | 'lesson') => {
+    setSampleMenuOpen(false);
+    if (kind === 'lesson') {
       const sample = createSampleNotebookPhoto('lesson');
       setPhotoDataUrl(sample.dataUrl);
       setAttachmentName(sample.filename);
+      onIntentChange('lesson-optimizer');
+      onAgeGroupChange('3-4');
       onChange(sample.sampleText);
-      setOcrStatus({ text: '已填入教案示例文字，直接点发送即可。' });
-    } else {
+      setOcrStatus({ text: '已填入原教案示例文字，点击右侧发送即可看改法。' });
+    } else if (kind === 'meal') {
+      onIntentChange('observation-tracker');
+      onAgeGroupChange('3-4');
       onChange(
-        '早上入园问好时，4岁的陈晨总是低头不敢直视老师的眼睛，叫他名字偶尔会轻声回应，随后站在门口不动；进建构区时能安静把积木排成一长排，但同伴靠近拿积木时容易急哭并推人。'
+        '午餐时3岁的糖糖只肯吃白米饭，一看到碗里有带汤汁的青菜就捂住嘴躲开哭闹，自己用普通小勺经常撒饭，急了就把勺子推掉。'
       );
-      setOcrStatus({ text: '已填入一条日常+游戏观察示例记录，可直接发送体验。' });
+      setOcrStatus({ text: '已填入一条进餐日常观察记录，点发送即可生成支持建议。' });
+    } else {
+      onIntentChange('observation-tracker');
+      onAgeGroupChange('4-5');
+      onChange(
+        '早上入园问好时，4岁的陈晨总是低头不敢直视老师的眼睛，叫他名字偶尔轻声回应一下，随后站在门口不动；进建构区能安静把积木排成一长排，同伴靠近拿积木时容易急哭并推人。'
+      );
+      setOcrStatus({ text: '已填入一条日常+游戏观察示例记录，点发送即可体验。' });
     }
   };
 
@@ -162,42 +212,69 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
   };
 
+  const ageLabel = ageGroup === '3-4' ? '小班' : ageGroup === '5-6' ? '大班' : '中班';
+
   return (
-    <div className="surface-card rounded-3xl p-3.5 sm:p-4 transition-shadow focus-within:ring-2 focus-within:ring-[#2E735C]/25">
-      {(photoDataUrl || attachmentName || ocrStatus || speechError) && (
-        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F6F3EC] px-3 py-2 text-[13px] text-[#1A2824]">
-          <div className="flex items-center gap-2.5 min-w-0">
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDraggingOver(true);
+      }}
+      onDragLeave={() => setDraggingOver(false)}
+      onDrop={(e) => void handleDrop(e)}
+      className={`surface-card relative rounded-2xl p-3.5 sm:p-4 transition-all focus-within:border-[#2B6E57] focus-within:ring-2 focus-within:ring-[#2B6E57]/15 ${
+        draggingOver ? 'border-[#2B6E57] bg-[#E5F2EC]/35' : ''
+      }`}
+    >
+      {(photoDataUrl || attachmentName || ocrStatus || speechError || intent !== 'auto') && (
+        <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#F5F1E7] px-3 py-2 text-[13px] text-[#1C2B25]">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            {intent !== 'auto' && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[#E5F2EC] px-2 py-0.5 text-[12px] font-semibold text-[#2B6E57]">
+                {MODE_LABELS[intent]}
+                <button
+                  type="button"
+                  aria-label="切回自动识别场景"
+                  onClick={() => onIntentChange('auto')}
+                  className="ml-0.5 rounded hover:bg-[#2B6E57]/15 p-0.5"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              </span>
+            )}
             {photoDataUrl && (
               <img
                 src={photoDataUrl}
                 alt="已上传照片预览"
-                className="h-11 w-14 shrink-0 rounded-lg object-cover border border-[rgba(26,40,36,0.12)]"
+                className="h-10 w-14 shrink-0 rounded-lg object-cover border border-[rgba(28,43,37,0.12)]"
               />
             )}
             {!photoDataUrl && attachmentName && (
-              <FileText className="h-4 w-4 shrink-0 text-[#2E735C]" aria-hidden="true" />
+              <FileText className="h-4 w-4 shrink-0 text-[#2B6E57]" aria-hidden="true" />
             )}
             <div className="min-w-0">
               {attachmentName && (
-                <div className="truncate font-semibold text-[#1A2824]">{attachmentName}</div>
+                <div className="truncate font-semibold text-[#1C2B25]">{attachmentName}</div>
               )}
               {(ocrStatus?.text || speechError) && (
-                <div className="text-[12.5px] text-[#53635E] flex items-center gap-1.5">
-                  {busyUpload && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2E735C]" />}
+                <div className="text-[12.5px] text-[#53635C] flex items-center gap-1.5">
+                  {busyUpload && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#2B6E57]" />}
                   <span>{speechError || ocrStatus?.text}</span>
                 </div>
               )}
             </div>
           </div>
 
-          <button
-            type="button"
-            aria-label="移除附件"
-            onClick={clearAttachment}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#53635E] hover:bg-[#E5E1D8]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {(photoDataUrl || attachmentName || ocrStatus) && (
+            <button
+              type="button"
+              aria-label="移除附件"
+              onClick={clearAttachment}
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#53635C] hover:bg-[#E7E1D5]"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          )}
         </div>
       )}
 
@@ -206,20 +283,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
-        aria-label="输入观察记录、原教案或想咨询的问题"
+        onPaste={(e) => void handlePaste(e)}
+        aria-label="输入观察记录、原教案或带班疑问"
         placeholder={
           compact
-            ? '继续提问或提出调整要求，例如：换成农村身边材料、写得再委婉些…'
-            : '不知道从哪里开始？可以粘贴一段今天的游戏或日常观察记录，或上传教案 Word / 照片…'
+            ? '继续提问或补充细节，例如：跟爷爷奶奶怎么口头沟通？把材料换成椰壳和瓶盖…'
+            : '不知道从哪里开始？可以直接写一段今天孩子入园、进餐、午睡或游戏时的表现，或拖入 / 粘贴教案照片与 Word 文档…'
         }
-        className="w-full resize-none border-0 bg-transparent px-1.5 py-1 text-[16px] sm:text-[15.5px] leading-relaxed text-[#1A2824] placeholder:text-[#788782] focus:outline-none"
+        className="w-full resize-none border-0 bg-transparent px-1 py-1 text-[16px] leading-relaxed text-[#1C2B25] placeholder:text-[#72827B] focus:outline-none"
       />
 
       <input
         ref={photoInputRef}
         type="file"
         accept="image/*"
-        capture="environment"
         className="hidden"
         onChange={handlePhotoUpload}
       />
@@ -231,26 +308,26 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         onChange={handleDocUpload}
       />
 
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[rgba(26,40,36,0.07)] pt-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[rgba(28,43,37,0.08)] pt-2.5">
+        <div className="relative flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={busyUpload}
             onClick={() => photoInputRef.current?.click()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3 text-[13px] font-medium text-[#1A2824] transition-colors hover:bg-[#EAE5D9]"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13.5px] font-medium text-[#1C2B25] transition-colors hover:bg-[#EAE4D7]"
           >
-            <Camera className="h-4 w-4 text-[#2E735C]" aria-hidden="true" />
-            <span>拍照识字</span>
+            <Camera className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
+            <span>拍照/选图</span>
           </button>
 
           <button
             type="button"
             disabled={busyUpload}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3 text-[13px] font-medium text-[#1A2824] transition-colors hover:bg-[#EAE5D9]"
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13.5px] font-medium text-[#1C2B25] transition-colors hover:bg-[#EAE4D7]"
           >
-            <Upload className="h-4 w-4 text-[#2E735C]" aria-hidden="true" />
-            <span>传 Word</span>
+            <Upload className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
+            <span>导 Word</span>
           </button>
 
           {speechSupported && (
@@ -258,65 +335,78 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               type="button"
               onClick={toggleListening}
               aria-pressed={listening}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-full px-3 text-[13px] font-medium transition-colors ${
-                listening ? 'bg-[#D66F3A] text-white' : 'bg-[#F6F3EC] text-[#1A2824] hover:bg-[#EAE5D9]'
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
+                listening ? 'bg-[#C96432] text-white' : 'bg-[#F5F1E7] text-[#1C2B25] hover:bg-[#EAE4D7]'
               }`}
             >
-              {listening ? <MicOff className="h-4 w-4" aria-hidden="true" /> : <Mic className="h-4 w-4 text-[#D66F3A]" aria-hidden="true" />}
-              <span>{listening ? '正在听...' : '语音说'}</span>
+              {listening ? <MicOff className="h-4 w-4" aria-hidden="true" /> : <Mic className="h-4 w-4 text-[#C96432]" aria-hidden="true" />}
+              <span>{listening ? '正在听...' : '语音记'}</span>
             </button>
           )}
 
           {!compact && (
-            <button
-              type="button"
-              onClick={handleInsertSample}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-full bg-[#EBF4F8] px-3 text-[13px] font-semibold text-[#3E82A6] hover:bg-[#DCECF4]"
-            >
-              <Sparkles className="h-4 w-4" aria-hidden="true" />
-              <span>示例记录</span>
-            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={sampleMenuOpen}
+                onClick={() => setSampleMenuOpen((v) => !v)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13.5px] font-medium text-[#367699] hover:bg-[#EAF3F7]"
+              >
+                <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>试个例子</span>
+                <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+
+              {sampleMenuOpen && (
+                <div className="surface-card absolute bottom-11 left-0 z-20 w-64 rounded-xl p-1.5 shadow-lg animate-gentle-up">
+                  <button
+                    type="button"
+                    onClick={() => applySample('arrival')}
+                    className="block w-full rounded-lg px-3 py-2 text-left text-[13.5px] text-[#1C2B25] hover:bg-[#F5F1E7]"
+                  >
+                    <div className="font-semibold">入园问好不直视 · 建构冲突</div>
+                    <div className="text-[12px] text-[#53635C]">中班陈晨 · 日常与区角衔接</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySample('meal')}
+                    className="block w-full rounded-lg px-3 py-2 text-left text-[13.5px] text-[#1C2B25] hover:bg-[#F5F1E7]"
+                  >
+                    <div className="font-semibold">进餐挑食推勺哭闹</div>
+                    <div className="text-[12px] text-[#53635C]">小班糖糖 · 生活照料感官支持</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applySample('lesson')}
+                    className="block w-full rounded-lg px-3 py-2 text-left text-[13.5px] text-[#1C2B25] hover:bg-[#F5F1E7]"
+                  >
+                    <div className="font-semibold">教案《认识红色和黄色》</div>
+                    <div className="text-[12px] text-[#53635C]">小班科学 · 保留原骨架改防误吞</div>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
 
         <div className="flex items-center gap-2 ml-auto">
-          <select
-            aria-label="选择班级年龄段"
-            value={ageGroup}
-            onChange={(e) => onAgeGroupChange(e.target.value as AgeGroup)}
-            className="h-[40px] rounded-full border border-[rgba(26,40,36,0.12)] bg-[#FBF9F4] px-3 text-[13px] font-medium text-[#1A2824]"
-          >
-            <option value="3-4">小班 3-4岁</option>
-            <option value="4-5">中班 4-5岁</option>
-            <option value="5-6">大班 5-6岁</option>
-          </select>
-
-          <select
-            aria-label="选择任务类型"
-            value={intent}
-            onChange={(e) => onIntentChange(e.target.value as ChatIntent)}
-            className="h-[40px] rounded-full border border-[rgba(26,40,36,0.12)] bg-[#FBF9F4] px-3 text-[13px] font-medium text-[#1A2824]"
-          >
-            {INTENT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
+          <span className="hidden sm:inline-block rounded-lg bg-[#F5F1E7] px-2.5 py-1.5 text-[12.5px] font-medium text-[#53635C]">
+            当前：{ageLabel}
+          </span>
 
           <button
             type="button"
             disabled={sending || busyUpload || (!value.trim() && !photoDataUrl)}
             onClick={triggerSend}
-            aria-label="发送给融合教育伙伴"
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-[#2E735C] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#245B49] disabled:cursor-not-allowed disabled:opacity-45"
+            aria-label="发送给教研伙伴"
+            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-[#2B6E57] px-4.5 text-[14px] font-semibold text-white transition-colors hover:bg-[#215744] disabled:cursor-not-allowed disabled:opacity-45"
           >
             {sending ? (
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
               <SendHorizontal className="h-4 w-4" aria-hidden="true" />
             )}
-            <span className="hidden sm:inline">{sending ? '整理中' : '发送'}</span>
+            <span>{sending ? '整理中' : '发送'}</span>
           </button>
         </div>
       </div>

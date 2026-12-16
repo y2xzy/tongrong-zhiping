@@ -46,7 +46,10 @@ export type MoldId =
   | 'emotion_wheel'
   | 'adaptive_pegboard'
   | 'visual_schedule'
-  | 'shape_sorter';
+  | 'shape_sorter'
+  | 'grip_helper'
+  | 'calm_maze'
+  | 'turn_token_tray';
 
 export interface ModuleRegistryItem {
   id: RegistryModuleId;
@@ -140,6 +143,7 @@ export interface LessonOutput {
   disclaimer: string;
   specialNeedsNote?: string;
   structuredSummary?: StructuredSupportBlocks;
+  prepChecklist?: Array<{ id: string; text: string; done?: boolean }>;
 }
 
 export interface ObservationInput {
@@ -187,7 +191,9 @@ export interface ObservationOutput {
   stateAndStageSummary: string;
   iepPlan: ObservationIEPPlan;
   parentScript: string;
+  grandparentScript?: string;
   referralNotice: string;
+  checklistSteps?: Array<{ id: string; text: string; done?: boolean }>;
   suggestedToyBrief: {
     moldId: MoldId;
     goal: string;
@@ -302,6 +308,7 @@ export interface Toy3DOutput {
   fallbackReason?: string;
   moldId: MoldId;
   toyName: string;
+  ageGroup?: AgeGroup;
   sourceContext: string;
   educationalValue: string;
   inclusivePlaySteps: string[];
@@ -346,6 +353,7 @@ export interface ChildArchiveRecord {
   radarScores: Record<DomainKey, number>;
   summary: string;
   isPreset?: boolean;
+  teacherNote?: string;
   fullOutput?: ObservationOutput;
 }
 
@@ -373,6 +381,7 @@ export interface SavedClassPlan {
   category: SessionCategory;
   createdAt: string;
   summary: string;
+  note?: string;
   blocks?: StructuredSupportBlocks;
   artifact?: CanvasArtifact;
 }

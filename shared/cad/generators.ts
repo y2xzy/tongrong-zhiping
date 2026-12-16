@@ -299,6 +299,116 @@ function buildShapeSorter(params: ToyParams): Triangle[] {
   return tris;
 }
 
+function buildGripHelper(params: ToyParams): Triangle[] {
+  const tris: Triangle[] = [];
+  const W = Math.max(90, params.widthMm);
+  const D = Math.max(55, params.depthMm);
+  const T = params.thicknessMm;
+  const bodyRadius = Math.max(18, Math.min(28, params.featureSizeMm * 0.48));
+  const gripHeight = Math.max(36, params.reliefHeightMm);
+  const ribs = Math.max(4, Math.min(8, Math.round(params.featureCount) * 2));
+
+  // Anti-roll ergonomic cradle base for steady table placement
+  addBox(tris, 0, 0, 0, W, D, T * 0.75);
+
+  // Oversized cylindrical ergonomic grip sleeve (outer diameter >= 36-44mm, safe against swallowing)
+  addCylinder(tris, -W * 0.16, 0, T * 0.75, bodyRadius, gripHeight, 24);
+  addCylinder(tris, -W * 0.16, 0, T * 0.75 + gripHeight, bodyRadius * 0.85, 6, 20);
+
+  // Vertical tactile anti-slip ribs around grip sleeve
+  for (let i = 0; i < ribs; i++) {
+    const a = (i / ribs) * Math.PI * 2;
+    const rx = -W * 0.16 + Math.cos(a) * (bodyRadius + 1.5);
+    const ry = Math.sin(a) * (bodyRadius + 1.5);
+    addCylinder(tris, rx, ry, T * 0.75 + 4, 2.4, Math.max(18, gripHeight - 8), 8);
+  }
+
+  // Secondary finger-rest stabilizer block beside sleeve on cradle
+  addBox(tris, W * 0.24, 0, T * 0.75, Math.max(24, W * 0.26), D * 0.72, Math.max(14, gripHeight * 0.48));
+
+  return tris;
+}
+
+function buildCalmMaze(params: ToyParams): Triangle[] {
+  const tris: Triangle[] = [];
+  const W = params.widthMm;
+  const D = params.depthMm;
+  const T = params.thicknessMm;
+  const rings = Math.max(2, Math.min(5, Math.round(params.featureCount)));
+  const wallH = Math.max(4.5, params.reliefHeightMm);
+
+  // Solid base board
+  addBox(tris, 0, 0, 0, W, D, T);
+
+  // Outer perimeter guard walls
+  const rim = 5;
+  addBox(tris, 0, D / 2 - rim / 2, T, W, rim, wallH);
+  addBox(tris, 0, -D / 2 + rim / 2, T, W, rim, wallH);
+  addBox(tris, -W / 2 + rim / 2, 0, T, rim, D - rim * 2, wallH);
+  addBox(tris, W / 2 - rim / 2, 0, T, rim, D - rim * 2, wallH);
+
+  // Concentric tactile breathing maze ridges with alternating path openings
+  const usableW = W - 26;
+  const usableD = D - 24;
+  for (let r = 0; r < rings; r++) {
+    const factor = 1 - (r + 1) / (rings + 1);
+    const rw = usableW * factor;
+    const rd = usableD * factor;
+    if (rw < 22 || rd < 18) break;
+    const bar = 3.8;
+    // Top & bottom walls with offset gap
+    if (r % 2 === 0) {
+      addBox(tris, -rw * 0.14, rd / 2, T, rw * 0.72, bar, wallH);
+      addBox(tris, rw * 0.14, -rd / 2, T, rw * 0.72, bar, wallH);
+    } else {
+      addBox(tris, rw * 0.14, rd / 2, T, rw * 0.72, bar, wallH);
+      addBox(tris, -rw * 0.14, -rd / 2, T, rw * 0.72, bar, wallH);
+    }
+    // Left & right side walls
+    addBox(tris, -rw / 2, 0, T, bar, rd, wallH);
+    addBox(tris, rw / 2, 0, T, bar, rd, wallH);
+  }
+
+  // Center calm "sun" breathing landmark button
+  addCylinder(tris, 0, 0, T, 9, wallH * 1.15, 20);
+
+  return tris;
+}
+
+function buildTurnTokenTray(params: ToyParams): Triangle[] {
+  const tris: Triangle[] = [];
+  const W = params.widthMm;
+  const D = params.depthMm;
+  const T = params.thicknessMm;
+  const tracks = Math.max(2, Math.min(3, Math.round(params.featureCount)));
+  const tokenSize = Math.max(36, Math.min(48, params.featureSizeMm));
+  const tokenH = Math.max(12, params.reliefHeightMm);
+
+  // Base tray on left
+  const bx = -W * 0.18;
+  addBox(tris, bx, 0, 0, W, D, T);
+
+  // Track divider rails
+  const pitch = (D - 16) / tracks;
+  for (let i = 0; i < tracks; i++) {
+    const ty = -(D - 16) / 2 + pitch * (i + 0.5);
+    addBox(tris, bx, ty - pitch * 0.36, T, W - 18, 3.5, 5);
+    addBox(tris, bx, ty + pitch * 0.36, T, W - 18, 3.5, 5);
+    // Stop block at end of track ("Next turn!")
+    addBox(tris, bx + W / 2 - 11, ty, T, 6, pitch * 0.65, 6);
+  }
+
+  // Detachable oversized "train" turn tokens >= 42mm on right plate for single-bed printing
+  const rightX = bx + W / 2 + tokenSize * 0.75 + 14;
+  for (let i = 0; i < tracks; i++) {
+    const ty = (i - (tracks - 1) / 2) * (tokenSize + 10);
+    addBox(tris, rightX, ty, 0, tokenSize, tokenSize * 0.86, tokenH * 0.55);
+    addCylinder(tris, rightX, ty, tokenH * 0.55, Math.max(13, tokenSize * 0.32), tokenH * 0.45, 18);
+  }
+
+  return tris;
+}
+
 export function generateMeshData(moldId: MoldId, params: ToyParams): MeshData {
   let triangles: Triangle[];
   switch (moldId) {
@@ -316,6 +426,15 @@ export function generateMeshData(moldId: MoldId, params: ToyParams): MeshData {
       break;
     case 'shape_sorter':
       triangles = buildShapeSorter(params);
+      break;
+    case 'grip_helper':
+      triangles = buildGripHelper(params);
+      break;
+    case 'calm_maze':
+      triangles = buildCalmMaze(params);
+      break;
+    case 'turn_token_tray':
+      triangles = buildTurnTokenTray(params);
       break;
   }
 

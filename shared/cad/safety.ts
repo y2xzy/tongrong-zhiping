@@ -9,7 +9,10 @@ const MOLD_HAS_DETACHABLE_PARTS: Record<MoldId, boolean> = {
   emotion_wheel: false,
   adaptive_pegboard: true,
   visual_schedule: true,
-  shape_sorter: true
+  shape_sorter: true,
+  grip_helper: true,
+  calm_maze: false,
+  turn_token_tray: true
 };
 
 export function evaluateToySafety(

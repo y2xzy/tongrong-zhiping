@@ -24,7 +24,13 @@ import type {
   Toy3DOutput
 } from '../types';
 import { repairAndParseJson } from './jsonRepair';
-import { getSceneCategory, inferDomainsFromLesson, inferDomainsFromObservation } from './offlineEngine';
+import {
+  buildLessonStructuredSummary,
+  buildObservationStructuredSummary,
+  getSceneCategory,
+  inferDomainsFromLesson,
+  inferDomainsFromObservation
+} from './offlineEngine';
 import { callChatCompletions, runAgentModule } from './orchestrator';
 
 export interface RunChatTurnOptions {
@@ -32,16 +38,18 @@ export interface RunChatTurnOptions {
   customPrompts?: Partial<CustomPromptMap>;
   customKnowledge?: KnowledgeEntry[];
   onStageEvent?: (event: AgentStageEvent) => void;
+  signal?: AbortSignal;
 }
 
 const ALL_FOCUS_TAGS = frameworkData.lessonNeedsFocusOptions as string[];
 
 const NAME_STOPWORDS = new Set([
   '今天', '上午', '下午', '中午', '早上', '晚上', '入园', '进餐', '午睡', '游戏',
-  '活动', '集体', '老师', '教师', '家长', '爸爸', '妈妈', '爷爷', '奶奶', '孩子',
-  '幼儿', '宝宝', '同学', '大家', '同伴', '朋友', '小朋', '我们', '他们', '这里',
-  '建构', '角色', '美工', '户外', '绘本', '生活', '平时', '有时', '经常', '突然',
-  '观察', '记录', '发现', '表现', '情况', '表现', '如果', '但是', '因为', '所以'
+  '活动', '集体', '老师', '教师', '家长', '爸爸', '妈妈', '爷爷', '奶奶', '外婆',
+  '外公', '孩子', '幼儿', '宝宝', '同学', '大家', '同伴', '朋友', '小朋', '我们',
+  '他们', '这里', '建构', '角色', '美工', '户外', '绘本', '生活', '平时', '有时',
+  '经常', '突然', '观察', '记录', '发现', '表现', '情况', '如果', '但是', '因为',
+  '所以', '问好', '吃饭', '说话'
 ]);
 
 function isValidExtractedName(candidate: string): boolean {
@@ -57,14 +65,12 @@ export function inferChildAlias(text: string, explicitHint?: string): string {
   const hint = explicitHint?.trim();
   if (hint && isValidExtractedName(hint)) return hint;
 
-  // 1. Structured table / form labels (Word observation sheets)
   const labelRe = /(?:观察对象|幼儿姓名|孩子姓名|姓名|记录对象|幼儿化名|化名|名字)\s*[：:]\s*([^\s，。、；（）()]{1,5})/;
   const labelMatch = text.match(labelRe);
   if (labelMatch?.[1] && isValidExtractedName(labelMatch[1])) {
     return labelMatch[1].trim();
   }
 
-  // 2. Natural Chinese age/class phrasing: "4岁的陈晨", "中班的糖糖"
   const ageNameRe =
     /(?:[3456三四五六]岁半?(?:的)?|[小中大]班(?:的)?)\s*([\u4e00-\u9fa5A-Za-z]{2,3}?)(?=(?:小朋友|同学|宝宝|在|去|从|把|没|不|很|正|又|总|老|常|突然|今|昨|早|午|哭|笑|坐|站|看|吃|睡|打|推|[，。、\s]|$))/;
   const ageMatch = text.match(ageNameRe);
@@ -72,14 +78,12 @@ export function inferChildAlias(text: string, explicitHint?: string): string {
     return ageMatch[1];
   }
 
-  // 3. Suffix patterns: "陈晨小朋友", "朵朵同学"
   const suffixRe = /([\u4e00-\u9fa5]{2,3})(?:小朋友|同学|宝宝)/;
   const suffixMatch = text.match(suffixRe);
   if (suffixMatch?.[1] && isValidExtractedName(suffixMatch[1])) {
     return suffixMatch[1];
   }
 
-  // 4. Common nickname ("小X/大X/阿X" or reduplicated "陈晨/朵朵") or prep + name ("跟陈晨打招呼", "给李明做评估")
   const nickRe =
     /(?:^|[，。\s：:跟给对和叫看向把])(([\u4e00-\u9fa5])\2|小[\u4e00-\u9fa5]{1,2}|大[\u4e00-\u9fa5]{1,2}|阿[\u4e00-\u9fa5]{1,2})(?=[打说问叫哭笑在把没不正很常总又偷拿坐站看吃睡一，。\s]|$)/m;
   const nickMatch = text.match(nickRe);
@@ -94,7 +98,6 @@ export function inferChildAlias(text: string, explicitHint?: string): string {
     return prepMatch[1];
   }
 
-  // 5. Fallback pseudonym only when genuinely unnamed (never overwrite with "小宇"!)
   return '该幼儿';
 }
 
@@ -115,12 +118,12 @@ export function inferObservationScene(text: string, explicitScene?: PlayZone): P
   return '游戏活动';
 }
 
-function inferAgeGroup(text: string, preferredAge?: AgeGroup): AgeGroup {
-  if (preferredAge) return preferredAge;
+export function inferAgeGroup(text: string, preferredAge?: AgeGroup): AgeGroup {
+  // Explicit age/class mentioned directly inside the user's message takes precedence
   if (/小班|3岁|三岁|3-4|3–4/.test(text)) return '3-4';
-  if (/大班|5岁|五岁|6岁|5-6|5–6/.test(text)) return '5-6';
+  if (/大班|5岁|五岁|6岁|六岁|5-6|5–6/.test(text)) return '5-6';
   if (/中班|4岁|四岁|4-5|4–5/.test(text)) return '4-5';
-  return '4-5';
+  return preferredAge ?? '4-5';
 }
 
 function extractTitle(text: string, fallback: string): string {
@@ -177,10 +180,13 @@ export function detectIntent(
   allowCompanionLesson?: boolean
 ): ResolvedAction {
   const text = message.trim();
+  const coreText = text
+    .replace(/^(?:你好|您好|老师好|请问|麻烦问下|麻烦|打扰一下|嗨|哈喽)[，,、！!。\s]*/i, '')
+    .trim();
 
   if (
     allowCompanionLesson ||
-    (activeArtifact?.module === 'toy-3d-studio' && /配套活动|教案|带班玩|活动方案/.test(text))
+    (activeArtifact?.module === 'toy-3d-studio' && /配套活动|教案|带班玩|活动方案/.test(coreText || text))
   ) {
     return { kind: 'handoff-companion-lesson' };
   }
@@ -188,7 +194,7 @@ export function detectIntent(
   const wantsToyCrossModule =
     Boolean(activeArtifact) &&
     activeArtifact?.module !== 'toy-3d-studio' &&
-    /(3d|教具|图纸|打印|stl|配对板|卡座|插柱|日程板|几何嵌板)/i.test(text);
+    /(3d|教具|图纸|打印|stl|配对板|卡座|插柱|日程板|几何嵌板|握柄|呼吸板|迷宫|等待盘)/i.test(coreText || text);
 
   if (wantsToyCrossModule) {
     return { kind: 'handoff-toy' };
@@ -198,11 +204,11 @@ export function detectIntent(
     activeArtifact &&
     preferredIntent === 'auto' &&
     text.length < 180 &&
-    !(/活动目标|活动过程|建构区|美工区|户外感统|生活过渡|入园|进餐|午睡/.test(text) && text.length > 40)
+    !(/活动目标|活动过程|建构区|美工区|户外感统|生活过渡|入园|进餐|午睡/.test(coreText) && coreText.length > 40)
   ) {
     if (
-      /改|换|调整|再|委婉|便宜|农村|乡村|简化|加|缩短|换成|大班|小班|中班|尺寸|大一点|小一点|安抚|怎么办|为什么|解释/.test(
-        text
+      /改|换|调整|再|委婉|便宜|农村|乡村|海南|爷爷|奶奶|阿公|阿婆|简化|加|缩短|换成|大班|小班|中班|尺寸|大一点|小一点|安抚|怎么办|为什么|解释/.test(
+        coreText || text
       )
     ) {
       return { kind: 'refine-artifact' };
@@ -213,18 +219,38 @@ export function detectIntent(
     return { kind: 'run-fresh', module: preferredIntent };
   }
 
+  const body = coreText || text;
   const lessonSignals = /教案|活动目标|活动准备|活动过程|备课|教学设计|科学活动|体育游戏|语言活动|导入|集体教学/.test(
-    text
+    body
   );
-  const obsSignals = /观察|幼儿|孩子|小朋友|入园|进餐|午睡|直视|眼神|哭|推人|抢玩具|建构区|角色区|美工区|感统|排队|捂耳|家长|自闭|孤独症|多动|说话慢|坐不住/.test(
-    text
-  );
-  const toySignals = /3d|stl|教具|图纸|打印|模型|配对板|沟通卡座|插柱|日程板|嵌板/i.test(text);
-  const generalChatSignals = /^(你好|您好|嗨|哈喽|早上好|下午好|晚上好|你是谁|你叫什么|你能做什么|你会什么|你可以干嘛|帮帮我|谢谢|多谢|再见)/.test(
-    text
+  const toySignals = /3d|stl|教具|图纸|打印|模型|配对板|沟通卡座|插柱|日程板|嵌板|握柄|呼吸板|迷宫|等待盘/i.test(
+    body
   );
 
-  if (generalChatSignals || (text.length < 18 && !lessonSignals && !toySignals && !/观察|示例/.test(text))) {
+  // Pure consultation / question without concrete narrative incident should go to free chat Q&A (`clarify`)
+  const isConsultationQuestion =
+    /[？?]$/.test(body) ||
+    /(该从哪|怎么观察|怎么引导|怎么沟通|怎么处理|怎么分辨|要注意什么|先做什么|如何开始|为什么|好不好|可以吗|怎么办)/.test(
+      body
+    );
+  const hasConcreteIncidentNarrative =
+    /(今天|昨天|刚才|早上|上午|中午|下午|每天|这几天|持续|分钟|推了|打了|大哭|尖叫|捂住耳朵|排成一长排|不敢直视|不直视|挑食|只吃|撒饭|观察对象|幼儿姓名)/.test(
+      body
+    );
+
+  if (isConsultationQuestion && !lessonSignals && !toySignals && !hasConcreteIncidentNarrative && body.length < 95) {
+    return { kind: 'clarify' };
+  }
+
+  const obsSignals = /观察|幼儿|孩子|小朋友|入园|进餐|午睡|直视|眼神|哭|推人|抢玩具|建构区|角色区|美工区|感统|排队|捂耳|家长|自闭|孤独症|多动|说话慢|坐不住/.test(
+    body
+  );
+
+  const greetingOnly =
+    !coreText ||
+    /^(你是谁|你叫什么|你能做什么|你会什么|你可以干嘛|怎么用|帮帮我|谢谢|多谢|再见)[？?！!。]*$/.test(body);
+
+  if (greetingOnly || (body.length < 16 && !lessonSignals && !toySignals && !hasConcreteIncidentNarrative)) {
     return { kind: 'clarify' };
   }
 
@@ -233,8 +259,33 @@ export function detectIntent(
   if (obsSignals) return { kind: 'run-fresh', module: 'observation-tracker' };
   if (lessonSignals) return { kind: 'run-fresh', module: 'lesson-optimizer' };
 
-  if (text.length >= 60) return { kind: 'run-fresh', module: 'lesson-optimizer' };
+  if (body.length >= 60) return { kind: 'run-fresh', module: 'lesson-optimizer' };
   return { kind: 'clarify' };
+}
+
+function buildOfflineConsultReply(msg: string, ageGroup: AgeGroup): string {
+  const ageText = ageGroup === '3-4' ? '小班（3–4岁）' : ageGroup === '5-6' ? '大班（5–6岁）' : '中班（4–5岁）';
+
+  if (/^(你好|您好|老师好|嗨|哈喽|早上好|下午好|晚上好)[，,！!。\s]*$/.test(msg)) {
+    return '老师您好！辛苦啦，我是「童融教研伙伴」。您可以直接把今天孩子在入园、进餐、午睡或区角里的片断发我，也可以粘贴您的原教案一起调整，或者说说班上正犯愁的小情况。';
+  }
+  if (/你是谁|你叫什么/.test(msg)) {
+    return '我是「童融智评」的融合教研伙伴，专门陪海南乡村普惠幼儿园一线老师一起做好日常带班与融合支持。我不会用晦涩的特教术语考您，只帮您理清观察记录、微调现有教案，以及配制能直接 3D 打印的安全教具图纸。';
+  }
+  if (/能做什么|会什么|怎么用|干嘛|帮帮我/.test(msg)) {
+    return '您可以随时把下面三件一线最费神的事交给我：\n1. 看懂孩子：把入园、进餐、午睡、游戏里的表现打字、拍照或语音发来，帮您拆解行为需要，写出明天进班做法与父母/爷爷奶奶双版本沟通话术；\n2. 改好教案：把您原本的教案贴进来，在保留主线的基础上按小/中/大班差异排查掉队和冲突风险，换成农村随手可见材料；\n3. 出 3D 玩教具图纸：根据这节课直接生成防误吞（≥35mm）的 .STL 模型和打印委托单。';
+  }
+  if (/说话|开口|沉默|直视|眼神|从哪几个|日常环节|怎么观察/.test(msg)) {
+    return `老师好，针对${ageText}不太爱开口或比较腼腆的孩子，不需要专挑游戏时间才能发现线索，建议您先重点留意每天这 4 个日常小瞬间：\n1. 早上入园问好：蹲到和孩子视线一样高打招呼，看他是低头躲开目光、轻声点头，还是过几秒才回应；\n2. 进餐与喝水：需要帮忙打开水杯或挑菜时，他是用话语求助，还是直接拉老师手、急了把勺子推开；\n3. 集体活动切换与排队：听到换活动口令时，能否跟上同伴排队，还是呆站原地或捂耳朵紧张；\n4. 区角自由操作：他自己一个摆玩具能不能专注很久，如果有小伙伴靠近递积木会有什么反应。\n\n您只要记下其中 1 段真实画面（比如“今天早上入园他低头抓着外婆衣角不看我”），点下方「观察记录评估」发给我，我马上帮您生成支持方案。`;
+  }
+  if (/推|打|抢|暴力|情绪|发脾气|哭/.test(msg)) {
+    return `遇到孩子容易着急推人或发脾气时，课堂上最管用的一句话是“先拉距离、一人一份、给卡片”：\n1. 材料提前分装成“一人一小碗/一盘”，别让三四个孩子挤在一起共抢一盒；\n2. 活动前用 30 秒带看两张大图片：“手放膝盖上”和“想要指一指”；\n3. 教室角落铺个旧软垫当安静角，孩子快握拳急眼时，轻声陪他走过去捏软垫或摸呼吸板冷静 1 分钟。\n\n如果您手头有准备上的教案，或者刚发生了一次推人小插曲，直接贴出来，我帮您做针对性修改。`;
+  }
+  if (/爷爷|奶奶|阿公|阿婆|家长|沟通/.test(msg)) {
+    return '跟乡村家长或阿公阿婆沟通，核心是“先讲一件孩子今天做得棒的小事，再给一个回家顺手能做的小动作”，绝不用吓人的专业医疗词。您可以在记录完一次孩子表现后，直接在右侧结果里切换到「爷爷奶奶口头聊」话术，照着聊很自然。';
+  }
+
+  return '老师我听着呢！您可以直接把今天遇到的幼儿一段真实日常/游戏表现发我，或贴入一份准备上的原教案，也可以挑下面任意一个示例快速体验：';
 }
 
 function summarizeFreshReply(output: CanvasArtifact): {
@@ -248,14 +299,14 @@ function summarizeFreshReply(output: CanvasArtifact): {
     const mold = MOLD_CATALOG.find((m) => m.moldId === output.suggestedToyBrief.moldId);
     const replyText = output.needsMoreInfo
       ? `${output.needsMoreInfo.prompt}\n${output.needsMoreInfo.questions.join('\n')}`
-      : `老师，《${output.lessonTitle}》已经帮您保留原有教学主线，结合对应班型与班内幼儿需求整理好了调整意见（右侧可看完整修订稿，支持直接改字和导出 Word）。下面先为您划出 4 点核心行动：`;
+      : `老师，《${output.lessonTitle}》已经保留了您的原有教学骨架，并按对应班型与班内幼儿需求补充好了支持细节（右侧可对照原文改动、勾选备料单和导出 Word）。下面先为您划出 4 点核心行动：`;
     return {
       replyText,
       followUps: output.needsMoreInfo
         ? ['加载《认识红色和黄色》+ 冲动倾向幼儿试试']
         : [
             `按这节课出「${mold?.name ?? '配套 3D 玩教具'}」图纸`,
-            '把材料全换成农村零成本随手物品',
+            '把材料全换成海南农村零成本随手物品',
             '把导入和讲解时间再改短一些'
           ],
       suggestedTitle: `活动：${output.lessonTitle.slice(0, 14)}`,
@@ -269,14 +320,14 @@ function summarizeFreshReply(output: CanvasArtifact): {
     const sceneCat: SessionCategory = output.sceneCategory === 'daily' ? 'daily' : 'play';
     const replyText = output.needsMoreInfo
       ? `${output.needsMoreInfo.prompt}\n${output.needsMoreInfo.questions.join('\n')}`
-      : `老师，我已经结合「${output.playZone}」的一线观察帮您梳理完 ${output.childAlias} 的情况（识别记录方式：${output.observationMethod ?? '日常观察'}），右侧画布有完整一日五场景做法与成长档案保存按钮：`;
+      : `老师，我已经结合「${output.playZone}」的日常画面帮您梳理完 ${output.childAlias} 的表现（记录方式：${output.observationMethod ?? '日常观察'}），右侧有完整一日五场景做法、父母/祖辈双版沟通话术和成长档案保存按钮：`;
     return {
       replyText,
       followUps: output.needsMoreInfo
         ? ['加载「入园问好不直视（日常）」观察示例', '加载「小宇建构区（游戏）」观察示例']
         : [
             `给${output.childAlias}配一个「${mold?.name ?? '支持教具'}」`,
-            '把发给家长的微信话术写得再委婉些',
+            '换成跟爷爷奶奶（阿公阿婆）口头聊的版本',
             '生成一节适配他的班级融合小活动'
           ],
       suggestedTitle: `${output.playZone}：${output.childAlias}`,
@@ -288,7 +339,7 @@ function summarizeFreshReply(output: CanvasArtifact): {
   const safetyNote = output.cadResult.safety.passed
     ? '已通过国家儿童防误吞安全线（独立件 ≥35mm）'
     : '已标出需放大调整的尺寸提醒';
-  const replyText = `欢迎来到「玩教具小工坊」！配套教具《${output.toyName}》的 3D 图纸与打印说明已经准备好了（${safetyNote}，材料约 ¥${output.cadResult.costEstimate.materialCostYuan}）。您可以直接在右侧点「查看图纸」「下载打印说明」或「生成配套活动」。`;
+  const replyText = `欢迎来到「玩教具小工坊」！教具《${output.toyName}》的 3D 图纸与打印说明已准备好（${safetyNote}，PLA 材料约 ¥${output.cadResult.costEstimate.materialCostYuan}）。您可以直接在右侧点「查看图纸」「下载打印说明」或「生成配套活动」。`;
   return {
     replyText,
     followUps: [
@@ -316,7 +367,7 @@ async function runRefinementTurn(
 
   const rag = retrieveKnowledge({
     text: msg,
-    ageGroup: 'ageGroup' in active ? active.ageGroup : '4-5',
+    ageGroup: 'ageGroup' in active && active.ageGroup ? active.ageGroup : req.ageGroupHint ?? '4-5',
     domains: ['social', 'emotion', 'sensory'],
     customEntries: options.customKnowledge ?? [],
     topK: 3
@@ -338,7 +389,7 @@ async function runRefinementTurn(
       stage: 3,
       name: 'Stage 3 · 协同微调',
       status: 'running',
-      summary: `正在结合您的追问调整右侧方案...`
+      summary: '正在结合您的追问调整右侧方案...'
     };
     options.onStageEvent?.(stage3Run);
 
@@ -362,7 +413,8 @@ async function runRefinementTurn(
                 partenStage: active.partenStage,
                 stateAndStageSummary: active.stateAndStageSummary,
                 iepPlan: active.iepPlan,
-                parentScript: active.parentScript
+                parentScript: active.parentScript,
+                grandparentScript: active.grandparentScript
               }
             : {
                 module: active.module,
@@ -375,10 +427,12 @@ async function runRefinementTurn(
 
       const systemPrompt = `你是“童融智评”乡村普惠幼儿园一线教师的温柔融合教育伙伴。
 必须用通俗温暖的大白话回复，严禁输出任何临床医学诊断词（如自闭症、孤独症、多动症、智障等）。
-结合用户本轮追问与当前成果，严格输出合法 JSON：
+结合用户本轮追问与当前右侧成果，严格输出合法 JSON：
 {
   "replyText": "2-3句温暖大白话解答，交代帮老师改了哪里或怎么处理",
-  "patch": {},
+  "patch": {
+    // 仅填写需要更新的字段，如 parentScript / grandparentScript / iepPlan / optimizedSections / ruralAdaptationTips / recommendedParams
+  },
   "followUps": ["下一步建议1", "下一步建议2"]
 }`;
 
@@ -387,10 +441,14 @@ async function runRefinementTurn(
         .map((m) => `${m.role === 'user' ? '老师' : '伙伴'}：${m.content}`)
         .join('\n')}\n\n【老师本轮说】\n${msg}\n\n【循证参考】\n${rag.map((c) => `${c.title}: ${c.content}`).join('\n')}`;
 
-      const raw = await callChatCompletions(options.llmConfig, [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt }
-      ]);
+      const raw = await callChatCompletions(
+        options.llmConfig,
+        [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        { maxTokens: 4096, signal: options.signal, allowReasoningFallback: true }
+      );
       const parsed = repairAndParseJson<{
         replyText?: string;
         patch?: Record<string, unknown>;
@@ -402,7 +460,7 @@ async function runRefinementTurn(
         if (parsed.patch && typeof parsed.patch === 'object') {
           if (active.module === 'lesson-optimizer') {
             const p = parsed.patch as Partial<LessonOutput>;
-            updated = enforceLessonEthics({
+            const draft: LessonOutput = {
               ...active,
               modeUsed: 'live',
               strengths: Array.isArray(p.strengths) && p.strengths.length > 0 ? p.strengths : active.strengths,
@@ -410,21 +468,31 @@ async function runRefinementTurn(
                 Array.isArray(p.optimizedSections) && p.optimizedSections.length > 0
                   ? p.optimizedSections
                   : active.optimizedSections
-            });
+            };
+            draft.structuredSummary = buildLessonStructuredSummary(draft);
+            updated = enforceLessonEthics(draft);
           } else if (active.module === 'observation-tracker') {
             const p = parsed.patch as Partial<ObservationOutput>;
-            updated = enforceObservationEthics({
+            const draft: ObservationOutput = {
               ...active,
               modeUsed: 'live',
               parentScript: typeof p.parentScript === 'string' && p.parentScript ? p.parentScript : active.parentScript,
+              grandparentScript:
+                typeof p.grandparentScript === 'string' && p.grandparentScript
+                  ? p.grandparentScript
+                  : active.grandparentScript,
               iepPlan: p.iepPlan ? { ...active.iepPlan, ...p.iepPlan } : active.iepPlan
-            });
+            };
+            draft.structuredSummary = buildObservationStructuredSummary(draft);
+            updated = enforceObservationEthics(draft);
           } else {
             const p = parsed.patch as Partial<Toy3DOutput>;
             const nextParams = p.recommendedParams
               ? { ...active.recommendedParams, ...p.recommendedParams }
               : active.recommendedParams;
-            const cleanTip = p.ruralAdaptationTips ? sanitizeTextAndLog(p.ruralAdaptationTips).sanitized : active.ruralAdaptationTips;
+            const cleanTip = p.ruralAdaptationTips
+              ? sanitizeTextAndLog(p.ruralAdaptationTips).sanitized
+              : active.ruralAdaptationTips;
             updated = {
               ...active,
               modeUsed: 'live',
@@ -451,75 +519,103 @@ async function runRefinementTurn(
             Array.isArray(parsed.followUps) && parsed.followUps.length > 0
               ? parsed.followUps.slice(0, 3)
               : ['生成配套 3D 玩教具图纸', '导出 Word 带进班里用'],
-          modeUsed: 'live'
+          modeUsed: 'live',
+          structuredBlocks:
+            updated.module !== 'toy-3d-studio' ? updated.structuredSummary : undefined
         };
       }
-    } catch {
-      // gracefully fall through
+    } catch (err) {
+      if (options.signal?.aborted) throw err;
     }
   }
 
-  // Deterministic offline refinement
   let updated: CanvasArtifact = active;
   let replyText = '';
   let followUps: string[] = [];
 
   if (active.module === 'lesson-optimizer') {
-    if (/农村|零成本|省钱|身边材料|硬纸盒|瓶盖/.test(msg)) {
-      updated = {
-        ...active,
-        optimizedSections: active.optimizedSections.map((sec, idx) => ({
-          ...sec,
-          ruralMaterials:
-            idx === 0
-              ? '废旧纸箱剪成手掌大色卡，贴上红黄糖纸或树叶；完全零采购成本。'
-              : idx === 1
-                ? '大号矿泉水瓶盖（直径≥4cm）刷红黄颜料，或用旧布条扎成大软球替代精细塑料片。'
-                : '两个装少量绿豆的酸奶瓶封口就是柔和沙锤，绝不刺耳，全班孩子都能接受。'
-        }))
-      };
+    if (/农村|零成本|省钱|身边材料|硬纸盒|瓶盖|海南/.test(msg)) {
+      const nextSections = active.optimizedSections.map((sec, idx) => ({
+        ...sec,
+        ruralMaterials:
+          idx === 0
+            ? '废旧快递纸箱剪成手掌大色卡，贴上彩纸或大树叶；完全零采购成本。'
+            : idx === 1
+              ? '打磨光滑的半个椰壳碗、直径≥4cm 大矿泉水瓶盖，或用旧布条扎成大软球替代精细塑料片。'
+              : '两个装少量绿豆的酸奶瓶封口就是柔和沙锤，绝不刺耳，全班孩子都能接受。'
+      }));
+      const draft: LessonOutput = { ...active, optimizedSections: nextSections };
+      draft.structuredSummary = buildLessonStructuredSummary(draft);
+      updated = enforceLessonEthics(draft);
       replyText =
-        '好嘞！我把右侧教案每个环节的材料都换成了村里随手能找到的废旧纸盒、大瓶盖和自制酸奶瓶沙锤，安全大尺寸、零花费。';
+        '好嘞！我把右侧教案每个环节的材料都换成了海南村里随手能找到的废纸盒、大瓶盖、光滑椰壳碗和自制酸奶瓶沙锤，安全大尺寸、零花费。';
       followUps = ['按这节课出 3D 玩教具图纸', '再把集体讲解时间改短一些'];
     } else if (/短|时间|坐不住|讲解/.test(msg)) {
-      updated = {
-        ...active,
-        optimizedSections: active.optimizedSections.map((sec, idx) =>
-          idx === 1
-            ? {
-                ...sec,
-                optimized:
-                  '【超短导入 · 2分钟以内】老师只出示 2 件大实物演示动作，讲完立刻让孩子分小组动起手来。\n' +
-                  sec.optimized
-              }
-            : sec
-        )
-      };
+      const nextSections = active.optimizedSections.map((sec, idx) =>
+        idx === 1
+          ? {
+              ...sec,
+              optimized:
+                '【超短导入 · 2分钟以内】老师只出示 2 件大实物演示动作，讲完立刻让孩子分小组动起手来。\n' +
+                sec.optimized
+            }
+          : sec
+      );
+      const draft: LessonOutput = { ...active, optimizedSections: nextSections };
+      draft.structuredSummary = buildLessonStructuredSummary(draft);
+      updated = enforceLessonEthics(draft);
       replyText =
         '已经帮您把集中讲解压缩到 2 分钟以内了！讲完立刻切入动手操作，坐不住的孩子就不容易分心。';
-      followUps = ['按这节课出 3D 玩教具图纸', '把材料换成农村随手物品'];
+      followUps = ['按这节课出 3D 玩教具图纸', '把材料换成海南农村随手物品'];
+    } else if (/户外|加一个|延伸/.test(msg)) {
+      const extSection = {
+        title: `${active.optimizedSections.length + 1}. 户外延伸巩固玩法（松弛自然迁移）`,
+        original: '教师可根据午后户外活动场地顺势延伸本课主题。',
+        optimized:
+          '午后散步或户外区角时，请两名小朋友结对找校园里对应颜色/形状的树叶或花瓣放入各自大椰壳碗里，边走边放松巩固，不做计时竞速。',
+        scaffolds: ['结对自然互动', '允许指认实物完成任务'],
+        ruralMaterials: '校园树叶、安全大椰壳碗、大呼啦圈分界。',
+        emergencyTip: '跑动兴奋时先到树荫下围坐喝口水深呼吸再回班。'
+      };
+      const draft: LessonOutput = {
+        ...active,
+        optimizedSections: [...active.optimizedSections, extSection]
+      };
+      draft.structuredSummary = buildLessonStructuredSummary(draft);
+      updated = enforceLessonEthics(draft);
+      replyText = '已帮您在右侧教案末尾加好一个「户外延伸巩固玩法」，午后带班顺手就能用。';
+      followUps = ['按这节课出 3D 玩教具图纸', '把材料换成海南农村随手物品'];
     } else {
       replyText =
         '收到！右侧的融合优化教案已经准备好，您可以直接点击任意一段右上角的「修改文字」按本班实际微调。';
-      followUps = ['按这节课出 3D 玩教具图纸', '把材料换成农村随手物品'];
+      followUps = ['按这节课出 3D 玩教具图纸', '把材料换成海南农村随手物品'];
     }
   } else if (active.module === 'observation-tracker') {
-    if (/委婉|家长|沟通|微信|柔和/.test(msg)) {
-      updated = enforceObservationEthics({
-        ...active,
-        parentScript: `${active.childAlias}妈妈/爸爸您好！这周在班上看到${active.childAlias}在熟悉环境中安静细心，真是很宝贵的小优点呢！我也留意到在${active.playZone}时，他需要多一点眼神安全感与等待时间才愿意回应。这周我在班上陪他用大图片慢慢练习，咱们不急，您在家也可以顺着他的节奏多陪聊一小会儿、多等他 3 秒钟回应～`
-      });
+    if (/爷爷|奶奶|阿公|阿婆|老人/.test(msg)) {
+      const gp =
+        active.grandparentScript ||
+        `阿公/阿婆您好！今天${active.childAlias}在班上挺安静懂事的，在${active.playZone}时也认真看着老师。就是偶尔需要多给一点时间让他慢慢反应、别催太急。咱回家吃饭睡觉时多夸夸他，慢慢陪着聊两句就行！`;
+      const draft: ObservationOutput = { ...active, grandparentScript: gp };
+      draft.structuredSummary = buildObservationStructuredSummary(draft);
+      updated = enforceObservationEthics(draft);
+      replyText = `已经为您备好跟家中长辈口头聊的温和家常版本：\n“${gp}”\n右侧家园沟通卡也可随时切回父母微信版。`;
+      followUps = [`给${active.childAlias}配个配套 3D 教具`, '明天如果孩子还是抗拒怎么当场处理？'];
+    } else if (/委婉|家长|沟通|微信|柔和/.test(msg)) {
+      const nextParent = `${active.childAlias}妈妈/爸爸您好！这周在班上看到${active.childAlias}在熟悉环境中安静细心，真是很宝贵的小优点呢！我也留意到在${active.playZone}时，他需要多一点眼神安全感与等待时间才愿意回应。这周我在班上陪他用大图片慢慢练习，咱们不急，您在家也可以顺着他的节奏多陪聊一小会儿、多等他 3 秒钟回应～`;
+      const draft: ObservationOutput = { ...active, parentScript: nextParent };
+      draft.structuredSummary = buildObservationStructuredSummary(draft);
+      updated = enforceObservationEthics(draft);
       replyText =
-        '我已经把发给家长的微信话术改成更柔和、先夸优点再聊家园配合的口吻了，右侧点「复制话术」就能直接发！';
-      followUps = [`给${active.childAlias}配个配套 3D 教具`, '明天如果孩子还是抗拒或哭闹怎么当场处理？'];
+        '我已经把发给家长的微信话术改成更柔和、先夸优点再聊家园配合的口吻了，右侧点「复制建议」就能直接发！';
+      followUps = ['换成跟爷爷奶奶（阿公阿婆）口头聊的版本', `给${active.childAlias}配个配套 3D 教具`];
     } else if (/哭|推人|当场|不配合|怎么办|抗拒/.test(msg)) {
       replyText =
-        '当场遇到孩子退缩、抗拒或推人，记住“先稳住、再递卡、不硬拉”三步：\n1）先蹲到孩子视线平齐的高度轻声安抚，拉开围观同伴留出安静空间；\n2）递出「休息一下 / 等一下」大图片卡帮他表达感受；\n3）等呼吸平复后再由老师带着完成 1 次极简单的参与动作。';
+        '当场遇到孩子退缩、抗拒或推人，记住“先稳住、再递卡、不硬拉”三步：\n1. 先蹲到孩子视线平齐的高度轻声安抚，拉开围观同伴留出安静空间；\n2. 递出「休息一下 / 等一下」大图片卡或指尖安静迷宫帮他降温；\n3. 等呼吸平复后再由老师带着完成 1 次极简单的参与动作。';
       followUps = ['把家长微信写得再委婉些', `给${active.childAlias}配个情绪沟通 3D 教具`];
     } else {
       replyText =
         '明白！您可以点选右侧「明天进班照着做」里的 5 个场景标签查看或微调建议，也可以点「存入孩子成长档案」留存追踪。';
-      followUps = [`给${active.childAlias}配个配套 3D 教具`, '把发给家长的微信写得再委婉些'];
+      followUps = [`给${active.childAlias}配个配套 3D 教具`, '换成跟爷爷奶奶（阿公阿婆）口头聊的版本'];
     }
   } else {
     if (/大|小班|防吞|厚|加粗/.test(msg)) {
@@ -559,7 +655,8 @@ async function runRefinementTurn(
     artifact: updated,
     stages,
     followUps,
-    modeUsed: 'offline'
+    modeUsed: 'offline',
+    structuredBlocks: updated.module !== 'toy-3d-studio' ? updated.structuredSummary : undefined
   };
 }
 
@@ -573,6 +670,7 @@ export async function runChatTurn(
     req.activeArtifact,
     req.allowCreateCompanionActivity
   );
+  const resolvedAge = inferAgeGroup(req.message, req.ageGroupHint);
 
   if (action.kind === 'clarify') {
     const msg = req.message.trim();
@@ -584,20 +682,27 @@ export async function runChatTurn(
         stage: 1,
         name: 'Stage 1 · 在线对话理解',
         status: 'running',
-        summary: `正在调用 ${options.llmConfig.model} 回答您的问题...`
+        summary: `正在结合《指南》与 ${options.llmConfig.model} 回答您的问题...`
       };
       options.onStageEvent?.(s1Run);
 
       try {
-        const chatSystemPrompt = `你是“童融智评”——专门陪伴海南乡村普惠性幼儿园一线老师开展学前融合教育的温和AI伙伴（不是冷冰冰的客服机器，也绝不输出医学诊断词）。
-【你的三大核心本领】
-1. 观察记录评估：帮老师读懂孩子在入园、进餐、午睡、游戏和同伴交往里的日常表现与细微需要，给出明天进班就能做的办法和温和家园沟通话术。
-2. 融合教案优化：在老师原教案骨架上，结合小/中/大班差异与班内特殊幼儿需求（如冲动推打、说话慢、怕吵等），提出低成本、随手材料即可落地的修改方案，并支持导出 Word。
-3. 玩教具小工坊：根据教案或孩子需要，直接出防误吞（≥35mm）的 3D 打印玩教具图纸（.STL）和打印说明。
+        const ragTips = retrieveKnowledge({
+          text: msg,
+          ageGroup: resolvedAge,
+          customEntries: options.customKnowledge ?? [],
+          topK: 2
+        });
+        const ageDesc = resolvedAge === '3-4' ? '小班（3–4岁）' : resolvedAge === '5-6' ? '大班（5–6岁）' : '中班（4–5岁）';
+
+        const chatSystemPrompt = `你是“童融智评”——专门陪伴海南乡村普惠性幼儿园一线老师开展学前融合教育的温和教研伙伴（绝不输出医学诊断词，也不是客服机器人）。
+【当前老师所在班型参考】${ageDesc}
+【本地指南知识参考】
+${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
 
 【回答要求】
-- 根据老师这一句的真实内容自然、有温度地回复（如果是在问“你是谁/你能做什么”，就亲切介绍自己；如果是咨询带班小困惑，就直接给出大白话实用小建议）。
-- 用简洁大白话分点或分段，尽量不使用繁琐 Markdown 星号（**）等格式符号。`;
+1. 紧扣老师这句真实问题自然、接地气地回复：如果是一句打招呼或问你能做什么，就亲切自我介绍；如果是咨询日常带班/观察疑惑，就直接给出清晰大白话的可操作办法（尽量具体到入园、进餐、午睡、排队或游戏瞬间）。
+2. 用清晰分点或短段落，禁用生硬医学标签和复杂排版代码。`;
 
         const rawReply = await callChatCompletions(
           options.llmConfig,
@@ -606,15 +711,15 @@ export async function runChatTurn(
             ...req.history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
             { role: 'user', content: msg }
           ],
-          1500
+          { maxTokens: 4096, signal: options.signal, allowReasoningFallback: false }
         );
 
         const cleanReply = sanitizeTextAndLog(rawReply).sanitized;
         const done1: AgentStageEvent = {
           stage: 1,
-          name: 'Stage 1 · 在线大模型自由对话',
+          name: 'Stage 1 · 在线教研自由对话',
           status: 'done',
-          summary: `由 ${options.llmConfig.model} 实时生成回复`
+          summary: `由 ${options.llmConfig.model} 结合本地幼教指南生成回复`
         };
         stages.push(done1);
         options.onStageEvent?.(done1);
@@ -631,40 +736,26 @@ export async function runChatTurn(
           modeUsed: 'live'
         };
       } catch (err) {
+        if (options.signal?.aborted) throw err;
         const reason = err instanceof Error ? err.message : '在线接口暂不可用';
         const warn1: AgentStageEvent = {
           stage: 1,
           name: 'Stage 1 · 在线对话降级提示',
           status: 'warn',
-          summary: `${reason}，已自动切回离线问答`
+          summary: `${reason}，已自动切回园本离线参考问答`
         };
         stages.push(warn1);
         options.onStageEvent?.(warn1);
       }
     }
 
-    // Varied, natural offline replies (never repeat the exact same boilerplate for greetings / identity / capabilities)
-    let offlineReply = '';
-    if (/^(你好|您好|嗨|哈喽|早上好|下午好|晚上好)/.test(msg)) {
-      offlineReply =
-        '老师您好！辛苦啦，我是您的融合教育伙伴「童融智评」。不管是孩子在园里的日常点滴、明天的教案怎么调，还是想做件顺手的 3D 小教具，都可以直接跟我聊。';
-    } else if (/你是谁|你叫什么/.test(msg)) {
-      offlineReply =
-        '我是「童融智评」，专门帮乡村普惠园一线老师分担融合保教压力的小助手。我不会用晦涩的特教黑话考您，只帮您把日常观察理顺、把现有教案微调得让每个孩子都跟得上。';
-    } else if (/能做什么|会什么|怎么用|干嘛/.test(msg)) {
-      offlineReply =
-        '我可以陪您做三件最省事的实事：\n1）看孩子：您把入园、进餐、午睡或游戏里的观察随记发给我（支持拍照和语音），我帮您理清孩子需要什么支持、明天进班先做哪一步、家长微信怎么说；\n2）改教案：把您写好的教案发过来，我在您原教案上帮您排查容易掉队或起冲突的小风险，换成农村随手能找的材料；\n3）出教具图纸：根据这节课直接配一套防误吞的 3D 打印玩教具模型和打印说明。';
-    } else {
-      offlineReply =
-        '老师我听着呢！您可以直接把今天遇到的幼儿表现（比如入园、进餐、午睡或游戏中的一小段画面）或者您现有的教案发给我，我马上结合班级年龄段帮您出主意。也可以先点下面的示范按钮试试看：';
-    }
-
+    const offlineReply = buildOfflineConsultReply(msg, resolvedAge);
     if (stages.length === 0) {
       const doneOffline: AgentStageEvent = {
         stage: 1,
-        name: 'Stage 1 · 离线对话响应',
+        name: 'Stage 1 · 园本离线响应',
         status: 'done',
-        summary: '已识别您的意图并给出自然引导'
+        summary: '已识别您的咨询重点并给出大白话指引'
       };
       stages.push(doneOffline);
       options.onStageEvent?.(doneOffline);
@@ -685,7 +776,7 @@ export async function runChatTurn(
 
   if (action.kind === 'handoff-companion-lesson' && req.activeArtifact?.module === 'toy-3d-studio') {
     const toy = req.activeArtifact;
-    const ageGroup = req.ageGroupHint ?? '4-5';
+    const ageGroup = toy.ageGroup ?? req.ageGroupHint ?? '4-5';
     const companionInput: LessonInput = {
       title: `玩教具融合活动：《${toy.toyName}》共玩课`,
       ageGroup,
@@ -699,16 +790,16 @@ export async function runChatTurn(
         llmConfig: options.llmConfig,
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
-        onStageEvent: options.onStageEvent
+        onStageEvent: options.onStageEvent,
+        signal: options.signal
       }
     );
-    const summary = summarizeFreshReply(output);
     return {
-      replyText: `已经为您围绕《${toy.toyName}》生成了一节可直接进班开展的融合配套活动教案（右侧可看完整分步稿与导出 Word）：`,
+      replyText: `已经为您围绕《${toy.toyName}》生成了一节适合${ageGroup === '3-4' ? '小班' : ageGroup === '5-6' ? '大班' : '中班'}的融合配套活动方案（右侧可看完整分步稿、备料清单并导出 Word）：`,
       resolvedModule: 'lesson-optimizer',
       artifact: output,
       stages,
-      followUps: ['把材料全换成农村零成本随手物品', '导出 Word 带进班里用'],
+      followUps: ['把材料全换成海南农村零成本随手物品', '导出 Word 带进班里用'],
       modeUsed: output.modeUsed,
       suggestedTitle: `配套活动：${toy.toyName.slice(0, 12)}`,
       suggestedCategory: 'lesson',
@@ -736,7 +827,8 @@ export async function runChatTurn(
         llmConfig: options.llmConfig,
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
-        onStageEvent: options.onStageEvent
+        onStageEvent: options.onStageEvent,
+        signal: options.signal
       }
     );
     const summary = summarizeFreshReply(output);
@@ -756,15 +848,13 @@ export async function runChatTurn(
     return runRefinementTurn(req, options);
   }
 
-  // Fresh module run
   const targetModule = action.kind === 'run-fresh' ? action.module : 'lesson-optimizer';
   const text = req.message.trim();
-  const ageGroup = inferAgeGroup(text, req.ageGroupHint);
 
   if (targetModule === 'lesson-optimizer') {
     const input: LessonInput = {
       title: extractTitle(text, '幼儿园日常集体教学活动'),
-      ageGroup,
+      ageGroup: resolvedAge,
       rawText: text,
       needsFocus: inferLessonFocus(text, req.specialNeedsNote),
       inputSource: req.photoDataUrl ? 'photo' : req.attachmentName ? 'file' : 'text',
@@ -776,7 +866,8 @@ export async function runChatTurn(
         llmConfig: options.llmConfig,
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
-        onStageEvent: options.onStageEvent
+        onStageEvent: options.onStageEvent,
+        signal: options.signal
       }
     );
     const summary = summarizeFreshReply(output);
@@ -798,7 +889,7 @@ export async function runChatTurn(
     const childAlias = inferChildAlias(text, req.childAliasHint);
     const input: ObservationInput = {
       childAlias,
-      ageGroup,
+      ageGroup: resolvedAge,
       playZone,
       rawText: text,
       selectedTags: inferObsTags(text),
@@ -811,7 +902,8 @@ export async function runChatTurn(
         llmConfig: options.llmConfig,
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
-        onStageEvent: options.onStageEvent
+        onStageEvent: options.onStageEvent,
+        signal: options.signal
       }
     );
     const summary = summarizeFreshReply(output);
@@ -835,7 +927,7 @@ export async function runChatTurn(
   const toyInput: Toy3DInput = {
     sourceModule: 'standalone',
     sourceTitle: extractTitle(text, '乡村普惠园融合玩教具定制'),
-    ageGroup,
+    ageGroup: resolvedAge,
     targetDomains: domains.length > 0 ? domains : ['sensory', 'cognition'],
     designGoal: text,
     constraints: '独立部件≥35mm防吞咽、PLA环保低成本、方便清洗',
@@ -847,7 +939,8 @@ export async function runChatTurn(
       llmConfig: options.llmConfig,
       customPrompts: options.customPrompts,
       customKnowledge: options.customKnowledge,
-      onStageEvent: options.onStageEvent
+      onStageEvent: options.onStageEvent,
+      signal: options.signal
     }
   );
   const summary = summarizeFreshReply(output);

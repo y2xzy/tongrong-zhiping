@@ -18,13 +18,15 @@ app.use(express.json({ limit: '6mb' }));
 // Simple per-IP in-memory rate limiter (60 req / hour)
 const rateMap = new Map<string, { count: number; resetAt: number }>();
 function checkRateLimit(ip: string, maxPerHour = 60): boolean {
+  const cleanIp = ip.replace(/^::ffff:/, '');
+  const limit = cleanIp === '127.0.0.1' || cleanIp === '::1' ? Math.max(maxPerHour, 300) : maxPerHour;
   const now = Date.now();
-  const rec = rateMap.get(ip);
+  const rec = rateMap.get(cleanIp);
   if (!rec || now > rec.resetAt) {
-    rateMap.set(ip, { count: 1, resetAt: now + 3600_000 });
+    rateMap.set(cleanIp, { count: 1, resetAt: now + 3600_000 });
     return true;
   }
-  if (rec.count >= maxPerHour) return false;
+  if (rec.count >= limit) return false;
   rec.count += 1;
   return true;
 }
@@ -78,7 +80,14 @@ app.post('/api/test-llm', async (req, res) => {
 
     if (!resp.ok) {
       const txt = await resp.text().catch(() => '');
-      res.status(resp.status).json({ ok: false, message: `连接失败 HTTP ${resp.status}: ${txt.slice(0, 120)}` });
+      const isQuota = resp.status === 429 || /insufficient_quota|rate.?limit/i.test(txt);
+      const isAuth = resp.status === 401 || resp.status === 403;
+      const friendlyMessage = isQuota
+        ? '当前免费体验接口额度暂已用完（HTTP 429），系统会自动切换为「园本离线兜底模式」稳定运行，所有观察评估、改教案与 3D 出图均可正常使用；如需实时推理，可在上方填写自有 API 密钥。'
+        : isAuth
+          ? 'API 密钥验证未通过，请核对密钥或先使用「园本离线兜底模式」。'
+          : `在线模型暂未连通（HTTP ${resp.status}），可先使用「园本离线兜底模式」继续备课。`;
+      res.json({ ok: false, message: friendlyMessage });
       return;
     }
 
@@ -209,16 +218,22 @@ app.post('/api/run-module', async (req, res) => {
   };
 
   const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
+  const reqAbort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) reqAbort.abort();
+  });
 
   if (!wantStream) {
     try {
       const result = await runAgentModule(body.payload, {
         llmConfig: effectiveConfig,
         customPrompts: body.customPrompts,
-        customKnowledge: body.customKnowledge
+        customKnowledge: body.customKnowledge,
+        signal: reqAbort.signal
       });
       res.json({ ok: true, ...result });
     } catch (err) {
+      if (reqAbort.signal.aborted) return;
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : '智能体执行失败' });
     }
     return;
@@ -229,6 +244,7 @@ app.post('/api/run-module', async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
 
   const sendEvent = (eventName: string, data: unknown) => {
+    if (res.writableEnded || reqAbort.signal.aborted) return;
     res.write(`event: ${eventName}\n`);
     res.write(`data: ${JSON.stringify(data)}\n\n`);
   };
@@ -238,13 +254,16 @@ app.post('/api/run-module', async (req, res) => {
       llmConfig: effectiveConfig,
       customPrompts: body.customPrompts,
       customKnowledge: body.customKnowledge,
-      onStageEvent: (ev) => sendEvent('stage', ev)
+      onStageEvent: (ev) => sendEvent('stage', ev),
+      signal: reqAbort.signal
     });
     sendEvent('result', result);
   } catch (err) {
-    sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+    if (!reqAbort.signal.aborted) {
+      sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+    }
   } finally {
-    res.end();
+    if (!res.writableEnded) res.end();
   }
 });
 
@@ -293,16 +312,22 @@ app.post('/api/chat', async (req, res) => {
   };
 
   const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
+  const reqAbort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) reqAbort.abort();
+  });
 
   if (!wantStream) {
     try {
       const result = await runChatTurn(body.request, {
         llmConfig: effectiveConfig,
         customPrompts: body.customPrompts,
-        customKnowledge: body.customKnowledge
+        customKnowledge: body.customKnowledge,
+        signal: reqAbort.signal
       });
       res.json({ ok: true, ...result });
     } catch (err) {
+      if (reqAbort.signal.aborted) return;
       res.status(500).json({ ok: false, message: err instanceof Error ? err.message : '智能体执行失败' });
     }
     return;
@@ -313,6 +338,7 @@ app.post('/api/chat', async (req, res) => {
   res.setHeader('Connection', 'keep-alive');
 
   const sendEvent = (eventName: string, data: unknown) => {
+    if (res.writableEnded || reqAbort.signal.aborted) return;
     res.write(`event: ${eventName}\n`);
     res.write(`data: ${JSON.stringify(data)}\n\n`);
   };
@@ -322,13 +348,16 @@ app.post('/api/chat', async (req, res) => {
       llmConfig: effectiveConfig,
       customPrompts: body.customPrompts,
       customKnowledge: optionsCustomKnowledge(body.customKnowledge),
-      onStageEvent: (ev) => sendEvent('stage', ev)
+      onStageEvent: (ev) => sendEvent('stage', ev),
+      signal: reqAbort.signal
     });
     sendEvent('result', result);
   } catch (err) {
-    sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+    if (!reqAbort.signal.aborted) {
+      sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+    }
   } finally {
-    res.end();
+    if (!res.writableEnded) res.end();
   }
 });
 

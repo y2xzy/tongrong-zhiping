@@ -1,6 +1,7 @@
 import demoCases from '@shared/data/demo_cases.json';
 import { DEFAULT_SYSTEM_PROMPTS } from '@shared/agent/prompts';
 import type {
+  AgeGroup,
   ChatSession,
   ChildArchiveRecord,
   CustomPromptMap,
@@ -17,7 +18,8 @@ const KEYS = {
   archives: 'trzp_child_archives_v1',
   logs: 'trzp_interaction_logs_v1',
   sessions: 'trzp_chat_sessions_v1',
-  savedPlans: 'trzp_saved_class_plans_v1'
+  savedPlans: 'trzp_saved_class_plans_v1',
+  defaultAge: 'trzp_default_age_group_v1'
 };
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
@@ -28,6 +30,24 @@ export const DEFAULT_LLM_CONFIG: LLMConfig = {
   temperature: 0.3,
   printerBedMm: 200
 };
+
+export function loadDefaultAgeGroup(): AgeGroup {
+  try {
+    const val = localStorage.getItem(KEYS.defaultAge);
+    if (val === '3-4' || val === '4-5' || val === '5-6') return val;
+  } catch {
+    // ignore
+  }
+  return '4-5';
+}
+
+export function saveDefaultAgeGroup(age: AgeGroup): void {
+  try {
+    localStorage.setItem(KEYS.defaultAge, age);
+  } catch {
+    // ignore
+  }
+}
 
 export function loadLLMConfig(): LLMConfig {
   try {
@@ -108,6 +128,21 @@ export function saveInteractionLogs(logs: InteractionLogEntry[]): void {
   localStorage.setItem(KEYS.logs, JSON.stringify(logs.slice(0, 30)));
 }
 
+function stripHeavyArtifact<T extends SavedClassPlan['artifact']>(art: T): T {
+  if (!art) return art;
+  if (art.module === 'toy-3d-studio') {
+    return {
+      ...art,
+      cadResult: {
+        ...art.cadResult,
+        stlText: '',
+        mesh: { ...art.cadResult.mesh, triangles: [] }
+      }
+    };
+  }
+  return art;
+}
+
 export function loadChatSessions(): ChatSession[] {
   try {
     const raw = localStorage.getItem(KEYS.sessions);
@@ -130,30 +165,9 @@ export function saveChatSessions(sessions: ChatSession[]): void {
       messages: s.messages.map((m) => ({
         ...m,
         photoDataUrl: undefined,
-        artifact: m.artifact
-          ? m.artifact.module === 'toy-3d-studio'
-            ? {
-                ...m.artifact,
-                cadResult: {
-                  ...m.artifact.cadResult,
-                  stlText: '',
-                  mesh: { ...m.artifact.cadResult.mesh, triangles: [] }
-                }
-              }
-            : m.artifact
-          : undefined
+        artifact: m.artifact ? stripHeavyArtifact(m.artifact) : undefined
       })),
-      activeArtifact:
-        s.activeArtifact?.module === 'toy-3d-studio'
-          ? {
-              ...s.activeArtifact,
-              cadResult: {
-                ...s.activeArtifact.cadResult,
-                stlText: '',
-                mesh: { ...s.activeArtifact.cadResult.mesh, triangles: [] }
-              }
-            }
-          : s.activeArtifact
+      activeArtifact: s.activeArtifact ? stripHeavyArtifact(s.activeArtifact) : undefined
     }));
     localStorage.setItem(KEYS.sessions, JSON.stringify(trimmed));
   } catch {
@@ -174,8 +188,34 @@ export function loadSavedPlans(): SavedClassPlan[] {
 
 export function saveSavedPlans(plans: SavedClassPlan[]): void {
   try {
-    localStorage.setItem(KEYS.savedPlans, JSON.stringify(plans.slice(0, 40)));
+    const compact = plans.slice(0, 40).map((p) => ({
+      ...p,
+      artifact: p.artifact ? stripHeavyArtifact(p.artifact) : undefined
+    }));
+    localStorage.setItem(KEYS.savedPlans, JSON.stringify(compact));
   } catch {
     // Ignore quota overflow silently
   }
+}
+
+export interface WorkspaceBackupPayload {
+  version: string;
+  exportedAt: string;
+  defaultAgeGroup: AgeGroup;
+  archives: ChildArchiveRecord[];
+  savedPlans: SavedClassPlan[];
+  customKnowledge: KnowledgeEntry[];
+  customPrompts: CustomPromptMap;
+}
+
+export function buildWorkspaceBackup(): WorkspaceBackupPayload {
+  return {
+    version: 'tongrong-zhiping-v5',
+    exportedAt: new Date().toISOString(),
+    defaultAgeGroup: loadDefaultAgeGroup(),
+    archives: loadChildArchives(),
+    savedPlans: loadSavedPlans(),
+    customKnowledge: loadCustomKnowledge(),
+    customPrompts: loadCustomPrompts()
+  };
 }

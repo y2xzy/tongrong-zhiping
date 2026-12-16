@@ -119,6 +119,75 @@
         "reliefHeightMm": 18,
         "clearanceMm": 0.9
       }
+    },
+    {
+      "moldId": "grip_helper",
+      "name": "防滑大握柄握勺/握笔辅助套",
+      "tagline": "一把抓稳不撒饭、不折笔，建立进餐与美工自信",
+      "targetDomains": ["sensory", "emotion"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "针对进餐握勺撒饭、美工拿蜡笔总滑落或易急躁扔工具的幼儿，提供外径 ≥40mm 带防滑竖棱的人体工学大握套，省力好抓且整体大于防误吞安全线。",
+      "inclusivePlaySteps": [
+        "1. 一套两用：午餐把幼儿园小铁勺柄插入中心孔（贴防滑胶带固紧），孩子自己能稳稳舀起饭菜。",
+        "2. 美工通用：涂色或撕贴课上套入粗蜡笔或棉签刷，动作弱幼儿也能轻松画出清晰线条。",
+        "3. 自选颜色：让孩子挑选自己喜欢的颜色握套放在固定姓名格里，增加使用主动性。"
+      ],
+      "ruralAdaptationTips": "若暂未打印，可用干净厚泡沫防撞条或旧毛巾布缠绕勺柄/粗画笔再用棉线扎紧应急替代，同样增大抓握直径。",
+      "defaultParams": {
+        "widthMm": 95,
+        "depthMm": 55,
+        "thicknessMm": 10,
+        "featureCount": 4,
+        "featureSizeMm": 42,
+        "reliefHeightMm": 36,
+        "clearanceMm": 0.6
+      }
+    },
+    {
+      "moldId": "calm_maze",
+      "name": "指尖安静迷宫呼吸安抚板",
+      "tagline": "摸一摸凸起小路深呼吸，把推人冲动化成指尖安静",
+      "targetDomains": ["emotion", "sensory"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "专用于教室 1㎡ 安静冷静角，在孩子听到刺耳声、午睡前焦虑或即将动手推人前，用食指沿回字形平滑轨道从“起点”走到“小太阳”，配合老师慢数 3 次呼气快速降温。",
+      "inclusivePlaySteps": [
+        "1. 平时熟悉：趁全班心情平和时当指尖寻路小游戏玩，记住“走迷宫时嘴巴轻轻吹气”。",
+        "2. 情绪前兆干预：看见孩子紧盯同伴或捂耳朵紧绷，立刻递上迷宫板陪到软垫旁摸走 1 圈。",
+        "3. 平复衔接：走完一圈呼吸平顺后，再通过《情绪沟通卡座》选下一步想做什么。"
+      ],
+      "ruralAdaptationTips": "底座一体打印无任何脱落小件；暂未打印时可用硬纸箱粘一圈粗麻绳当指尖寻路轨道应急替代。",
+      "defaultParams": {
+        "widthMm": 165,
+        "depthMm": 125,
+        "thicknessMm": 9,
+        "featureCount": 4,
+        "featureSizeMm": 36,
+        "reliefHeightMm": 6,
+        "clearanceMm": 0.7
+      }
+    },
+    {
+      "moldId": "turn_token_tray",
+      "name": "同伴轮流“小火车”等待盘",
+      "tagline": "双轨道可视化轮流，减少区角争抢与推挤冲突",
+      "targetDomains": ["social", "emotion", "language"],
+      "suitableAges": ["3-4", "4-5", "5-6"],
+      "educationalValue": "把抽象的“等一会儿轮到你”变成两枚大握柄小火车滑块在双轨道上前移，明确“现在谁玩、下一个是谁”，特别适合建构区和桌面操作防争抢。",
+      "inclusivePlaySteps": [
+        "1. 上桌定边界：两位小朋友共玩积木前，各自把代表自己的大推块放进起点槽。",
+        "2. 推块交接：A 玩完一轮把自己的滑块推到终点，口头或指卡示意“轮到你啦”。",
+        "3. 老师肯定：只要有一次看懂轨道等待没有伸手抢，立刻表扬“小火车开得很守规矩”。"
+      ],
+      "ruralAdaptationTips": "可拆取滑块直径 ≥42mm，远高于国标 35mm 防误吞安全线；暂未打印时可用两个大鞋盒盖+不同颜色大瓶盖移动替代。",
+      "defaultParams": {
+        "widthMm": 175,
+        "depthMm": 100,
+        "thicknessMm": 9,
+        "featureCount": 2,
+        "featureSizeMm": 42,
+        "reliefHeightMm": 16,
+        "clearanceMm": 0.8
+      }
     }
   ]
 }

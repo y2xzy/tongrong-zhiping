@@ -36,13 +36,10 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
   const isStacked = layout === 'stacked';
 
   return (
-    <section
-      aria-label={title}
-      className="surface-card rounded-2xl p-5 sm:p-6"
-    >
+    <section aria-label={title} className="surface-card rounded-2xl p-5 sm:p-6">
       <div className="mb-4">
-        <h3 className="font-editorial text-lg font-bold text-[#182220]">{title}</h3>
-        {subtitle && <p className="mt-1 text-[13.5px] text-[#52605D]">{subtitle}</p>}
+        <h3 className="font-editorial text-[17px] font-bold text-[#1C2B25]">{title}</h3>
+        {subtitle && <p className="mt-1 text-[13.5px] text-[#53635C]">{subtitle}</p>}
       </div>
 
       <div
@@ -55,23 +52,23 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
         <div className={isStacked ? 'h-[250px] w-full' : 'h-[260px] w-full lg:col-span-6'}>
           <ResponsiveContainer width="100%" height="100%">
             <RadarChart cx="50%" cy="50%" outerRadius="70%" data={data}>
-              <PolarGrid stroke="#DAD4C8" />
+              <PolarGrid stroke="#DDD6C7" />
               <PolarAngleAxis
                 dataKey="dimension"
-                tick={{ fill: '#182220', fontSize: 12.5, fontWeight: 600 }}
+                tick={{ fill: '#1C2B25', fontSize: 12.5, fontWeight: 600 }}
               />
               <PolarRadiusAxis
                 angle={90}
                 domain={[0, 5]}
                 tickCount={6}
-                tick={{ fontSize: 11, fill: '#6E7A77' }}
+                tick={{ fontSize: 11, fill: '#72827B' }}
               />
               {compareName && (
                 <Radar
                   name={compareName}
                   dataKey="compareScore"
-                  stroke="#D66F3A"
-                  fill="#D66F3A"
+                  stroke="#C96432"
+                  fill="#C96432"
                   fillOpacity={0.14}
                   strokeWidth={2}
                   strokeDasharray="4 4"
@@ -80,15 +77,15 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
               <Radar
                 name={primaryName}
                 dataKey="score"
-                stroke="#2E735C"
-                fill="#2E735C"
-                fillOpacity={0.24}
-                strokeWidth={2.4}
+                stroke="#2B6E57"
+                fill="#2B6E57"
+                fillOpacity={0.22}
+                strokeWidth={2.3}
               />
               <Tooltip
                 contentStyle={{
                   backgroundColor: '#FFFFFF',
-                  borderColor: '#E5E0D5',
+                  borderColor: '#E5DFD3',
                   borderRadius: '12px',
                   fontSize: '13px'
                 }}
@@ -111,24 +108,24 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
             return (
               <div
                 key={row.dimension}
-                className="rounded-xl border border-[rgba(24,34,32,0.08)] bg-[#FAF9F6] px-3.5 py-2.5"
+                className="rounded-xl border border-[rgba(28,43,37,0.08)] bg-[#FBF8F2] px-3.5 py-2.5"
               >
                 <div className="flex items-center justify-between gap-3">
-                  <span className="min-w-0 truncate text-[13.5px] font-semibold text-[#182220]">
+                  <span className="min-w-0 truncate text-[13.5px] font-semibold text-[#1C2B25]">
                     {row.dimension}
                   </span>
                   <div className="tabular-nums flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[13.5px]">
                     {typeof row.compareScore === 'number' && (
-                      <span className="text-[#6E7A77]">{row.compareScore} →</span>
+                      <span className="text-[#72827B]">{row.compareScore} →</span>
                     )}
-                    <span className="font-bold text-[#2E735C]">{row.score}</span>
-                    <span className="text-[12.5px] text-[#6E7A77]">/ 5</span>
+                    <span className="font-bold text-[#2B6E57]">{row.score}</span>
+                    <span className="text-[12.5px] text-[#72827B]">/ 5</span>
                     {delta !== null && delta !== 0 && (
                       <span
-                        className={`rounded-full px-2 py-0.5 text-[12px] font-bold ${
+                        className={`rounded-md px-1.5 py-0.5 text-[12px] font-bold ${
                           delta > 0
-                            ? 'bg-[#E6F3EC] text-[#2E735C]'
-                            : 'bg-[#FDF1EA] text-[#D66F3A]'
+                            ? 'bg-[#E5F2EC] text-[#2B6E57]'
+                            : 'bg-[#FCF0E8] text-[#C96432]'
                         }`}
                       >
                         {delta > 0 ? `+${delta}` : delta}
@@ -136,9 +133,9 @@ export const RadarScoreCard: React.FC<RadarScoreCardProps> = ({
                     )}
                   </div>
                 </div>
-                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E5E1D8]">
+                <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#E5DFD3]">
                   <div
-                    className="h-full rounded-full bg-[#2E735C] transition-all duration-300"
+                    className="h-full rounded-full bg-[#2B6E57] transition-all duration-300"
                     style={{ width: `${pct}%` }}
                   />
                 </div>

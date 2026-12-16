@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { clampToSafeParams, generateToyCAD, getDefaultMoldParams, MOLD_CATALOG } from '@shared/cad';
-import type { MoldId, Toy3DOutput, ToyParams } from '@shared/types';
+import type { AgeGroup, MoldId, Toy3DOutput, ToyParams } from '@shared/types';
 import {
   AlertTriangle,
+  BookOpen,
   Box,
   ChevronDown,
   Clock,
@@ -11,7 +12,6 @@ import {
   FileText,
   Layers,
   ShieldCheck,
-  Sparkles,
   Wrench
 } from 'lucide-react';
 import { downloadTextFile, exportToyPrintGuideToWord } from '../../lib/exporters';
@@ -21,8 +21,10 @@ import { LayerLinesBadge } from '../common/HainanAccents';
 interface Toy3DCanvasProps {
   toy: Toy3DOutput;
   printerBedMm: number;
+  defaultAgeGroup?: AgeGroup;
   onUpdateToy: (next: Toy3DOutput) => void;
   onGenerateCompanionActivity: (toy: Toy3DOutput) => void;
+  onToast: (msg: string) => void;
 }
 
 type SizePreset = 'small-safe' | 'standard' | 'classroom-large';
@@ -32,14 +34,19 @@ const MOLD_WORKSHOP_META: Record<MoldId, { scene: string; difficulty: string }> 
   emotion_wheel: { scene: '入园问好、情绪冷静角、同伴冲突沟通', difficulty: '入门易打 · 底座一体成型' },
   adaptive_pegboard: { scene: '精细动作训练、颜色数量配对活动', difficulty: '常规易打 · 建议先打 1 套试公差' },
   visual_schedule: { scene: '入园/进餐/午睡/游戏切换预告', difficulty: '入门易打 · 滑块免胶水卡扣' },
-  shape_sorter: { scene: '几何图形认知、手眼协调配对', difficulty: '常规易打 · 拿取件已放大防吞' }
+  shape_sorter: { scene: '几何图形认知、手眼协调配对', difficulty: '常规易打 · 拿取件已放大防吞' },
+  grip_helper: { scene: '进餐握勺撒饭、美工握笔抓握无力', difficulty: '入门易打 · 加厚一体耐摔' },
+  calm_maze: { scene: '教室 1㎡ 冷静角、冲动前兆深呼吸降温', difficulty: '入门易打 · 零脱落小件安全板' },
+  turn_token_tray: { scene: '建构/桌面区角防抢玩具、双人轮流等待', difficulty: '常规易打 · 大推块 ≥42mm 防吞' }
 };
 
 export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
   toy,
   printerBedMm,
+  defaultAgeGroup = '4-5',
   onUpdateToy,
-  onGenerateCompanionActivity
+  onGenerateCompanionActivity,
+  onToast
 }) => {
   const [params, setParams] = useState<ToyParams>(() => toy.recommendedParams);
   const [moldId, setMoldId] = useState<MoldId>(toy.moldId);
@@ -49,64 +56,73 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
 
   useEffect(() => {
     setMoldId(toy.moldId);
-    setParams(toy.recommendedParams);
     setSizePreset('standard');
-  }, [toy.moldId, toy.recommendedParams]);
+  }, [toy.moldId]);
 
+  useEffect(() => {
+    setParams(toy.recommendedParams);
+  }, [toy.recommendedParams]);
+
+  const effectiveBed = printerBedMm || 200;
   const liveCad = useMemo(
-    () => generateToyCAD(moldId, params, printerBedMm || 200),
-    [moldId, params, printerBedMm]
+    () => generateToyCAD(moldId, params, effectiveBed),
+    [moldId, params, effectiveBed]
   );
 
   const catalogItem = MOLD_CATALOG.find((m) => m.moldId === moldId) ?? MOLD_CATALOG[0];
   const workshopMeta = MOLD_WORKSHOP_META[moldId];
 
-  const handleSwitchMold = (nextId: MoldId) => {
-    const nextMeta = MOLD_CATALOG.find((m) => m.moldId === nextId) ?? MOLD_CATALOG[0];
-    const nextDefault = getDefaultMoldParams(nextId);
-    const nextCad = generateToyCAD(nextId, nextDefault, printerBedMm || 200);
-    setMoldId(nextId);
-    setParams(nextDefault);
-    setSizePreset('standard');
+  const syncToyParams = (nextParams: ToyParams, nextMold: MoldId = moldId) => {
+    const nextMeta = MOLD_CATALOG.find((m) => m.moldId === nextMold) ?? MOLD_CATALOG[0];
+    const nextCad = generateToyCAD(nextMold, nextParams, effectiveBed);
+    setParams(nextParams);
     onUpdateToy({
       ...toy,
-      moldId: nextId,
+      moldId: nextMold,
       toyName: nextMeta.name,
       educationalValue: nextMeta.educationalValue,
       inclusivePlaySteps: nextMeta.inclusivePlaySteps,
       ruralAdaptationTips: nextMeta.ruralAdaptationTips,
-      recommendedParams: nextDefault,
+      recommendedParams: nextParams,
       cadResult: nextCad
     });
+  };
+
+  const handleSwitchMold = (nextId: MoldId) => {
+    const nextDefault = getDefaultMoldParams(nextId);
+    setMoldId(nextId);
+    setSizePreset('standard');
+    syncToyParams(nextDefault, nextId);
   };
 
   const applySizePreset = (preset: SizePreset) => {
     setSizePreset(preset);
     const base = getDefaultMoldParams(moldId);
+    let nextParams: ToyParams = base;
     if (preset === 'small-safe') {
-      setParams({
+      nextParams = {
         ...base,
-        widthMm: Math.min(200, Math.round(base.widthMm * 1.12)),
-        depthMm: Math.min(200, Math.round(base.depthMm * 1.1)),
+        widthMm: Math.min(effectiveBed, Math.round(base.widthMm * 1.12)),
+        depthMm: Math.min(effectiveBed, Math.round(base.depthMm * 1.1)),
         featureSizeMm: Math.max(44, base.featureSizeMm + 6),
         thicknessMm: Math.max(9, base.thicknessMm + 2)
-      });
+      };
     } else if (preset === 'classroom-large') {
-      setParams({
+      nextParams = {
         ...base,
-        widthMm: Math.min(200, Math.round(base.widthMm * 1.22)),
-        depthMm: Math.min(200, Math.round(base.depthMm * 1.18)),
+        widthMm: Math.min(effectiveBed, Math.round(base.widthMm * 1.22)),
+        depthMm: Math.min(effectiveBed, Math.round(base.depthMm * 1.18)),
         featureSizeMm: Math.max(42, base.featureSizeMm + 4)
-      });
-    } else {
-      setParams(base);
+      };
     }
+    syncToyParams(nextParams, moldId);
   };
 
   const currentToyForExport: Toy3DOutput = {
     ...toy,
     moldId,
     toyName: catalogItem.name,
+    ageGroup: toy.ageGroup ?? defaultAgeGroup,
     educationalValue: catalogItem.educationalValue,
     inclusivePlaySteps: catalogItem.inclusivePlaySteps,
     ruralAdaptationTips: catalogItem.ruralAdaptationTips,
@@ -116,18 +132,17 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Header with subtle 3D layer-line visual signature */}
-      <div className="relative space-y-2.5 border-b border-[rgba(26,40,36,0.08)] pb-5">
+      <div className="relative space-y-2.5 border-b border-[rgba(28,43,37,0.08)] pb-5">
         <LayerLinesBadge className="absolute right-0 top-0 h-8 w-24" />
-        <div className="text-[13px] font-semibold text-[#3E82A6]">
-          玩教具小工坊 · 专属低成本 3D 融合教具
+        <div className="text-[13px] font-semibold text-[#367699]">
+          玩教具小工坊 · 8 套专属低成本 3D 融合教具
         </div>
-        <h2 className="font-editorial text-2xl font-bold text-[#1A2824] pr-24">
+        <h2 className="font-editorial text-2xl font-bold text-[#1C2B25] pr-24">
           {catalogItem.name}
         </h2>
-        <p className="text-[14px] text-[#53635E]">来源需求：{toy.sourceContext}</p>
+        <p className="text-[14px] text-[#53635C]">来源需求：{toy.sourceContext}</p>
 
-        {/* 5 Mold Selector Pills */}
+        {/* 8 Mold Selector Buttons */}
         <div className="no-print flex flex-wrap gap-2 pt-2">
           {MOLD_CATALOG.map((m) => {
             const active = m.moldId === moldId;
@@ -137,10 +152,10 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
                 type="button"
                 aria-pressed={active}
                 onClick={() => handleSwitchMold(m.moldId)}
-                className={`min-h-[38px] rounded-full px-3.5 text-[13px] font-semibold transition-colors ${
+                className={`min-h-[36px] rounded-xl px-3 text-[13px] font-semibold transition-colors ${
                   active
-                    ? 'bg-[#2E735C] text-white'
-                    : 'bg-[#F6F3EC] text-[#1A2824] hover:bg-[#EAE5D9]'
+                    ? 'bg-[#2B6E57] text-white'
+                    : 'bg-[#F5F1E7] text-[#1C2B25] hover:bg-[#EAE4D7]'
                 }`}
               >
                 {m.name}
@@ -150,16 +165,16 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
         </div>
       </div>
 
-      {/* 3D / 2D Stage + Safety Badge */}
+      {/* 3D / 2D Preview Stage + Safety Check */}
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex rounded-full bg-[#F4F1E8] p-1">
+          <div className="inline-flex rounded-xl bg-[#F2EDE2] p-1">
             <button
               type="button"
               aria-pressed={viewMode === '3d'}
               onClick={() => setViewMode('3d')}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-all ${
-                viewMode === '3d' ? 'bg-white text-[#1A2824] shadow-2xs' : 'text-[#53635E]'
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-4 text-[13.5px] font-semibold transition-all ${
+                viewMode === '3d' ? 'bg-white text-[#1C2B25] shadow-2xs' : 'text-[#53635C]'
               }`}
             >
               <Box className="h-4 w-4" aria-hidden="true" />
@@ -169,8 +184,8 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
               type="button"
               aria-pressed={viewMode === '2d'}
               onClick={() => setViewMode('2d')}
-              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-all ${
-                viewMode === '2d' ? 'bg-white text-[#1A2824] shadow-2xs' : 'text-[#53635E]'
+              className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-4 text-[13.5px] font-semibold transition-all ${
+                viewMode === '2d' ? 'bg-white text-[#1C2B25] shadow-2xs' : 'text-[#53635C]'
               }`}
             >
               <Layers className="h-4 w-4" aria-hidden="true" />
@@ -179,9 +194,9 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
           </div>
 
           <div
-            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[13px] font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-[13px] font-semibold ${
               liveCad.safety.passed
-                ? 'bg-[#E6F3EC] text-[#2E735C]'
+                ? 'bg-[#E5F2EC] text-[#2B6E57]'
                 : 'bg-[#FEF2F2] text-[#B91C1C]'
             }`}
           >
@@ -193,7 +208,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
             <span>
               {liveCad.safety.passed
                 ? '已过国标防误吞检测 · 独立件 ≥35mm'
-                : '部分零件偏小，请点下方恢复安全大小'}
+                : '部分零件偏小或超热床，请点下方一键修正'}
             </span>
           </div>
         </div>
@@ -208,45 +223,45 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
         )}
       </div>
 
-      {/* Workshop Spec Strip: Scene, Difficulty, Material, Cost */}
+      {/* Workshop Spec Strip */}
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div className="surface-soft rounded-2xl p-3.5">
-          <div className="text-[12.5px] font-semibold text-[#53635E]">适用场景</div>
-          <div className="mt-1 text-[13.5px] font-semibold text-[#1A2824]">{workshopMeta.scene}</div>
+          <div className="text-[12.5px] font-semibold text-[#53635C]">适用场景</div>
+          <div className="mt-1 text-[13.5px] font-semibold text-[#1C2B25]">{workshopMeta.scene}</div>
         </div>
         <div className="surface-soft rounded-2xl p-3.5">
-          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635E]">
-            <Wrench className="h-3.5 w-3.5 text-[#3E82A6]" aria-hidden="true" />
+          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635C]">
+            <Wrench className="h-3.5 w-3.5 text-[#367699]" aria-hidden="true" />
             制作难度
           </div>
-          <div className="mt-1 text-[13.5px] font-semibold text-[#1A2824]">{workshopMeta.difficulty}</div>
+          <div className="mt-1 text-[13.5px] font-semibold text-[#1C2B25]">{workshopMeta.difficulty}</div>
         </div>
         <div className="surface-soft rounded-2xl p-3.5">
-          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635E]">
-            <Coins className="h-3.5 w-3.5 text-[#2E735C]" aria-hidden="true" />
+          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635C]">
+            <Coins className="h-3.5 w-3.5 text-[#2B6E57]" aria-hidden="true" />
             环保 PLA 材料与成本
           </div>
-          <div className="tabular-nums mt-1 text-[14px] font-bold text-[#1A2824]">
+          <div className="tabular-nums mt-1 text-[14px] font-bold text-[#1C2B25]">
             约 ¥{liveCad.costEstimate.materialCostYuan}（{liveCad.costEstimate.weightGrams}g）
           </div>
         </div>
         <div className="surface-soft rounded-2xl p-3.5">
-          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635E]">
-            <Clock className="h-3.5 w-3.5 text-[#D66F3A]" aria-hidden="true" />
+          <div className="flex items-center gap-1 text-[12.5px] font-semibold text-[#53635C]">
+            <Clock className="h-3.5 w-3.5 text-[#C96432]" aria-hidden="true" />
             参考耗时
           </div>
-          <div className="tabular-nums mt-1 text-[14px] font-bold text-[#1A2824]">
+          <div className="tabular-nums mt-1 text-[14px] font-bold text-[#1C2B25]">
             约 {liveCad.costEstimate.printTimeHours} 小时
           </div>
         </div>
       </section>
 
-      {/* Primary 3 Workshop Buttons + STL Download */}
+      {/* Size Presets + Core Action Buttons */}
       <section className="surface-card rounded-2xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-[16px] font-bold text-[#1A2824]">选择尺寸挡位并带走图纸</h3>
-            <p className="text-[13px] text-[#53635E]">
+            <h3 className="text-[16px] font-bold text-[#1C2B25]">选择尺寸挡位并带走图纸</h3>
+            <p className="text-[13px] text-[#53635C]">
               打印注意事项：务必选用环保无味 PLA 耗材，打印完用细砂纸轻磨边角毛刺后再进班使用
             </p>
           </div>
@@ -262,10 +277,10 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
                 type="button"
                 aria-pressed={sizePreset === opt.id}
                 onClick={() => applySizePreset(opt.id)}
-                className={`min-h-[36px] rounded-full border px-3.5 text-[13px] font-semibold transition-colors ${
+                className={`min-h-[36px] rounded-xl border px-3.5 text-[13px] font-semibold transition-colors ${
                   sizePreset === opt.id
-                    ? 'border-[#2E735C] bg-[#E6F3EC] text-[#2E735C]'
-                    : 'border-[rgba(26,40,36,0.12)] bg-[#FBF9F4] text-[#1A2824]'
+                    ? 'border-[#2B6E57] bg-[#E5F2EC] text-[#2B6E57]'
+                    : 'border-[rgba(28,43,37,0.12)] bg-[#FBF8F2] text-[#1C2B25]'
                 }`}
               >
                 {opt.label}
@@ -281,20 +296,19 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
             ))}
             <button
               type="button"
-              onClick={() => setParams(clampToSafeParams(moldId, params, printerBedMm || 200))}
-              className="rounded-full bg-[#B91C1C] px-3.5 py-1 text-[12.5px] font-semibold text-white"
+              onClick={() => syncToyParams(clampToSafeParams(moldId, params, effectiveBed))}
+              className="rounded-lg bg-[#B91C1C] px-3.5 py-1.5 text-[12.5px] font-semibold text-white"
             >
               一键恢复安全尺寸
             </button>
           </div>
         )}
 
-        {/* The 3 Requested Core Action Buttons + Direct STL */}
         <div className="flex flex-wrap gap-2.5">
           <button
             type="button"
             onClick={() => setViewMode((v) => (v === '2d' ? '3d' : '2d'))}
-            className="inline-flex min-h-[44px] flex-1 min-w-[136px] items-center justify-center gap-1.5 rounded-full border border-[#3E82A6]/35 bg-[#EBF4F8] px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#2D6380] hover:bg-[#DCECF4]"
+            className="inline-flex min-h-[44px] flex-1 min-w-[136px] items-center justify-center gap-1.5 rounded-xl border border-[#367699]/35 bg-[#EAF3F7] px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#285E7B] hover:bg-[#DCEAF1]"
           >
             <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
             {viewMode === '2d' ? '切回 3D 预览' : '查看图纸'}
@@ -302,29 +316,33 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
 
           <button
             type="button"
-            onClick={() => exportToyPrintGuideToWord(currentToyForExport)}
-            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-full border border-[rgba(26,40,36,0.14)] bg-white px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#1A2824] hover:bg-[#F6F3EC]"
+            onClick={() => {
+              exportToyPrintGuideToWord(currentToyForExport);
+              onToast(`已下载《${catalogItem.name}-3D打印委托与玩法单.doc》`);
+            }}
+            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-xl border border-[rgba(28,43,37,0.14)] bg-white px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#1C2B25] hover:bg-[#F5F1E7]"
           >
-            <FileText className="h-4 w-4 shrink-0 text-[#D66F3A]" aria-hidden="true" />
+            <FileText className="h-4 w-4 shrink-0 text-[#C96432]" aria-hidden="true" />
             下载打印说明
           </button>
 
           <button
             type="button"
             onClick={() => onGenerateCompanionActivity(currentToyForExport)}
-            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-full border border-[#D66F3A]/35 bg-[#FDF1EA] px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#B94A1E] hover:bg-[#FAE2D4]"
+            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-xl border border-[#C96432]/35 bg-[#FCF0E8] px-4 text-[13.5px] font-semibold whitespace-nowrap text-[#A2471B] hover:bg-[#F9E1D2]"
           >
-            <Sparkles className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />
             生成配套活动
           </button>
 
           <button
             type="button"
             disabled={!liveCad.safety.passed}
-            onClick={() =>
-              downloadTextFile(`${catalogItem.name}-${moldId}.stl`, liveCad.stlText, 'model/stl')
-            }
-            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-full bg-[#2E735C] px-4 text-[13.5px] font-semibold whitespace-nowrap text-white hover:bg-[#245B49] disabled:opacity-45"
+            onClick={() => {
+              downloadTextFile(`${catalogItem.name}-${moldId}.stl`, liveCad.stlText, 'model/stl');
+              onToast(`已导出可切片文件 ${catalogItem.name}-${moldId}.stl`);
+            }}
+            className="inline-flex min-h-[44px] flex-1 min-w-[144px] items-center justify-center gap-1.5 rounded-xl bg-[#2B6E57] px-4 text-[13.5px] font-semibold whitespace-nowrap text-white hover:bg-[#215744] disabled:opacity-45"
           >
             <Download className="h-4 w-4 shrink-0" aria-hidden="true" />
             下载 .STL 图纸
@@ -334,28 +352,28 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
 
       {/* Play Steps + Rural DIY Fallback */}
       <section className="surface-card rounded-2xl p-5 space-y-4">
-        <h3 className="text-[17px] font-bold text-[#1A2824]">拿回班里怎么带全班玩</h3>
-        <p className="text-[14px] text-[#53635E]">{catalogItem.educationalValue}</p>
+        <h3 className="text-[17px] font-bold text-[#1C2B25]">拿回班里怎么带全班玩</h3>
+        <p className="text-[14px] text-[#53635C]">{catalogItem.educationalValue}</p>
         <ol className="space-y-2">
           {catalogItem.inclusivePlaySteps.map((step, i) => (
-            <li key={i} className="rounded-xl bg-[#FBF9F4] px-4 py-3 text-[14px] text-[#1A2824]">
+            <li key={i} className="rounded-xl bg-[#FBF8F2] px-4 py-3 text-[14px] text-[#1C2B25]">
               {step}
             </li>
           ))}
         </ol>
-        <div className="rounded-xl border border-[#D66F3A]/20 bg-[#FDF1EA]/75 p-4 text-[14px] text-[#1A2824]">
-          <span className="font-bold text-[#B94A1E]">暂时没条件打印时的乡村身边替代法：</span>
+        <div className="rounded-xl border border-[#C96432]/20 bg-[#FCF0E8]/75 p-4 text-[14px] text-[#1C2B25]">
+          <span className="font-bold text-[#A2471B]">暂时没条件打印时的乡村身边替代法：</span>
           <span>{catalogItem.ruralAdaptationTips}</span>
         </div>
       </section>
 
       {/* Collapsible Millimeter Controls */}
-      <div className="rounded-2xl border border-[rgba(26,40,36,0.08)] bg-white">
+      <div className="rounded-2xl border border-[rgba(28,43,37,0.09)] bg-white">
         <button
           type="button"
           aria-expanded={advancedOpen}
           onClick={() => setAdvancedOpen((v) => !v)}
-          className="flex min-h-[48px] w-full items-center justify-between px-5 text-[14px] font-semibold text-[#53635E] hover:text-[#1A2824]"
+          className="flex min-h-[48px] w-full items-center justify-between px-5 text-[14px] font-semibold text-[#53635C] hover:text-[#1C2B25]"
         >
           <span>高级微调：毫米尺寸、纹理与源码 (.SVG / .SCAD)</span>
           <ChevronDown
@@ -365,20 +383,20 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
         </button>
 
         {advancedOpen && (
-          <div className="border-t border-[rgba(26,40,36,0.08)] p-5 space-y-4">
+          <div className="border-t border-[rgba(28,43,37,0.08)] p-5 space-y-4">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <div className="flex justify-between text-[13px] mb-1">
-                  <span>底板总宽</span>
+                  <span>底板总宽（热床上限 {effectiveBed} mm）</span>
                   <span className="tabular-nums font-bold">{params.widthMm} mm</span>
                 </div>
                 <input
                   type="range"
-                  min={100}
-                  max={210}
+                  min={90}
+                  max={effectiveBed + 15}
                   step={5}
                   value={params.widthMm}
-                  onChange={(e) => setParams({ ...params, widthMm: Number(e.target.value) })}
+                  onChange={(e) => syncToyParams({ ...params, widthMm: Number(e.target.value) })}
                   className="atelier-slider w-full"
                 />
               </div>
@@ -394,7 +412,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
                   max={65}
                   step={1}
                   value={params.featureSizeMm}
-                  onChange={(e) => setParams({ ...params, featureSizeMm: Number(e.target.value) })}
+                  onChange={(e) => syncToyParams({ ...params, featureSizeMm: Number(e.target.value) })}
                   className="atelier-slider w-full"
                 />
               </div>
@@ -410,7 +428,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
                   max={14}
                   step={1}
                   value={params.thicknessMm}
-                  onChange={(e) => setParams({ ...params, thicknessMm: Number(e.target.value) })}
+                  onChange={(e) => syncToyParams({ ...params, thicknessMm: Number(e.target.value) })}
                   className="atelier-slider w-full"
                 />
               </div>
@@ -426,7 +444,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
                   max={6}
                   step={1}
                   value={params.featureCount}
-                  onChange={(e) => setParams({ ...params, featureCount: Number(e.target.value) })}
+                  onChange={(e) => syncToyParams({ ...params, featureCount: Number(e.target.value) })}
                   className="atelier-slider w-full"
                 />
               </div>
@@ -434,7 +452,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
 
             {moldId === 'tactile_board' && (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[13px] font-semibold text-[#53635E]">触觉纹理：</span>
+                <span className="text-[13px] font-semibold text-[#53635C]">触觉纹理：</span>
                 {(
                   [
                     { id: 'dots', label: '圆点阵' },
@@ -446,11 +464,11 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
                     key={t.id}
                     type="button"
                     aria-pressed={(params.textureStyle ?? 'dots') === t.id}
-                    onClick={() => setParams({ ...params, textureStyle: t.id })}
-                    className={`min-h-[34px] rounded-full px-3 text-[13px] font-semibold ${
+                    onClick={() => syncToyParams({ ...params, textureStyle: t.id })}
+                    className={`min-h-[34px] rounded-lg px-3 text-[13px] font-semibold ${
                       (params.textureStyle ?? 'dots') === t.id
-                        ? 'bg-[#2E735C] text-white'
-                        : 'bg-[#F6F3EC] text-[#1A2824]'
+                        ? 'bg-[#2B6E57] text-white'
+                        : 'bg-[#F5F1E7] text-[#1C2B25]'
                     }`}
                   >
                     {t.label}
@@ -459,22 +477,24 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
               </div>
             )}
 
-            <div className="flex flex-wrap gap-2.5 border-t border-[rgba(26,40,36,0.08)] pt-3">
+            <div className="flex flex-wrap gap-2.5 border-t border-[rgba(28,43,37,0.08)] pt-3">
               <button
                 type="button"
-                onClick={() =>
-                  downloadTextFile(`${moldId}-blueprint.svg`, liveCad.blueprintSvg, 'image/svg+xml')
-                }
-                className="min-h-[38px] rounded-full border border-[rgba(26,40,36,0.12)] px-4 text-[13px] font-semibold text-[#1A2824] hover:bg-[#F6F3EC]"
+                onClick={() => {
+                  downloadTextFile(`${moldId}-blueprint.svg`, liveCad.blueprintSvg, 'image/svg+xml');
+                  onToast('已下载 2D 工程图纸 (.SVG)');
+                }}
+                className="min-h-[38px] rounded-xl border border-[rgba(28,43,37,0.12)] px-4 text-[13px] font-semibold text-[#1C2B25] hover:bg-[#F5F1E7]"
               >
                 下载 2D 工程图 (.SVG)
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  downloadTextFile(`${moldId}-parametric.scad`, liveCad.scadText, 'text/plain')
-                }
-                className="min-h-[38px] rounded-full border border-[rgba(26,40,36,0.12)] px-4 text-[13px] font-semibold text-[#1A2824] hover:bg-[#F6F3EC]"
+                onClick={() => {
+                  downloadTextFile(`${moldId}-parametric.scad`, liveCad.scadText, 'text/plain');
+                  onToast('已下载 OpenSCAD 源码 (.SCAD)');
+                }}
+                className="min-h-[38px] rounded-xl border border-[rgba(28,43,37,0.12)] px-4 text-[13px] font-semibold text-[#1C2B25] hover:bg-[#F5F1E7]"
               >
                 下载 OpenSCAD 源码 (.SCAD)
               </button>

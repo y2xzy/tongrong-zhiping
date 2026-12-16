@@ -2,26 +2,28 @@
 
 @layer base {
   :root {
-    --bg-canvas: #FBF9F4;
-    --bg-sidebar: #F4F1E8;
+    --bg-canvas: #FBF8F2;
+    --bg-sidebar: #F2EDE2;
     --bg-surface: #FFFFFF;
-    --bg-subtle: #F6F3EC;
-    --border-subtle: rgba(26, 40, 36, 0.085);
-    --text-primary: #1A2824;
-    --text-secondary: #53635E;
-    --brand-primary: #2E735C;
-    --brand-hover: #245B49;
-    --brand-soft: #E6F3EC;
-    --accent-mangrove: #D66F3A;
-    --accent-mangrove-soft: #FDF1EA;
-    --accent-bay: #3E82A6;
-    --accent-bay-soft: #EBF4F8;
+    --bg-subtle: #F5F1E7;
+    --border-subtle: rgba(28, 43, 37, 0.09);
+    --border-strong: rgba(28, 43, 37, 0.16);
+    --ink-primary: #1C2B25;
+    --ink-secondary: #53635C;
+    --ink-muted: #72827B;
+    --brand-primary: #2B6E57;
+    --brand-hover: #215744;
+    --brand-soft: #E5F2EC;
+    --accent-warm: #C96432;
+    --accent-warm-soft: #FCF0E8;
+    --accent-bay: #367699;
+    --accent-bay-soft: #EAF3F7;
   }
 
   body {
     font-family: "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
     background-color: var(--bg-canvas);
-    color: var(--text-primary);
+    color: var(--ink-primary);
     font-size: 15.5px;
     line-height: 1.72;
     letter-spacing: 0.01em;
@@ -44,6 +46,28 @@
   }
 }
 
+/* Native <dialog> scroll containment per Modern Web Guidance */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
 .font-editorial {
   font-family: "PingFang SC", "Hiragino Sans GB", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
   text-wrap: balance;
@@ -56,7 +80,7 @@
 .surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgba(26, 40, 36, 0.03), 0 8px 24px -14px rgba(26, 40, 36, 0.07);
+  box-shadow: 0 1px 2px rgba(28, 43, 37, 0.03), 0 10px 24px -16px rgba(28, 43, 37, 0.08);
 }
 
 .surface-soft {
@@ -69,7 +93,7 @@
   appearance: none;
   height: 5px;
   border-radius: 999px;
-  background: #DCD7CC;
+  background: #DCD5C7;
 }
 
 .atelier-slider::-webkit-slider-thumb {
@@ -80,20 +104,20 @@
   border-radius: 999px;
   background: var(--brand-primary);
   border: 2.5px solid #FFFFFF;
-  box-shadow: 0 2px 6px rgba(26, 40, 36, 0.22);
+  box-shadow: 0 2px 6px rgba(28, 43, 37, 0.22);
   cursor: pointer;
   transition: transform 150ms ease, background-color 150ms ease;
 }
 
 .atelier-slider::-webkit-slider-thumb:hover {
   transform: scale(1.08);
-  background: var(--accent-mangrove);
+  background: var(--accent-warm);
 }
 
 @keyframes gentleSlideUp {
   from {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -102,7 +126,7 @@
 }
 
 .animate-gentle-up {
-  animation: gentleSlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: gentleSlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

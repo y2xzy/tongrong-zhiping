@@ -1,15 +1,15 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import mammoth from 'mammoth';
 import type { AgeGroup, PlayZone } from '@shared/types';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Camera,
   FileText,
   Loader2,
   Mic,
   MicOff,
-  Sparkles,
   Upload,
   X
 } from 'lucide-react';
@@ -30,6 +30,10 @@ export interface WizardSubmitPayload {
 interface AssessmentWizardProps {
   mode: 'observation' | 'lesson';
   sending: boolean;
+  initialAgeGroup?: AgeGroup;
+  initialChildAlias?: string;
+  initialScene?: PlayZone;
+  initialText?: string;
   onCancel: () => void;
   onSubmit: (payload: WizardSubmitPayload) => void;
 }
@@ -38,9 +42,19 @@ const SCENE_OPTIONS: Array<{ value: PlayZone; label: string; hint: string }> = [
   { value: '入园问好', label: '入园问好', hint: '晨检/招呼/眼神回应' },
   { value: '进餐', label: '进餐', hint: '挑食/用勺/情绪表现' },
   { value: '午睡', label: '午睡', hint: '躺床/安抚/入睡过渡' },
+  { value: '盥洗如厕', label: '盥洗如厕', hint: '洗手排队/水声敏感' },
   { value: '游戏活动', label: '游戏活动', hint: '建构/角色/美工/户外' },
-  { value: '集体活动', label: '集体活动', hint: '上课专注与指令跟进' },
-  { value: '同伴交往', label: '同伴交往', hint: '分享/轮流/推打冲突' }
+  { value: '集体活动', label: '集体活动', hint: '听讲专注与指令跟进' },
+  { value: '同伴交往', label: '同伴交往', hint: '分享/轮流/推打冲突' },
+  { value: '生活过渡环节', label: '活动切换过渡', hint: '排队换课/广播提醒' }
+];
+
+const QUICK_OBS_PHRASES = [
+  '叫他名字有时没抬头',
+  '不敢直视老师眼睛，轻声点点头',
+  '同伴拿他东西时容易着急哭或推人',
+  '能一个人安静专注摆弄很久',
+  '听到大声音会立刻捂住耳朵'
 ];
 
 const SPECIAL_NEEDS_TAGS = [
@@ -88,14 +102,18 @@ const LESSON_SAMPLE_TEXT = `活动名称：小班科学活动《认识红色和�
 export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
   mode,
   sending,
+  initialAgeGroup = '4-5',
+  initialChildAlias = '',
+  initialScene = '入园问好',
+  initialText = '',
   onCancel,
   onSubmit
 }) => {
   const [step, setStep] = useState<1 | 2>(1);
-  const [scene, setScene] = useState<PlayZone>('入园问好');
-  const [ageGroup, setAgeGroup] = useState<AgeGroup>('4-5');
-  const [childAlias, setChildAlias] = useState('');
-  const [text, setText] = useState('');
+  const [scene, setScene] = useState<PlayZone>(initialScene);
+  const [ageGroup, setAgeGroup] = useState<AgeGroup>(initialAgeGroup);
+  const [childAlias, setChildAlias] = useState(initialChildAlias);
+  const [text, setText] = useState(initialText);
   const [selectedNeeds, setSelectedNeeds] = useState<string[]>([SPECIAL_NEEDS_TAGS[0]]);
   const [customNeed, setCustomNeed] = useState('');
   const [formWarning, setFormWarning] = useState('');
@@ -107,6 +125,20 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
 
   const fileRef = useRef<HTMLInputElement>(null);
   const photoRef = useRef<HTMLInputElement>(null);
+  const stepHeadingRef = useRef<HTMLHeadingElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const aliasId = useId();
+  const needId = useId();
+  const textAreaId = useId();
+  const errorId = useId();
+
+  useEffect(() => {
+    setAgeGroup(initialAgeGroup);
+    if (initialChildAlias) setChildAlias(initialChildAlias);
+    if (initialScene) setScene(initialScene);
+    if (initialText) setText(initialText);
+  }, [initialAgeGroup, initialChildAlias, initialScene, initialText]);
 
   const { supported: speechSupported, listening, toggleListening } = useSpeechInput((t) => {
     setText((prev) => (prev.trim() ? `${prev.trim()}\n${t}` : t));
@@ -114,6 +146,7 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
 
   const handlePhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setBusyFile(true);
     setAttachmentName(file.name);
@@ -130,16 +163,19 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
         mode === 'observation' ? 'observation' : 'lesson',
         (label, pct) => setOcrTip(`${label} ${pct}%`)
       );
-      if (res.ok && res.text) setText(res.text);
+      if (res.ok && res.text) {
+        setText(res.text);
+        setFormWarning('');
+      }
       setOcrTip(res.message);
     } finally {
       setBusyFile(false);
-      e.target.value = '';
     }
   };
 
   const handleDoc = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setBusyFile(true);
     setAttachmentName(file.name);
@@ -155,21 +191,34 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
         setText(txt.trim());
         setOcrTip(`已导入《${file.name}》（${txt.trim().length} 字）`);
       }
+      setFormWarning('');
     } catch {
       setOcrTip('Word 读取失败，请另存为 .docx 或直接粘贴文字。');
     } finally {
       setBusyFile(false);
-      e.target.value = '';
     }
   };
 
-  const handleFinalSubmit = () => {
+  const moveStep = (targetStep: 1 | 2) => {
+    setStep(targetStep);
+    requestAnimationFrame(() => {
+      if (targetStep === 2) {
+        textareaRef.current?.focus();
+      } else {
+        stepHeadingRef.current?.focus();
+      }
+    });
+  };
+
+  const handleFinalSubmit = (e?: React.FormEvent) => {
+    e?.preventDefault();
     if (!text.trim() && !photoDataUrl) {
       setFormWarning(
         mode === 'observation'
-          ? '请先输入或上传一段孩子的日常/游戏观察记录，也可以点上方“示例记录”试试。'
+          ? '请先输入或上传一段孩子的日常/游戏观察记录，也可以点上方“试个例子”填充。'
           : '请先放入您原来的教案内容（粘贴文字、上传 Word 或拍照），我才不会脱离课堂胡乱编写。'
       );
+      textareaRef.current?.focus();
       return;
     }
     setFormWarning('');
@@ -190,31 +239,49 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
   return (
     <section
       aria-label={mode === 'observation' ? '观察记录评估向导' : '教案活动调整向导'}
-      className="surface-card rounded-3xl p-5 sm:p-6 space-y-5 animate-gentle-up"
+      className="surface-card rounded-2xl p-5 sm:p-6 space-y-5 animate-gentle-up"
     >
-      {/* Top Progress Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgba(26,40,36,0.08)] pb-4">
+      {/* Clean 3-Step Indicator */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[rgba(28,43,37,0.08)] pb-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2 text-[13px] font-semibold text-[#3E82A6]">
-            {mode === 'observation' ? (
-              <>
-                <span className={step === 1 ? 'text-[#2E735C] font-bold' : ''}>1. 选场景与班型</span>
-                <span>→</span>
-                <span className={step === 2 ? 'text-[#2E735C] font-bold' : ''}>2. 观察记录</span>
-                <span>→</span>
-                <span>3. 支持方案</span>
-              </>
-            ) : (
-              <>
-                <span className="text-[#2E735C] font-bold">放入原教案</span>
-                <span>→</span>
-                <span>结合班内特需调整</span>
-                <span>→</span>
-                <span>带进班的活动方案</span>
-              </>
-            )}
-          </div>
-          <h3 className="text-[18px] font-bold text-[#1A2824]">
+          <nav aria-label="评估步骤进度">
+            <ol className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-[#53635C]">
+              {mode === 'observation' ? (
+                <>
+                  <li
+                    aria-current={step === 1 ? 'step' : undefined}
+                    className={step === 1 ? 'text-[#2B6E57] font-bold' : ''}
+                  >
+                    1. 选场景与班型
+                  </li>
+                  <li aria-hidden="true">→</li>
+                  <li
+                    aria-current={step === 2 ? 'step' : undefined}
+                    className={step === 2 ? 'text-[#2B6E57] font-bold' : ''}
+                  >
+                    2. 放进观察记录
+                  </li>
+                  <li aria-hidden="true">→</li>
+                  <li>3. 支持方案</li>
+                </>
+              ) : (
+                <>
+                  <li aria-current="step" className="text-[#2B6E57] font-bold">
+                    1. 放入原教案与班内特需
+                  </li>
+                  <li aria-hidden="true">→</li>
+                  <li>2. 保留骨架微调</li>
+                  <li aria-hidden="true">→</li>
+                  <li>3. 导出进班用</li>
+                </>
+              )}
+            </ol>
+          </nav>
+          <h3
+            ref={stepHeadingRef}
+            tabIndex={-1}
+            className="text-[18px] font-bold text-[#1C2B25] focus:outline-none"
+          >
             {mode === 'observation' ? '观察记录评估' : '生成班级活动支持建议'}
           </h3>
         </div>
@@ -222,10 +289,10 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
         <button
           type="button"
           onClick={onCancel}
-          className="inline-flex min-h-[36px] items-center gap-1 rounded-full px-3 text-[13px] font-medium text-[#53635E] hover:bg-[#F6F3EC]"
+          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg px-3 text-[13.5px] font-medium text-[#53635C] hover:bg-[#F5F1E7]"
         >
           <X className="h-4 w-4" aria-hidden="true" />
-          返回首页
+          返回案头
         </button>
       </div>
 
@@ -233,10 +300,10 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
       {mode === 'observation' && step === 1 && (
         <div className="space-y-5">
           <div className="space-y-2.5">
-            <div className="text-[14px] font-semibold text-[#1A2824]">
+            <div className="text-[14px] font-semibold text-[#1C2B25]">
               这段观察发生在哪个场景？（支持一日生活与游戏）
             </div>
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {SCENE_OPTIONS.map((opt) => {
                 const active = scene === opt.value;
                 return (
@@ -245,14 +312,14 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                     type="button"
                     aria-pressed={active}
                     onClick={() => setScene(opt.value)}
-                    className={`rounded-2xl border p-3 text-left transition-colors ${
+                    className={`rounded-xl border p-3 text-left transition-colors ${
                       active
-                        ? 'border-[#2E735C] bg-[#E6F3EC] text-[#153329]'
-                        : 'border-[rgba(26,40,36,0.1)] bg-[#FBF9F4] text-[#1A2824] hover:bg-[#F4F1E8]'
+                        ? 'border-[#2B6E57] bg-[#E5F2EC] text-[#153329]'
+                        : 'border-[rgba(28,43,37,0.1)] bg-[#FBF8F2] text-[#1C2B25] hover:bg-[#F2EDE2]'
                     }`}
                   >
-                    <div className="text-[14.5px] font-bold">{opt.label}</div>
-                    <div className="text-[12.5px] text-[#53635E] mt-0.5">{opt.hint}</div>
+                    <div className="text-[14px] font-bold">{opt.label}</div>
+                    <div className="text-[12px] text-[#53635C] mt-0.5">{opt.hint}</div>
                   </button>
                 );
               })}
@@ -261,7 +328,7 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-2">
-              <div className="text-[14px] font-semibold text-[#1A2824]">孩子在哪个班？</div>
+              <div className="text-[14px] font-semibold text-[#1C2B25]">孩子在哪个班？</div>
               <div className="grid grid-cols-3 gap-2">
                 {(['3-4', '4-5', '5-6'] as AgeGroup[]).map((ag) => (
                   <button
@@ -271,8 +338,8 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                     onClick={() => setAgeGroup(ag)}
                     className={`min-h-[42px] rounded-xl border text-[13.5px] font-semibold transition-colors ${
                       ageGroup === ag
-                        ? 'border-[#2E735C] bg-[#2E735C] text-white'
-                        : 'border-[rgba(26,40,36,0.1)] bg-[#FBF9F4] text-[#1A2824]'
+                        ? 'border-[#2B6E57] bg-[#2B6E57] text-white'
+                        : 'border-[rgba(28,43,37,0.1)] bg-[#FBF8F2] text-[#1C2B25]'
                     }`}
                   >
                     {ag === '3-4' ? '小班' : ag === '4-5' ? '中班' : '大班'}
@@ -282,16 +349,16 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
             </div>
 
             <div className="space-y-2">
-              <label htmlFor="wiz-alias" className="block text-[14px] font-semibold text-[#1A2824]">
-                幼儿小名或化名（选填，留空自动从记录识别）
+              <label htmlFor={aliasId} className="block text-[14px] font-semibold text-[#1C2B25]">
+                幼儿小名或化名（选填，留空自动识别）
               </label>
               <input
-                id="wiz-alias"
+                id={aliasId}
                 type="text"
                 value={childAlias}
                 onChange={(e) => setChildAlias(e.target.value)}
-                placeholder="例如：陈晨、糖糖（保护隐私建议用化名）"
-                className="min-h-[42px] w-full rounded-xl border border-[rgba(26,40,36,0.14)] bg-white px-3.5 text-[14.5px]"
+                placeholder="例如：陈晨、林林（保护隐私用化名）"
+                className="min-h-[42px] w-full rounded-xl border border-[rgba(28,43,37,0.14)] bg-white px-3.5 text-[15px]"
               />
             </div>
           </div>
@@ -299,8 +366,8 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
           <div className="flex justify-end pt-1">
             <button
               type="button"
-              onClick={() => setStep(2)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#2E735C] px-6 text-[14.5px] font-semibold text-white hover:bg-[#245B49]"
+              onClick={() => moveStep(2)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#2B6E57] px-6 text-[14.5px] font-semibold text-white hover:bg-[#215744]"
             >
               下一步：放进观察记录
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -309,14 +376,14 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
         </div>
       )}
 
-      {/* Observation Step 2 OR Lesson Guided Form */}
+      {/* Observation Step 2 OR Lesson Form */}
       {(mode === 'lesson' || step === 2) && (
-        <div className="space-y-4">
+        <form onSubmit={handleFinalSubmit} className="space-y-4">
           {mode === 'lesson' && (
             <div className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
                 <div className="sm:col-span-5 space-y-2">
-                  <div className="text-[14px] font-semibold text-[#1A2824]">这节课面向哪个班？</div>
+                  <div className="text-[14px] font-semibold text-[#1C2B25]">这节课面向哪个班？</div>
                   <div className="grid grid-cols-3 gap-2">
                     {(['3-4', '4-5', '5-6'] as AgeGroup[]).map((ag) => (
                       <button
@@ -326,8 +393,8 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                         onClick={() => setAgeGroup(ag)}
                         className={`min-h-[42px] rounded-xl border text-[13.5px] font-semibold transition-colors ${
                           ageGroup === ag
-                            ? 'border-[#2E735C] bg-[#2E735C] text-white'
-                            : 'border-[rgba(26,40,36,0.1)] bg-[#FBF9F4] text-[#1A2824]'
+                            ? 'border-[#2B6E57] bg-[#2B6E57] text-white'
+                            : 'border-[rgba(28,43,37,0.1)] bg-[#FBF8F2] text-[#1C2B25]'
                         }`}
                       >
                         {ag === '3-4' ? '小班' : ag === '4-5' ? '中班' : '大班'}
@@ -337,16 +404,16 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                 </div>
 
                 <div className="sm:col-span-7 space-y-2">
-                  <label htmlFor="wiz-need" className="block text-[14px] font-semibold text-[#1A2824]">
-                    班里有需要特别照顾的孩子吗？（可选勾选或补充）
+                  <label htmlFor={needId} className="block text-[14px] font-semibold text-[#1C2B25]">
+                    班里有需要特别照顾的孩子吗？（点选下方标签或补充）
                   </label>
                   <input
-                    id="wiz-need"
+                    id={needId}
                     type="text"
                     value={customNeed}
                     onChange={(e) => setCustomNeed(e.target.value)}
-                    placeholder="例如：有容易打人/暴力倾向的小朋友、或者不说话坐不住..."
-                    className="min-h-[42px] w-full rounded-xl border border-[rgba(26,40,36,0.14)] bg-white px-3.5 text-[14.5px]"
+                    placeholder="例如：有容易推人/暴力倾向的小朋友、或怕大声响…"
+                    className="min-h-[42px] w-full rounded-xl border border-[rgba(28,43,37,0.14)] bg-white px-3.5 text-[15px]"
                   />
                 </div>
               </div>
@@ -364,10 +431,10 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                           prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
                         )
                       }
-                      className={`min-h-[34px] rounded-full border px-3 text-[13px] font-medium transition-colors ${
+                      className={`min-h-[34px] rounded-lg border px-3 text-[13px] font-medium transition-colors ${
                         active
-                          ? 'border-[#D66F3A] bg-[#FDF1EA] text-[#A84D1E] font-semibold'
-                          : 'border-[rgba(26,40,36,0.1)] bg-[#FBF9F4] text-[#53635E]'
+                          ? 'border-[#C96432] bg-[#FCF0E8] text-[#A2471B] font-semibold'
+                          : 'border-[rgba(28,43,37,0.1)] bg-[#FBF8F2] text-[#53635C]'
                       }`}
                     >
                       {tag}
@@ -378,13 +445,12 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
             </div>
           )}
 
-          {/* Examples Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[14px] font-semibold text-[#1A2824]">
+            <label htmlFor={textAreaId} className="text-[14px] font-semibold text-[#1C2B25]">
               {mode === 'observation'
-                ? `请写下或上传【${scene}】中孩子的真实表现：`
-                : '请先放入您原来的教案（只在您的教案基础上改，绝不凭空编造）：'}
-            </span>
+                ? `请写下或上传【${scene}】中${childAlias.trim() ? `「${childAlias.trim()}」` : '孩子'}的具体表现：`
+                : '请放入您原来的教案（只保留您的教案改写，绝不凭空胡编）：'}
+            </label>
             <div className="flex flex-wrap items-center gap-1.5">
               {mode === 'observation' ? (
                 OBS_SAMPLES.map((s) => (
@@ -398,9 +464,9 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                       setText(s.text);
                       setFormWarning('');
                     }}
-                    className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-[#EBF4F8] px-3 text-[12.5px] font-semibold text-[#3E82A6] hover:bg-[#DCECF4]"
+                    className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#EAF3F7] px-2.5 text-[12.5px] font-semibold text-[#367699] hover:bg-[#DCEAF1]"
                   >
-                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{`示例：${s.label}`}</span>
                   </button>
                 ))
@@ -413,9 +479,9 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                     setSelectedNeeds([SPECIAL_NEEDS_TAGS[0], SPECIAL_NEEDS_TAGS[2]]);
                     setFormWarning('');
                   }}
-                  className="inline-flex min-h-[32px] items-center gap-1 rounded-full bg-[#EBF4F8] px-3 text-[12.5px] font-semibold text-[#3E82A6] hover:bg-[#DCECF4]"
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-[#EAF3F7] px-3 text-[12.5px] font-semibold text-[#367699] hover:bg-[#DCEAF1]"
                 >
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                  <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
                   填入示例教案（含冲动孩子）
                 </button>
               )}
@@ -423,34 +489,63 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
           </div>
 
           <textarea
+            id={textAreaId}
+            ref={textareaRef}
             rows={4}
             value={text}
+            aria-invalid={Boolean(formWarning)}
+            aria-describedby={formWarning ? errorId : undefined}
             onChange={(e) => {
               setText(e.target.value);
               if (formWarning) setFormWarning('');
             }}
             placeholder={
               mode === 'observation'
-                ? '例如：今天入园跟陈晨打招呼时他低头不敢直视，叫他名字偶尔才轻声答应……'
-                : '请粘贴您的原教案（活动目标、活动准备、活动过程），或直接点击下方上传 Word / 拍手写教案照片…'
+                ? '例如：今天入园跟林林打招呼时他低头抓着外婆衣角，不敢直视眼睛，叫他名字才轻声应一下……'
+                : '请粘贴您的原教案（活动目标、活动准备、活动过程），或直接点击下方传 Word / 拍手写教案照片…'
             }
-            className="w-full rounded-2xl border border-[rgba(26,40,36,0.14)] bg-[#FBF9F4] p-4 text-[15.5px] leading-relaxed focus:bg-white"
+            className={`w-full rounded-xl border bg-[#FBF8F2] p-4 text-[16px] leading-relaxed focus:bg-white ${
+              formWarning ? 'border-[#B91C1C]' : 'border-[rgba(28,43,37,0.14)]'
+            }`}
           />
 
+          {mode === 'observation' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[12.5px] text-[#72827B]">懒得打字可点选补充：</span>
+              {QUICK_OBS_PHRASES.map((phrase) => (
+                <button
+                  key={phrase}
+                  type="button"
+                  onClick={() => {
+                    setText((prev) => (prev.trim() ? `${prev.trim().replace(/[。；]$/, '')}，${phrase}。` : `${phrase}。`));
+                    setFormWarning('');
+                  }}
+                  className="rounded-lg border border-[rgba(28,43,37,0.1)] bg-white px-2.5 py-1 text-[12.5px] text-[#53635C] hover:border-[#2B6E57] hover:text-[#2B6E57]"
+                >
+                  + {phrase}
+                </button>
+              ))}
+            </div>
+          )}
+
           {(attachmentName || ocrTip) && (
-            <div className="flex items-center gap-2 rounded-xl bg-[#F6F3EC] px-3.5 py-2 text-[13px] text-[#53635E]">
-              <FileText className="h-4 w-4 text-[#2E735C] shrink-0" />
+            <div className="flex items-center gap-2 rounded-xl bg-[#F5F1E7] px-3.5 py-2 text-[13px] text-[#53635C]">
+              <FileText className="h-4 w-4 text-[#2B6E57] shrink-0" aria-hidden="true" />
               <span>{ocrTip || `已载入《${attachmentName}》`}</span>
             </div>
           )}
 
           {formWarning && (
-            <div className="rounded-xl bg-[#FDF1EA] px-4 py-2.5 text-[13.5px] font-medium text-[#B94A1E]">
+            <div
+              id={errorId}
+              role="alert"
+              className="rounded-xl border border-[#C96432]/30 bg-[#FCF0E8] px-4 py-2.5 text-[13.5px] font-medium text-[#A2471B]"
+            >
               {formWarning}
             </div>
           )}
 
-          <input ref={photoRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={handlePhoto} />
+          <input ref={photoRef} type="file" accept="image/*" className="hidden" onChange={handlePhoto} />
           <input ref={fileRef} type="file" accept=".docx,.txt,.md" className="hidden" onChange={handleDoc} />
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -458,8 +553,8 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
               {mode === 'observation' && (
                 <button
                   type="button"
-                  onClick={() => setStep(1)}
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-full border border-[rgba(26,40,36,0.12)] px-3.5 text-[13.5px] font-medium text-[#53635E] hover:bg-[#F6F3EC]"
+                  onClick={() => moveStep(1)}
+                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-[rgba(28,43,37,0.12)] px-3.5 text-[13.5px] font-medium text-[#53635C] hover:bg-[#F5F1E7]"
                 >
                   <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                   上一步
@@ -470,19 +565,19 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                 type="button"
                 disabled={busyFile}
                 onClick={() => photoRef.current?.click()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3.5 text-[13.5px] font-medium text-[#1A2824] hover:bg-[#EAE5D9]"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F5F1E7] px-3.5 text-[13.5px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
               >
-                <Camera className="h-4 w-4 text-[#2E735C]" aria-hidden="true" />
-                拍照识字
+                <Camera className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
+                拍照/选图
               </button>
 
               <button
                 type="button"
                 disabled={busyFile}
                 onClick={() => fileRef.current?.click()}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#F6F3EC] px-3.5 text-[13.5px] font-medium text-[#1A2824] hover:bg-[#EAE5D9]"
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#F5F1E7] px-3.5 text-[13.5px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
               >
-                <Upload className="h-4 w-4 text-[#2E735C]" aria-hidden="true" />
+                <Upload className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
                 传 Word
               </button>
 
@@ -490,27 +585,26 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
                 <button
                   type="button"
                   onClick={toggleListening}
-                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-full px-3.5 text-[13.5px] font-medium ${
-                    listening ? 'bg-[#D66F3A] text-white' : 'bg-[#F6F3EC] text-[#1A2824]'
+                  className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl px-3.5 text-[13.5px] font-medium ${
+                    listening ? 'bg-[#C96432] text-white' : 'bg-[#F5F1E7] text-[#1C2B25]'
                   }`}
                 >
-                  {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-[#D66F3A]" />}
-                  {listening ? '正在听...' : '语音说'}
+                  {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4 text-[#C96432]" />}
+                  {listening ? '正在听...' : '语音记'}
                 </button>
               )}
             </div>
 
             <button
-              type="button"
+              type="submit"
               disabled={sending || busyFile}
-              onClick={handleFinalSubmit}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-full bg-[#2E735C] px-6 text-[15px] font-semibold text-white transition-colors hover:bg-[#245B49] disabled:opacity-55"
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-[#2B6E57] px-6 text-[15px] font-semibold text-white transition-colors hover:bg-[#215744] disabled:opacity-55"
             >
               {sending && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
               <span>{mode === 'observation' ? '开始评估' : '生成活动建议'}</span>
             </button>
           </div>
-        </div>
+        </form>
       )}
     </section>
   );
