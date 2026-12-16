@@ -4,8 +4,8 @@ import type { LessonOutput, ObservationOutput, Toy3DOutput } from '../shared/typ
 
 const offlineCfg = {
   mode: 'offline' as const,
-  baseUrl: 'http://127.0.0.1:3425/v1',
-  model: 'opencode-zen-free/deepseek-v4.1-flash-free',
+  baseUrl: 'https://api.deepseek.com/v1',
+  model: 'deepseek-chat',
   apiKey: '',
   temperature: 0.3,
   printerBedMm: 200
