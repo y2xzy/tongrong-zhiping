@@ -15,14 +15,14 @@ export const CoconutLeafCorner: React.FC<{ className?: string }> = ({ className 
       stroke="#2B6E57"
       strokeWidth="1.5"
       strokeLinecap="round"
-      opacity="0.11"
+      opacity="0.16"
     />
     <path
       d="M142 20 C112 10, 80 18, 52 38 M120 34 C86 28, 52 44, 24 72 M95 54 C62 54, 34 74, 12 104 M134 26 C138 56, 126 90, 100 120 M108 44 C106 76, 90 104, 66 128"
       stroke="#2B6E57"
       strokeWidth="1.2"
       strokeLinecap="round"
-      opacity="0.08"
+      opacity="0.16"
     />
   </svg>
 );
@@ -57,22 +57,22 @@ export const GentleWaveFooter: React.FC<{ className?: string }> = ({ className =
  */
 export const LayerLinesBadge: React.FC<{ className?: string }> = ({ className = '' }) => (
   <svg
-    viewBox="0 0 110 36"
+    viewBox="0 0 110 40"
     fill="none"
     aria-hidden="true"
     className={`pointer-events-none select-none ${className}`}
   >
-    {[6, 12, 18, 24, 30].map((y, i) => (
+    {[5, 11, 17, 23, 29, 35].map((y, i) => (
       <line
         key={y}
-        x1={10 + i * 6}
+        x1={8 + i * 5}
         y1={y}
-        x2={106}
+        x2={106 - i}
         y2={y}
-        stroke={i % 2 === 0 ? '#2B6E57' : '#367699'}
-        strokeWidth="1.25"
+        stroke="#2B6E57"
+        strokeWidth="1"
         strokeLinecap="round"
-        opacity={0.16 + i * 0.03}
+        opacity={0.28}
       />
     ))}
   </svg>

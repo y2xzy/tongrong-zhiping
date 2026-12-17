@@ -102,7 +102,7 @@ export function loadChildArchives(): ChildArchiveRecord[] {
     const raw = localStorage.getItem(KEYS.archives);
     if (!raw) return presets;
     const saved = JSON.parse(raw) as ChildArchiveRecord[];
-    if (!Array.isArray(saved) || saved.length === 0) return presets;
+    if (!Array.isArray(saved)) return presets;
     return saved;
   } catch {
     return presets;
@@ -143,12 +143,28 @@ function stripHeavyArtifact<T extends SavedClassPlan['artifact']>(art: T): T {
   return art;
 }
 
+export function hasHistory(session: ChatSession): boolean {
+  if (!session || !Array.isArray(session.messages)) return false;
+  if (session.messages.some(m => m.role === 'user' && Boolean(m.content?.trim() || m.attachmentName || m.photoDataUrl))) return true;
+  if (session.workshopPreview) return false;
+  return Boolean(session.activeArtifact || session.messages.some(m => m.artifact || m.structuredBlocks));
+}
+
+// 收藏夹和会话分别序列化，比较时忽略可再生成的网格与 STL。
+export function artifactKey(artifact: NonNullable<SavedClassPlan['artifact']>): string {
+  if (artifact.module === 'toy-3d-studio') {
+    const { cadResult, ...description } = artifact;
+    return JSON.stringify(description);
+  }
+  return JSON.stringify(artifact);
+}
+
 export function loadChatSessions(): ChatSession[] {
   try {
     const raw = localStorage.getItem(KEYS.sessions);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ChatSession[]) : [];
+    return Array.isArray(parsed) ? (parsed as ChatSession[]).filter(hasHistory) : [];
   } catch {
     return [];
   }
@@ -160,7 +176,7 @@ export function loadChatSessions(): ChatSession[] {
  */
 export function saveChatSessions(sessions: ChatSession[]): void {
   try {
-    const trimmed = sessions.slice(0, 15).map((s) => ({
+    const trimmed = sessions.filter(hasHistory).slice(0, 15).map((s) => ({
       ...s,
       messages: s.messages.map((m) => ({
         ...m,

@@ -404,6 +404,9 @@ export interface ChatMessage {
 
 export interface ChatSession {
   id: string;
+  ageGroup?: AgeGroup;
+  workshopPreview?: boolean;
+  activeMessageId?: string;
   title: string;
   category?: SessionCategory;
   updatedAt: number;

@@ -104,7 +104,7 @@ export function detectObservationMethod(text: string): string {
 
 export function hasSubstantiveLessonContent(rawText: string): boolean {
   const cleaned = rawText.trim();
-  if (cleaned.length < 25) return false;
+  if (cleaned.length < 12) return false;
   const hasLessonStructure =
     /活动目标|教学目标|活动准备|教具准备|活动过程|教学过程|导入|热身|环节|第一步|一、|1\./.test(cleaned);
   if (hasLessonStructure) return true;
@@ -113,7 +113,8 @@ export function hasSubstantiveLessonContent(rawText: string): boolean {
     cleaned
   );
   if (onlyAskingToFix) return false;
-  return cleaned.length >= 65 && /目标|准备|过程|玩法|规则|幼儿|老师|材料/.test(cleaned);
+  return /敲打|敲响|演唱|唱歌|登台|上台|带领幼儿|老师示范|教师示范/.test(cleaned) ||
+    (cleaned.length >= 65 && /目标|准备|过程|玩法|规则|幼儿|老师|材料/.test(cleaned));
 }
 
 export function inferDomainsFromObservation(text: string, tags: string[]): DomainKey[] {
@@ -131,7 +132,7 @@ export function inferDomainsFromObservation(text: string, tags: string[]): Domai
   if (/坐不住|走神|排列|轮子|积木|颜色|形状|分类|专注|挑食|不动/.test(combined)) {
     domains.push('cognition');
   }
-  if (/平衡|摔|抓握|捏|精细|撕纸|感统|声音|触觉|跑步|挑食|拒食|勺子|穿脱/.test(combined)) {
+  if (/平衡|摔|抓握|握笔|写数字|戳破纸|撕本|捏|精细|撕纸|感统|听觉敏感|怕大声|铃鼓|敲打|上台|登台|声音|触觉|跑步|挑食|拒食|勺子|穿脱/.test(combined)) {
     domains.push('sensory');
   }
   return domains.length > 0 ? domains : ['social', 'emotion', 'language'];
@@ -144,7 +145,7 @@ export function inferDomainsFromLesson(text: string, needsFocus: string[]): Doma
   if (/合作|排队|分组|同伴|社交|冲突|暴力|打人|推|抢/.test(combined)) domains.push('social');
   if (/情绪|安静|哭|敏感|哨声|紧张|暴力|冲动|脾气/.test(combined)) domains.push('emotion');
   if (/颜色|形状|科学|分类|坐不住|专注/.test(combined)) domains.push('cognition');
-  if (/纽扣|抓握|跳|体育|平衡|触觉|精细|手工/.test(combined)) domains.push('sensory');
+  if (/纽扣|抓握|握笔|写数字|戳破纸|撕本|跳|体育|平衡|触觉|精细|手工|听觉敏感|怕大声|铃鼓|敲打|上台|登台|声音|噪音/.test(combined)) domains.push('sensory');
   return domains.length > 0 ? domains : ['cognition', 'sensory', 'language'];
 }
 
@@ -166,22 +167,44 @@ export function chooseMoldByContext(text: string, domains: DomainKey[], preferre
   return 'tactile_board';
 }
 
+export const aggressionPattern = /推打|推人|推倒|推了(?:同伴|对方|小朋友)|推开同伴|推同伴|打人|打同伴|咬人|攻击|抢夺|抢玩具|抢材料|抢走|争抢|暴力倾向/;
+const soundPattern = /听觉敏感|怕大声|怕吵|捂耳|噪音|哨声|大声|铃鼓|敲打|上台|登台|声音敏感/;
+const writingPattern = /握笔|写数字|戳破纸|撕本|书写|拿笔/;
+
+// 只截取连续原文。没有可辨认的环节标题时让老师看到整份原稿。
+function lessonExcerpts(text: string) {
+  const middle = text.search(/(?:[一二三四五六七八九1-9][、.．]\s*)?(?:活动准备|教学准备|教具准备|活动过程|教学过程|导入|热身|操作环节)[：:\s]/);
+  const end = text.search(/(?:[一二三四五六七八九1-9][、.．]\s*)?(?:活动结束|结束评价|结束环节|总结评价|结束|收尾|评价)[：:\s]/);
+  return {
+    goals: middle > 0 ? text.slice(0, middle).trim() || text : text,
+    process: middle >= 0 ? text.slice(middle, end > middle ? end : undefined).trim() || text : text,
+    ending: end > middle && end >= 0 ? text.slice(end).trim() : text
+  };
+}
+
 export function buildLessonStructuredSummary(lesson: Pick<LessonOutput, 'ageGroup' | 'strengths' | 'weaknesses' | 'optimizedSections' | 'specialNeedsNote'>): StructuredSupportBlocks {
   const ageProfile = AGE_PROFILES[lesson.ageGroup] ?? AGE_PROFILES['4-5'];
-  const needs = `${lesson.specialNeedsNote || ''} ${lesson.weaknesses.map((w) => w.risk).join(' ')}`;
-  const hasAggression = /暴力|打人|推人|推打|咬人|攻击|抢夺|冲动/.test(needs);
+  const needs = [lesson.specialNeedsNote, ...lesson.optimizedSections.map(section => section.original)].join(' ');
+  const hasAggression = aggressionPattern.test(needs);
+  const hasLoudSound = soundPattern.test(needs);
+  const hasWriting = writingPattern.test(needs);
   const firstWeakness = lesson.weaknesses[0]?.risk ?? '部分环节节奏偏快、缺视觉与安全缓冲';
   const firstMaterial = lesson.optimizedSections[0]?.ruralMaterials ?? '用废旧纸盒剪画大图卡，一人一份分装材料';
   return {
     labels: ['原教案亮点与风险', '班内需要调整的地方', '明天进班先改这 1 件事', '家园同步小建议'],
     behavior: `${lesson.strengths[0] ?? '保留原教案教学主线。'} 但按${ageProfile.classLabel}看，主要风险在：${firstWeakness}`,
-    support: hasAggression
-      ? '针对情绪冲动/推打倾向，重点需要“一人一份材料边界 + 安全座位间距 + 不动手替代卡”。'
-      : `针对${ageProfile.classLabel}需要支持的孩子，重点需要缩短集中听讲到 ${ageProfile.maxListenMinutes} 分钟内，并补上大图卡和多感官操作材料。`,
-    firstAction: hasAggression
-      ? '明早上课前先把操作材料分装成“一人一小碗/一盘”，把易冲动孩子安排在老师斜前方且留出伸手安全距离。'
-      : `明天导入前准备随手教具（${firstMaterial.slice(0, 36)}），集中讲解压缩在 ${ageProfile.maxListenMinutes} 分钟以内，讲完立刻动手体验。`,
-    parentTip: `可以这样跟家长聊：“今天课上咱们用大道具和图片带孩子一起玩，家里也可以多陪孩子练习‘先等一下、用嘴说不用手推’，${ageProfile.parentToneTip}”`
+    support: hasAggression ? '分好材料，留出安全距离，带孩子练习轮流表达。'
+      : hasLoudSound ? '降低音量，允许孩子在座位上用动作参与，免公开登台。'
+      : hasWriting ? '先放松手指，缩短握笔时间，用大格纸降低精细动作难度。'
+      : '把集中听讲缩短到 ' + ageProfile.maxListenMinutes + ' 分钟内，配合大图卡示范。',
+    firstAction: hasAggression ? '课前将操作材料分成一人一份，预留安全距离。'
+      : hasLoudSound ? '先用丝巾做无声示范，再让孩子选择轻拍手或轻摇沙锤。'
+      : hasWriting ? '准备粗笔和大格纸，先用手指描一条线。'
+      : '明天导入前准备随手教具（' + firstMaterial.slice(0, 36) + '），讲完立刻动手体验。',
+    parentTip: hasAggression ? '在家轮流玩一件玩具，示范说“下一次轮到我好吗？”'
+      : hasLoudSound ? '在家先把音量调低，让孩子自己选挥丝巾、轻拍手或安静看。'
+      : hasWriting ? '手累了先放下笔，愿意时再画一小段，不催写数字。'
+      : '请孩子用手势或实物演示今天喜欢的环节，给他时间慢慢表达。'
   };
 }
 
@@ -292,17 +315,14 @@ export function runLessonOffline(
     };
   }
 
-  const lines = cleanedText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  const combinedInput = `${cleanedText} ${needsStr}`;
+  const excerpts = lessonExcerpts(cleanedText);
+  const combinedInput = [input.title, cleanedText, needsStr].join(' ');
   const hasSmallParts = /纽扣|豆子|珠子|小块|细小/.test(combinedInput);
   const hasLongSit = /10分钟|15分钟|坐好|不许乱动|安静坐/.test(combinedInput);
-  const hasLoudSound = /哨声|大声|冠军|最快|大声回答/.test(combinedInput);
-  const hasStrictTime = /20秒|重排|队尾|必须/.test(combinedInput);
-  const hasAggression = /暴力|打人|推人|推打|咬人|攻击|摔东西|抢夺|发脾气|撞人/.test(combinedInput);
+  const hasLoudSound = soundPattern.test(combinedInput);
+  const hasWriting = writingPattern.test(combinedInput);
+  const hasStrictTime = /20秒|重排|队尾|最快|冠军/.test(combinedInput);
+  const hasAggression = aggressionPattern.test(combinedInput);
 
   const facts = [
     `已读取原教案《${input.title || '幼儿园教学活动'}》，按【${ageProfile.classLabel}】发展梯度分析`,
@@ -345,12 +365,18 @@ export function runLessonOffline(
       affectedNeeds: ['手部精细抓握或大动作较弱']
     });
   }
-  if (hasLoudSound || hasStrictTime) {
+  if (hasLoudSound) {
     weaknesses.push({
-      section: '节奏口令与公开竞速评价',
-      risk: '刺耳哨声、限时催促或只表扬“最快冠军”，容易诱发声音敏感或抗挫力弱的孩子突然情绪爆发、哭闹甚至对抗。',
-      affectedNeeds: ['声音或触觉感官敏感', '社交互动退缩/易冲突']
+      section: '声音强度与参与方式',
+      risk: '突然的强音和要求每个孩子公开登台，都可能让听觉敏感的幼儿难以参与。',
+      affectedNeeds: ['听觉敏感或需要低压力参与']
     });
+  }
+  if (hasWriting) {
+    weaknesses.push({ section: '握笔与书写', risk: '长时间握笔或反复描写容易让手部疲劳。', affectedNeeds: ['精细动作支持'] });
+  }
+  if (hasStrictTime) {
+    weaknesses.push({ section: '限时与竞速', risk: '限时催促容易让需要更多时间的孩子受挫。', affectedNeeds: ['节奏调整'] });
   }
   if (weaknesses.length === 0) {
     weaknesses.push({
@@ -380,7 +406,7 @@ export function runLessonOffline(
   const optimizedSections: LessonOutput['optimizedSections'] = [
     {
       title: `1. 活动目标调整（适配 ${ageProfile.classLabel}）`,
-      original: lines.slice(0, Math.max(2, Math.floor(lines.length / 3))).join('\n') || '原活动目标片段',
+      original: excerpts.goals,
       optimized: `【全班共同目标】紧扣《${input.title || '本节活动'}》原有主题，让普通幼儿与特殊需要幼儿都在安全有序中完成体验。\n【年龄与分层支架】${ageProfile.lessonFocusNote}${hasAggression ? '\n【安全约定前置】活动前用 30 秒看“手放自己腿上 / 要玩指一指”2 张大图卡，明确不动手推人的规则边界。' : ''}`,
       scaffolds: [ageProfile.instructionStepText, '口头表达与动作/指认表达同等肯定'],
       ruralMaterials: '用废旧快递硬纸壳剪出 A5 大图卡，黑笔加红黄涂色手绘规则图示，零采购费。',
@@ -390,34 +416,37 @@ export function runLessonOffline(
     },
     {
       title: '2. 导入与操作环节（保留原骨架 + 特需防护）',
-      original:
-        lines.slice(Math.max(2, Math.floor(lines.length / 3)), Math.max(4, Math.floor((lines.length * 2) / 3))).join('\n') ||
-        '原导入与操作环节片段',
-      optimized: `${ageStepGuidance}\n${
-        hasSmallParts
-          ? '【防误吞材料替换】把小塑料纽扣换成“大号防误吞触觉板 / 大瓶盖（≥4cm）”，手眼触觉同时学。'
-          : '【操作门槛微调】保留原有玩法主线，把道具加大加粗便于抓握，动作慢的孩子只需完成基础步骤即可过关。'
-      }${aggressionMaterialsNote ? `\n${aggressionMaterialsNote}` : ''}`,
+      original: excerpts.process,
+      optimized: [
+        ageStepGuidance,
+        hasLoudSound && '【降噪与轻音替代】先用丝巾无声示范节拍，再轻拍手或轻摇沙锤，暂停响亮的铃鼓敲打。孩子可在座位上挥丝巾、跟同伴做动作或先旁听，不要求公开登台。',
+        hasWriting && '【精细动作】用粗笔在大格纸上轻画短线，先用手指描画，手累就停。',
+        hasSmallParts && '【防误吞材料替换】把小塑料纽扣换成大号触觉板或大瓶盖（≥4cm）。',
+        !hasSmallParts && !hasLoudSound && !hasWriting && '保留原有玩法，把道具加大加粗便于抓握，动作慢的孩子可先完成基础步骤。',
+        aggressionMaterialsNote
+      ].filter(Boolean).join('\n'),
       scaffolds: [
         `集中听讲 ≤${ageProfile.maxListenMinutes} 分钟`,
         hasAggression ? '一人一份材料隔离防争抢' : '同伴小帮手自然示范'
       ],
-      ruralMaterials: hasSmallParts
+      ruralMaterials: hasLoudSound ? '干净丝巾、软布条、密封轻音沙锤。' : hasWriting ? '粗笔、大格纸。' : hasSmallParts
         ? `可用《${moldMeta.name}》或直径≥4cm 的大瓶盖/大纸杯应急替代。`
-        : '用旧布条、大塑料瓶、硬纸板或模块三生成的《' + moldMeta.name + '》做大握柄道具。',
+        : '用旧布条、大塑料瓶、硬纸板或玩教具小工坊配套的《' + moldMeta.name + '》做大握柄道具。',
       emergencyTip: hasAggression
         ? '发现眼神紧盯同伴、握拳要抢推时，立刻上前温和隔开半步，递上“轮流玩”卡片或带到安静软垫捏软垫宣泄 30 秒，绝不当众大声训斥。'
         : '若出现坐不住离座，轻声请他做“发道具小助手”，动一动再回到座位。'
     },
     {
       title: '3. 规则过渡与结束评价（温和安抚收尾）',
-      original: lines.slice(Math.max(4, Math.floor((lines.length * 2) / 3))).join('\n') || '原结束与评价片段',
-      optimized: `【温和切换信号】用轻摇沙锤或手势倒计时（3-2-1）代替刺耳口哨或突然催促，提前 1 分钟预告“马上收拾啦”。\n【去竞速包容评价】取消“最快冠军/落后重排”，改为表扬“守规则不推挤、仔细尝试、愿意分享材料”，让每位孩子体面结束活动。`,
+      original: excerpts.ending,
+      optimized: '用手势倒计时，提前 1 分钟预告收拾。' + (hasLoudSound ? '允许幼儿在原位挥丝巾回应，肯定每种参与方式。' : '肯定仔细尝试和主动分享。'),
       scaffolds: ['提前 1–2 分钟过渡预告', '教室角落常备 1㎡ 软垫冷静角'],
       ruralMaterials: '矿泉水瓶装少量绿豆做柔和沙锤；旧棉垫加手绘情绪小卡布置冷静角。',
       emergencyTip: hasAggression
         ? '结束收拾若因舍不得玩具发脾气，让他当“最后收好道具的小班长”，用任务感顺势平复情绪。'
-        : '声音敏感幼儿捂耳时先陪到安静角深呼吸 1 分钟，不强迫齐声喊口号。'
+        : hasLoudSound
+          ? '幼儿觉得声音太响时，先停下敲击并降低音量，允许他在座位上挥丝巾或看图参与。'
+          : '活动切换前先用图片或手势预告，给幼儿一点准备时间。'
     }
   ];
 
@@ -430,17 +459,9 @@ export function runLessonOffline(
   };
   const clamp = (n: number) => Math.max(1.5, Math.min(4.8, Number((n + ageProfile.radarBias).toFixed(1))));
 
-  const structuredSummary: StructuredSupportBlocks = {
-    labels: ['原教案亮点与风险', '班内需要调整的地方', '明天进班先改这 1 件事', '家园同步小建议'],
-    behavior: `${strengths[0]} 但按${ageProfile.classLabel}看，主要风险在：${weaknesses[0]?.risk ?? '部分环节节奏偏快、缺视觉与安全缓冲'}。`,
-    support: hasAggression
-      ? `针对情绪冲动/推打倾向，重点需要“一人一份材料边界 + 安全座位间距 + 不动手替代卡”。`
-      : `针对${ageProfile.classLabel}需要支持的孩子，重点需要缩短集中听讲到 ${ageProfile.maxListenMinutes} 分钟内，并补上大图卡和多感官操作材料。`,
-    firstAction: hasAggression
-      ? '明早上课前先把操作材料分装成“一人一小碗/一盘”，把易冲动孩子安排在老师斜前方且留出伸手安全距离。'
-      : `明天导入前用硬纸板画 2 张步骤大图卡，集中讲解压缩在 ${ageProfile.maxListenMinutes} 分钟以内，讲完立刻让孩子动手摸一摸。`,
-    parentTip: `可以这样跟家长聊：“今天课上咱们用大道具和图片带孩子一起玩，家里也可以多陪孩子练习‘先等一下、用嘴说不用手推’，${ageProfile.parentToneTip}”`
-  };
+  const structuredSummary = buildLessonStructuredSummary({
+    ageGroup: input.ageGroup, strengths, weaknesses, optimizedSections, specialNeedsNote: needsStr
+  });
 
   const prepChecklist: LessonOutput['prepChecklist'] = [
     {
@@ -459,7 +480,7 @@ export function runLessonOffline(
     },
     {
       id: 'prep-3',
-      text: '在教室一角铺好旧棉垫并放上酸奶瓶小沙锤，留好温和切换与安静降温区',
+      text: hasLoudSound ? '备好丝巾与轻音沙锤，预留远离声源的座位' : '在教室一角铺好软垫，留出安静休息区',
       done: false
     }
   ];
@@ -601,11 +622,14 @@ export function runObservationOffline(
 
   // Differentiated Daily vs Play behavioral analysis
   const hasEyeAvoidance = /不敢直视|不直视|不看人|回避眼神|眼神躲|低着头|很少抬头|看都不看/.test(allSignals);
-  const hasRareResponse = /偶尔回应|很少回应|叫名字.*不|呼名.*不|不答应|不理/.test(allSignals);
+  const hasRareResponse = /偶尔回应|很少回应|叫(?:他|她)?名字.*(?:不|没)|呼名|不答应|不理/.test(allSignals);
   const hasStandingStill = /站在那|站着不动|发呆|旁观|不动|不参与/.test(allSignals);
   const hasMealIssue = /挑食|拒食|不吃|含饭|吐出来|勺子|进餐|吃饭/.test(allSignals);
   const hasNapIssue = /午睡|不睡|睡觉|失眠|被子|哭闹.*睡/.test(allSignals);
-  const hasAggression = /推了|推人|打人|咬人|抢|暴力|摔|攻击/.test(allSignals);
+  const hasAggression = aggressionPattern.test(allSignals);
+  const hasWriting = writingPattern.test(allSignals);
+  const hasSoundSensitivity = soundPattern.test(allSignals);
+  const hasWritingPressure = /逼|催|强迫|要求|必须|每天.*写/.test(cleanedText);
 
   let partenStage = {
     stageName:
@@ -685,7 +709,7 @@ export function runObservationOffline(
     social: calcScore(/独自|推了|推人|打人|抢|不看人|没有抬头|不敢直视|不直视|回避眼神|站着不动|不合群/g, 3.8),
     emotion: calcScore(/大哭|哭闹|尖叫|捂耳|扔|崩溃|推开|发脾气|急得|暴力|不睡/g, 3.9),
     cognition: calcScore(/坐不住|走神|反复排列|转轮子|混淆|不动/g, 4.0),
-    sensory: calcScore(/捂耳|噪音|喇叭|平衡|摔|抓握无力|捏不住|撕破|敏感|挑食|拒食|含饭/g, 3.9)
+    sensory: calcScore(/捂耳|噪音|喇叭|平衡|摔|握笔用力|戳破纸|撕本|怕大声|抓握无力|捏不住|撕破|敏感|挑食|拒食|含饭/g, 3.9)
   };
 
   const highRiskHits = (frameworkData.highRiskKeywords as string[]).filter((k) =>
@@ -791,18 +815,45 @@ export function runObservationOffline(
     dailyCare: dailyCareAction
   };
 
-  const scenePhrase =
-    sceneCategory === 'daily' ? `今天在班上「${input.playZone}」的时候` : `今天在${input.playZone}活动时`;
-
-  const parentScript = `${alias}妈妈/爸爸您好！${scenePhrase}我特别留心到，${alias}其实很安静细心，对熟悉的环境和老师也有信任感，这是很好的基础。不过对照咱们${ageProfile.classLabel}的日常节奏，我也观察到${
-    hasEyeAvoidance || hasRareResponse
-      ? '在打招呼或叫名字时，他不太习惯看着大人眼睛回应，有时需要多叫两声才轻轻点头'
-      : hasMealIssue
-        ? '他在吃某些质地的饭菜时有点小心挑剔，需要循序渐进适应'
-        : hasAggression
-          ? '他一着急或者被小伙伴拿走东西时，还不太会用话语商量，容易直接伸手推'
-          : '在人多或换活动的时候他有点紧张放不开'
-  }。这周在班里我会蹲下来顺着他的节奏、用大图片卡慢慢搭桥；${ageProfile.parentToneTip}`;
+  const scenePhrase = '今天在' + input.playZone + '时';
+  let focus = '参与活动的节奏';
+  let atSchool = '提前预告下一步，给孩子留出准备时间';
+  let atHome = '开始前先说一声要做什么，让孩子自己选第一步。';
+  if (hasWriting) {
+    focus = '握笔时的用力和手部疲劳';
+    atSchool = '换粗笔和大格纸，先用手指描线，握笔时轻轻画一笔就休息';
+    atHome = hasWritingPressure || /写数字/.test(cleanedText)
+      ? '先不催写数字，陪孩子用手指在桌上描一描，愿意试一笔就夸他。'
+      : '把笔换粗一些，陪孩子轻轻画一小段，手累了就放下笔。';
+  } else if (hasMealIssue) {
+    focus = '孩子对食物口感的接受程度';
+    atSchool = '把新菜和熟悉的主食分开放，先给一小份';
+    atHome = '把新食物放在平时爱吃的菜旁边，闻闻、碰碰都可以，不催着吃完。';
+  } else if (hasSoundSensitivity) {
+    focus = '声音大小对参与的影响';
+    atSchool = '降低音量，允许孩子离声源远一些，用动作参与';
+    atHome = '先把音量调低，孩子捂耳就暂停，等他愿意了再继续。';
+  } else if (hasEyeAvoidance || hasRareResponse) {
+    focus = '叫名字后孩子需要多久才能回应';
+    atSchool = '走近轻声叫一次名字，等几秒，点头或转身也算回应';
+    atHome = '叫一次名字就等一等，孩子有回应就接着聊，不催他看着大人的眼睛。';
+  } else if (hasAggression) {
+    focus = '和同伴轮流时如何表达需要';
+    atSchool = '先稳住现场，再示范说“我也想玩，能轮到我吗？”';
+    atHome = '拿一件玩具轮流玩，陪孩子练习说“我也想试试”。';
+  } else if (hasNapIssue) {
+    focus = '午睡前的过渡';
+    atSchool = '拉上半扇窗帘，提前提醒孩子准备午睡';
+    atHome = '睡前把灯调暗，和孩子做熟悉的安静小游戏。';
+  }
+  if (hasWriting || hasSoundSensitivity) iepPlan.zonePlay = atSchool + '。';
+  const ageAction = {
+    '3-4': '小班孩子点头、指一指就可以，先陪他做一步。',
+    '4-5': '中班可以让孩子在两个做法里选一个，再一起试。',
+    '5-6': '大班可以请孩子说说哪一步最难，一起商量下次怎么做。'
+  }[input.ageGroup];
+  const parentScript = alias + '家长您好！' + scenePhrase + '，我特别留意了' + focus + '。在园里我们会' + atSchool + '。回家可以这样试试，' + atHome + ageAction;
+  const grandparentScript = '阿公阿婆，今天' + alias + '在' + input.playZone + '时，咱们留意一下' + focus + '。在家' + atHome;
 
   const structuredSummary: StructuredSupportBlocks = {
     labels: ['孩子表现', '可能需要的支持', '班级可以先做的一件事', '家园沟通建议'],
@@ -816,16 +867,6 @@ export function runObservationOffline(
         : iepPlan.zonePlay,
     parentTip: parentScript
   };
-
-  const grandparentScript = `阿公/阿婆您好呀！今天${alias}在班里挺听话的，对熟悉的环境也很安心。就是${
-    hasEyeAvoidance || hasRareResponse
-      ? '早上刚来见到人有点害羞，不太好意思看着大人眼睛打招呼'
-      : hasMealIssue
-        ? '吃饭时对有汤汁的小青菜还有点挑，自己拿小勺也容易洒出来'
-        : hasAggression
-          ? '跟小伙伴玩的时候一着急还不会用嘴商量，容易直接伸手推'
-          : '人多热闹的时候有点紧张'
-  }。咱不着急哈，明天我在园里用大图片卡慢慢带着他练；您回家接娃路上别批评他，多夸一句“今天自己进班真棒”，在家吃饭玩耍时多等他 3 秒慢慢说就行啦！`;
 
   const checklistSteps: ObservationOutput['checklistSteps'] = [
     {
@@ -945,7 +986,7 @@ export function runToy3DOffline(
       educationalValue: cleanValue,
       inclusivePlaySteps: catalogItem.inclusivePlaySteps,
       ruralAdaptationTips: catalogItem.ruralAdaptationTips,
-      recommendedParams: params,
+      recommendedParams: cadResult.params,
       cadResult,
       ragCitations: citations,
       ethicsLog: l1,

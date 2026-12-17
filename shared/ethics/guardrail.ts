@@ -178,7 +178,7 @@ export function enforceLessonEthics(output: LessonOutput): LessonOutput {
     })),
     ethicsLog: logs,
     disclaimer:
-      '【融合备课伦理提示】教案优化坚持通用学习设计（UDL）与去标签包容视角，不贴医疗诊断标签，支持教师根据本班实际进一步人工修订。',
+      '【融合备课伦理提示】教案优化坚持分层参与支持与去标签包容视角，不贴医疗诊断标签，支持教师根据本班实际进一步人工修订。',
     prepChecklist: output.prepChecklist?.map((step) => ({
       ...step,
       text: clean(step.text)

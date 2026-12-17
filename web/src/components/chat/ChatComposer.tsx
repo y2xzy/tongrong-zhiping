@@ -34,9 +34,9 @@ interface ChatComposerProps {
 }
 
 const MODE_LABELS: Record<Exclude<ChatIntent, 'auto'>, string> = {
-  'observation-tracker': '指定：观察记录评估',
-  'lesson-optimizer': '指定：教案微调',
-  'toy-3d-studio': '指定：3D 玩教具图纸'
+  'observation-tracker': '当前模式：观察评估',
+  'lesson-optimizer': '当前模式：教案微调',
+  'toy-3d-studio': '当前模式：3D 玩教具图纸'
 };
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
@@ -288,7 +288,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         placeholder={
           compact
             ? '继续提问或补充细节，例如：跟爷爷奶奶怎么口头沟通？把材料换成椰壳和瓶盖…'
-            : '不知道从哪里开始？可以直接写一段今天孩子入园、进餐、午睡或游戏时的表现，或拖入 / 粘贴教案照片与 Word 文档…'
+            : '不知道从哪里开始？可以粘贴一段今天的游戏观察记录。'
         }
         className="w-full resize-none border-0 bg-transparent px-1 py-1 text-[16px] leading-relaxed text-[#1C2B25] placeholder:text-[#72827B] focus:outline-none"
       />
@@ -308,13 +308,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         onChange={handleDocUpload}
       />
 
-      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[rgba(28,43,37,0.08)] pt-2.5">
-        <div className="relative flex flex-wrap items-center gap-1.5">
+      <div className="mt-2.5 flex flex-wrap items-end justify-between gap-2 border-t border-[rgba(28,43,37,0.08)] pt-2.5">
+        <div className="relative flex min-w-0 flex-1 flex-wrap items-center gap-1 sm:gap-1.5">
           <button
             type="button"
             disabled={busyUpload}
             onClick={() => photoInputRef.current?.click()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13.5px] font-medium text-[#1C2B25] transition-colors hover:bg-[#EAE4D7]"
+            className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-[#F5F1E7] px-2 text-[12px] font-medium text-[#1C2B25] transition-colors hover:bg-[#EAE4D7] sm:min-h-[38px] sm:gap-1.5 sm:px-3 sm:text-[13.5px]"
           >
             <Camera className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
             <span>拍照/选图</span>
@@ -324,7 +324,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             type="button"
             disabled={busyUpload}
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13.5px] font-medium text-[#1C2B25] transition-colors hover:bg-[#EAE4D7]"
+            className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-[#F5F1E7] px-2 text-[12px] font-medium text-[#1C2B25] transition-colors hover:bg-[#EAE4D7] sm:min-h-[38px] sm:gap-1.5 sm:px-3 sm:text-[13.5px]"
           >
             <Upload className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
             <span>导 Word</span>
@@ -335,7 +335,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               type="button"
               onClick={toggleListening}
               aria-pressed={listening}
-              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
+              className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium transition-colors sm:min-h-[38px] sm:gap-1.5 sm:px-3 sm:text-[13.5px] ${
                 listening ? 'bg-[#C96432] text-white' : 'bg-[#F5F1E7] text-[#1C2B25] hover:bg-[#EAE4D7]'
               }`}
             >
@@ -350,10 +350,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 type="button"
                 aria-expanded={sampleMenuOpen}
                 onClick={() => setSampleMenuOpen((v) => !v)}
-                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13.5px] font-medium text-[#367699] hover:bg-[#EAF3F7]"
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-[rgba(28,43,37,0.12)] bg-white px-2 text-[12px] font-medium text-[#367699] hover:bg-[#EAF3F7] sm:min-h-[38px] sm:px-3 sm:text-[13.5px]"
               >
                 <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>试个例子</span>
+                <span>示例记录</span>
                 <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
 
@@ -389,11 +389,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           )}
         </div>
 
-        <div className="flex items-center gap-2 ml-auto">
-          <span className="hidden sm:inline-block rounded-lg bg-[#F5F1E7] px-2.5 py-1.5 text-[12.5px] font-medium text-[#53635C]">
-            当前：{ageLabel}
-          </span>
-
+        <div className="ml-auto flex shrink-0 items-center gap-2">
           <button
             type="button"
             disabled={sending || busyUpload || (!value.trim() && !photoDataUrl)}

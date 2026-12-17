@@ -25,6 +25,7 @@ import type {
 } from '../types';
 import { repairAndParseJson } from './jsonRepair';
 import {
+  aggressionPattern,
   buildLessonStructuredSummary,
   buildObservationStructuredSummary,
   getSceneCategory,
@@ -41,15 +42,14 @@ export interface RunChatTurnOptions {
   signal?: AbortSignal;
 }
 
-const ALL_FOCUS_TAGS = frameworkData.lessonNeedsFocusOptions as string[];
-
 const NAME_STOPWORDS = new Set([
+  '名字', '姓名', '男孩', '女孩', '小朋友', '小男孩', '小女孩', '孩子', '幼儿', '同学', '老师', '家长', '阿公', '阿婆', '大家', '有人', '别人',
   '今天', '上午', '下午', '中午', '早上', '晚上', '入园', '进餐', '午睡', '游戏',
   '活动', '集体', '老师', '教师', '家长', '爸爸', '妈妈', '爷爷', '奶奶', '外婆',
   '外公', '孩子', '幼儿', '宝宝', '同学', '大家', '同伴', '朋友', '小朋', '我们',
   '他们', '这里', '建构', '角色', '美工', '户外', '绘本', '生活', '平时', '有时',
   '经常', '突然', '观察', '记录', '发现', '表现', '情况', '如果', '但是', '因为',
-  '所以', '问好', '吃饭', '说话'
+  '小班', '大班', '小组', '小手', '小声', '小孩', '小心', '小伙伴', '叫名字', '叫姓名', '叫他', '叫她', '叫了', '常常', '慢慢', '刚刚', '看看', '听听', '所以', '问好', '吃饭', '说话'
 ]);
 
 function isValidExtractedName(candidate: string): boolean {
@@ -71,6 +71,14 @@ export function inferChildAlias(text: string, explicitHint?: string): string {
     return labelMatch[1].trim();
   }
 
+  const calledNameMatch = text.match(/(?:叫|名字叫|名叫)\s*([\u4e00-\u9fa5]{2,3}?)(?=握笔|写数字|不|没|在|很|总|常|今天|昨天|[，。、\s]|$)/);
+  if (calledNameMatch?.[1] && isValidExtractedName(calledNameMatch[1])) return calledNameMatch[1];
+
+  const nickRe = /(?:^|[，。、\s：:跟给对和叫看向把班的岁是])(([\u4e00-\u9fa5])\2|[小阿大][\u4e00-\u9fa5]{1,2}?)(?=小朋友|同学|握笔|写数字|撕本|入园|今天|昨天|听到|[打说问叫哭笑在把没不正很常总又偷拿坐站看吃睡一，。\s]|$)/gm;
+  for (const match of text.matchAll(nickRe)) {
+    if (isValidExtractedName(match[1])) return match[1];
+  }
+
   const ageNameRe =
     /(?:[3456三四五六]岁半?(?:的)?|[小中大]班(?:的)?)\s*([\u4e00-\u9fa5A-Za-z]{2,3}?)(?=(?:小朋友|同学|宝宝|在|去|从|把|没|不|很|正|又|总|老|常|突然|今|昨|早|午|哭|笑|坐|站|看|吃|睡|打|推|[，。、\s]|$))/;
   const ageMatch = text.match(ageNameRe);
@@ -84,15 +92,8 @@ export function inferChildAlias(text: string, explicitHint?: string): string {
     return suffixMatch[1];
   }
 
-  const nickRe =
-    /(?:^|[，。\s：:跟给对和叫看向把])(([\u4e00-\u9fa5])\2|小[\u4e00-\u9fa5]{1,2}|大[\u4e00-\u9fa5]{1,2}|阿[\u4e00-\u9fa5]{1,2})(?=[打说问叫哭笑在把没不正很常总又偷拿坐站看吃睡一，。\s]|$)/m;
-  const nickMatch = text.match(nickRe);
-  if (nickMatch?.[1] && isValidExtractedName(nickMatch[1])) {
-    return nickMatch[1];
-  }
-
   const prepNameRe =
-    /(?:观察|跟|给|对|叫|看看)\s*([\u4e00-\u9fa5]{2,3}?)(?=(?:打招呼|说话|做评估|在|玩|哭|笑|吃|睡|不|总|一直|今天|[，。、\s]|$))/;
+    /(?:观察|跟|给|对|看看)\s*([\u4e00-\u9fa5]{2,3}?)(?=(?:打招呼|说话|做评估|在|玩|哭|笑|吃|睡|不|总|一直|今天|[，。、\s]|$))/;
   const prepMatch = text.match(prepNameRe);
   if (prepMatch?.[1] && isValidExtractedName(prepMatch[1])) {
     return prepMatch[1];
@@ -140,13 +141,15 @@ function extractTitle(text: string, fallback: string): string {
 function inferLessonFocus(text: string, specialNeedsNote?: string): string[] {
   const combined = `${text} ${specialNeedsNote || ''}`;
   const tags: string[] = [];
-  if (/暴力|打人|推人|推打|咬人|攻击|抢夺|发脾气|摔/.test(combined)) tags.push('情绪冲动或推打冲突保护');
+  if (aggressionPattern.test(combined)) tags.push('情绪冲动或推打冲突保护');
   if (/说话|开口|语言|回答|表达/.test(combined)) tags.push('语言表达较慢/少开口');
   if (/坐不住|走神|10分钟|注意力|好动/.test(combined)) tags.push('注意力易分散/坐不住');
-  if (/哨声|哭|捂耳|敏感|噪音|怕碰/.test(combined)) tags.push('声音或触觉感官敏感');
-  if (/纽扣|抓握|跳|撕|捏|平衡/.test(combined)) tags.push('手部精细抓握或大动作较弱');
-  if (/抢|推|排队|合作|退缩|冲突/.test(combined)) tags.push('社交互动退缩/易冲突');
-  return tags.length > 0 ? tags.slice(0, 3) : ALL_FOCUS_TAGS.slice(0, 2);
+  if (/听觉敏感|怕大声|铃鼓|敲打|哨声|哭|捂耳|敏感|噪音|怕碰/.test(combined)) tags.push('声音或触觉感官敏感');
+  if (/纽扣|抓握|握笔|戳破纸|撕本|写数字|跳|撕|捏|平衡/.test(combined)) tags.push('手部精细抓握或大动作较弱');
+  if (aggressionPattern.test(combined) || /排队|合作|退缩|冲突/.test(combined)) tags.push('社交互动退缩/易冲突');
+  const note = specialNeedsNote?.trim();
+  if (note && !tags.includes(note)) tags.push(note);
+  return tags;
 }
 
 function inferObsTags(text: string): string[] {
@@ -154,11 +157,11 @@ function inferObsTags(text: string): string[] {
   const hits = allByDomain.filter((tag) => {
     if (tag.includes('说话') && /说话|开口|不言/.test(text)) return true;
     if (tag.includes('呼名') || tag.includes('抬头')) return /名字|抬头|不理|直视|眼神|回应/.test(text);
-    if (tag.includes('推人') && /推|抢|打/.test(text)) return true;
+    if (tag.includes('推人') && aggressionPattern.test(text)) return true;
     if (tag.includes('排列') && /排|反复|轮子/.test(text)) return true;
-    if (tag.includes('噪音') && /噪音|喇叭|捂耳|哨/.test(text)) return true;
+    if (tag.includes('噪音') && /听觉敏感|怕大声|噪音|喇叭|捂耳|哨/.test(text)) return true;
     if (tag.includes('排队') && /排队|过渡|换活动/.test(text)) return true;
-    if (tag.includes('抓握') && /捏|握|撕|剪|勺子/.test(text)) return true;
+    if (tag.includes('抓握') && /捏|握|撕|剪|勺子|戳破纸|写数字/.test(text)) return true;
     if (tag.includes('平衡') && /平衡|摔|绊倒/.test(text)) return true;
     if (tag.includes('走神') && /坐不住|走神|跑/.test(text)) return true;
     return false;
@@ -170,6 +173,7 @@ export type ResolvedAction =
   | { kind: 'run-fresh'; module: 'lesson-optimizer' | 'observation-tracker' | 'toy-3d-studio' }
   | { kind: 'handoff-toy' }
   | { kind: 'handoff-companion-lesson' }
+  | { kind: 'contextual-follow-up' }
   | { kind: 'refine-artifact' }
   | { kind: 'clarify' };
 
@@ -183,6 +187,21 @@ export function detectIntent(
   const coreText = text
     .replace(/^(?:你好|您好|老师好|请问|麻烦问下|麻烦|打扰一下|嗨|哈喽)[，,、！!。\s]*/i, '')
     .trim();
+
+  if (activeArtifact && preferredIntent === 'auto' && !allowCompanionLesson) {
+    if (/观察对象[：:]|新观察记录|重新评估|重新观察/.test(coreText)) {
+      return { kind: 'run-fresh', module: 'observation-tracker' };
+    }
+    if (/活动目标[：:]|活动过程[：:]|新教案[：:]/.test(coreText)) {
+      return { kind: 'run-fresh', module: 'lesson-optimizer' };
+    }
+    const edit = /改成|改为|修改|调整(?:画布|方案|参数|尺寸|教案)|重写|重新生成|重新做|改画布|改教案|改方案|换成|缩短|简化|加厚/.test(coreText);
+    const generate = /(?:生成|设计|制作|帮我出).*(?:活动|教案|方案|教具|图纸)/.test(coreText);
+    if (!edit && !generate && /怎么|如何|为什么|能否|可以吗|安抚话术|现场.*句|当场.*说|[？?]$/.test(coreText)) {
+      return { kind: 'contextual-follow-up' };
+    }
+    if (edit && /画布|方案|参数|尺寸|话术|重新生成/.test(coreText)) return { kind: 'refine-artifact' };
+  }
 
   if (
     allowCompanionLesson ||
@@ -303,7 +322,7 @@ function summarizeFreshReply(output: CanvasArtifact): {
     return {
       replyText,
       followUps: output.needsMoreInfo
-        ? ['加载《认识红色和黄色》+ 冲动倾向幼儿试试']
+        ? ['加载《认识红色和黄色》+ 推打同伴支持示例']
         : [
             `按这节课出「${mold?.name ?? '配套 3D 玩教具'}」图纸`,
             '把材料全换成海南农村零成本随手物品',
@@ -493,12 +512,13 @@ async function runRefinementTurn(
             const cleanTip = p.ruralAdaptationTips
               ? sanitizeTextAndLog(p.ruralAdaptationTips).sanitized
               : active.ruralAdaptationTips;
+            const cadResult = generateToyCAD(active.moldId, nextParams, options.llmConfig.printerBedMm || 200);
             updated = {
               ...active,
               modeUsed: 'live',
-              recommendedParams: nextParams,
+              recommendedParams: cadResult.params,
               ruralAdaptationTips: cleanTip,
-              cadResult: generateToyCAD(active.moldId, nextParams, options.llmConfig.printerBedMm || 200)
+              cadResult
             };
           }
         }
@@ -621,14 +641,15 @@ async function runRefinementTurn(
     if (/大|小班|防吞|厚|加粗/.test(msg)) {
       const nextParams = {
         ...active.recommendedParams,
-        widthMm: Math.min(200, active.recommendedParams.widthMm + 20),
+        widthMm: Math.min(options.llmConfig.printerBedMm || 200, active.recommendedParams.widthMm + 20),
         featureSizeMm: Math.max(42, active.recommendedParams.featureSizeMm + 6),
         thicknessMm: Math.max(9, active.recommendedParams.thicknessMm + 1)
       };
+      const cadResult = generateToyCAD(active.moldId, nextParams, options.llmConfig.printerBedMm || 200);
       updated = {
         ...active,
-        recommendedParams: nextParams,
-        cadResult: generateToyCAD(active.moldId, nextParams, options.llmConfig.printerBedMm || 200)
+        recommendedParams: cadResult.params,
+        cadResult
       };
       replyText =
         '已经帮您切换成「小班防吞加厚加大款」，独立抓取件放大到 42 毫米以上，抓起来更省力，宝宝也更安全！';
@@ -658,6 +679,70 @@ async function runRefinementTurn(
     modeUsed: 'offline',
     structuredBlocks: updated.module !== 'toy-3d-studio' ? updated.structuredSummary : undefined
   };
+}
+
+async function runContextualFollowUp(
+  req: ChatTurnRequest,
+  options: RunChatTurnOptions
+): Promise<ChatTurnResponse> {
+  const active = req.activeArtifact!;
+  const msg = req.message.trim();
+  const stages: AgentStageEvent[] = [];
+  const rag = retrieveKnowledge({
+    text: msg,
+    ageGroup: 'ageGroup' in active && active.ageGroup ? active.ageGroup : req.ageGroupHint ?? '4-5',
+    customEntries: options.customKnowledge ?? [],
+    topK: 3
+  });
+
+  const compactArtifact = active.module === 'lesson-optimizer'
+    ? { module: active.module, lessonTitle: active.lessonTitle, ageGroup: active.ageGroup, optimizedSections: active.optimizedSections }
+    : active.module === 'observation-tracker'
+      ? { module: active.module, childAlias: active.childAlias, ageGroup: active.ageGroup, playZone: active.playZone, objectiveFacts: active.objectiveFacts, iepPlan: active.iepPlan, parentScript: active.parentScript }
+      : { module: active.module, toyName: active.toyName, inclusivePlaySteps: active.inclusivePlaySteps };
+
+  if (options.llmConfig.mode === 'live' && options.llmConfig.apiKey.trim()) {
+    const running: AgentStageEvent = { stage: 1, name: 'Stage 1 · 在线情境追问', status: 'running', summary: '正在结合当前成果与最近对话整理现场回应...' };
+    stages.push(running);
+    options.onStageEvent?.(running);
+    try {
+      const history = req.history.slice(-6).map((turn) => ({ role: turn.role, content: turn.content }));
+      const answer = await callChatCompletions(options.llmConfig, [
+        { role: 'system', content: '你是童融智评的一线融合教育伙伴。只需直接回答老师当前的现场带班追问，给出简短、自然、可当场说出口的话。参考当前成果和最近对话，不要修改或重写成果，不要输出医学诊断。' },
+        ...history,
+        { role: 'user', content: `【当前成果摘要】\n${JSON.stringify(compactArtifact)}\n【循证参考】\n${rag.map((item) => `${item.title}：${item.content}`).join('\n')}\n【老师当前追问】\n${msg}` }
+      ], { maxTokens: 1200, signal: options.signal, allowReasoningFallback: false });
+      const done: AgentStageEvent = { ...running, status: 'done', summary: `已结合当前成果与 ${history.length} 条近期对话作答` };
+      stages[0] = done;
+      options.onStageEvent?.(done);
+      return { replyText: sanitizeTextAndLog(answer).sanitized, resolvedModule: active.module, stages, followUps: [], modeUsed: 'live' };
+    } catch (error) {
+      if (options.signal?.aborted) throw error;
+      const failed: AgentStageEvent = { ...running, status: 'warn', summary: `在线追问失败，已切换简短本地回应：${error instanceof Error ? error.message : '未知错误'}` };
+      stages[0] = failed;
+      options.onStageEvent?.(failed);
+    }
+  }
+
+  const context = msg + JSON.stringify(compactArtifact);
+  let offlineReply = '“我陪着你，咱们先歇一会儿。”“你想先看一看，还是和我一起试一次？”';
+  if (/抢玩具|争抢|抢夺/.test(msg)) {
+    offlineReply = '“我知道你也想玩，老师陪你等一等。”“我们一起问问他，玩好了可以轮到我吗？”';
+  } else if (/阿婆|阿公|爷爷|奶奶/.test(msg) && active.module === 'observation-tracker' && active.grandparentScript) {
+    offlineReply = active.grandparentScript;
+  } else if (/上台|登台/.test(msg)) {
+    offlineReply = '“你可以先坐在这里看，也可以在座位上和我一起做动作。”“想加入时，拉拉我的手就好。”';
+  } else if (/教具|玩法|怎么玩/.test(msg) && active.module === 'toy-3d-studio') {
+    offlineReply = active.inclusivePlaySteps.slice(0, 2).join(' ');
+  } else if (/捂耳|听觉敏感|怕大声|铃鼓/.test(context)) {
+    offlineReply = '“声音有点响，我们先到安静的地方。”“你可以坐在我旁边挥丝巾，也可以先看看。”';
+  } else if (/握笔|写数字|戳破纸/.test(context)) {
+    offlineReply = '“手累了就放下笔，歇一会儿。”“我们先用手指在桌上画一画，好吗？”';
+  }
+  const done: AgentStageEvent = { stage: stages.length ? 2 : 1, name: '本地情境追问', status: 'done', summary: '已根据现场带班问题生成简短口语回应' };
+  stages.push(done);
+  options.onStageEvent?.(done);
+  return { replyText: offlineReply, resolvedModule: active.module, stages, followUps: [], modeUsed: 'offline' };
 }
 
 export async function runChatTurn(
@@ -730,7 +815,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
           stages,
           followUps: [
             '加载「入园问好不直视（日常）」观察示例',
-            '加载《认识红色和黄色》+ 冲动倾向幼儿试试',
+            '加载《认识红色和黄色》+ 推打同伴支持示例',
             '直接看看防误吞 3D 玩教具图纸'
           ],
           modeUsed: 'live'
@@ -742,7 +827,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
           stage: 1,
           name: 'Stage 1 · 在线对话降级提示',
           status: 'warn',
-          summary: `${reason}，已自动切回园本离线参考问答`
+          summary: `${reason}，已自动切回离线园本知识参考`
         };
         stages.push(warn1);
         options.onStageEvent?.(warn1);
@@ -753,7 +838,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
     if (stages.length === 0) {
       const doneOffline: AgentStageEvent = {
         stage: 1,
-        name: 'Stage 1 · 园本离线响应',
+        name: 'Stage 1 · 离线园本知识参考',
         status: 'done',
         summary: '已识别您的咨询重点并给出大白话指引'
       };
@@ -767,7 +852,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
       stages,
       followUps: [
         '加载「入园问好不直视（日常）」观察示例',
-        '加载《认识红色和黄色》+ 冲动倾向幼儿试试',
+        '加载《认识红色和黄色》+ 推打同伴支持示例',
         '直接看看防误吞 3D 玩教具图纸'
       ],
       modeUsed: 'offline'
@@ -846,6 +931,10 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
 
   if (action.kind === 'refine-artifact' && req.activeArtifact) {
     return runRefinementTurn(req, options);
+  }
+
+  if (action.kind === 'contextual-follow-up' && req.activeArtifact) {
+    return runContextualFollowUp(req, options);
   }
 
   const targetModule = action.kind === 'run-fresh' ? action.module : 'lesson-optimizer';

@@ -30,6 +30,7 @@ import { exportQuickSummaryToWord } from '../../lib/exporters';
 import { BrandMark } from '../common/BrandMark';
 import {
   CoconutLeafCorner,
+  GentleWaveFooter,
   LessonClipboardIcon,
   NotebookSketchIcon,
   WoodToyBlockIcon
@@ -43,7 +44,10 @@ interface ChatWorkspaceProps {
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
   hasArtifactOpen: boolean;
-  onShowArtifact: (artifact: CanvasArtifact) => void;
+  onShowArtifact: (artifact: CanvasArtifact, messageId?: string) => void;
+  isMessageSaved: (message: ChatMessage) => boolean;
+  isObservationSaved: (obs: import('@shared/types').ObservationOutput) => boolean;
+  onSaveObservationArchive: (obs: import('@shared/types').ObservationOutput) => void;
   sending: boolean;
   sendingIntent: ChatIntent;
   liveStages: AgentStageEvent[];
@@ -61,8 +65,8 @@ interface ChatWorkspaceProps {
   onOpenArchiveView: () => void;
   onOpenSavedPlansView: () => void;
   onQuickOpen3D: () => void;
-  onStopGeneration: () => void;
   onRetryLastMessage: () => void;
+  onStopGeneration: () => void;
   onSaveToClassPlans: (msg: ChatMessage) => void;
   onToast: (msg: string) => void;
   onSendMessage: (opts: {
@@ -84,26 +88,23 @@ const HOME_CARDS = [
     desc: '记录孩子今天的表现，帮您发现需要支持的地方',
     actionLabel: '开始评估',
     icon: NotebookSketchIcon,
-    topRule: 'border-t-[#2B6E57]',
-    iconTint: 'text-[#2B6E57] bg-[#E5F2EC]'
+    iconTint: 'text-[#2B6E57]'
   },
   {
     id: 'lesson-entry' as const,
     title: '生成支持建议',
-    desc: '放入原教案或结合观察，调整适合班级的活动',
-    actionLabel: '调整活动',
+    desc: '根据评估结果，调整班级活动',
+    actionLabel: '生成活动建议',
     icon: LessonClipboardIcon,
-    topRule: 'border-t-[#C96432]',
-    iconTint: 'text-[#C96432] bg-[#FCF0E8]'
+    iconTint: 'text-[#2B6E57]'
   },
   {
     id: 'toy-entry' as const,
     title: '获取 3D 玩教具图纸',
-    desc: '生成防误吞 3D 打印图纸，配套班级游戏活动',
+    desc: '生成适合孩子的 3D 打印玩教具',
     actionLabel: '进入小工坊',
     icon: WoodToyBlockIcon,
-    topRule: 'border-t-[#367699]',
-    iconTint: 'text-[#367699] bg-[#EAF3F7]'
+    iconTint: 'text-[#2B6E57]'
   }
 ];
 
@@ -149,12 +150,22 @@ function getLoadingStatusText(intent: ChatIntent): string {
   return '正在结合儿童发展参考为您整理…';
 }
 
+function getCoreReply(text: string): string {
+  const clean = text.replace(/```[\s\S]*?```/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return text;
+  const sentences = clean.match(/[^。！？!?；;]+[。！？!?；;]?/g) ?? [clean];
+  return sentences.slice(0, 4).join('').trim();
+}
+
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   session,
   sidebarOpen,
   onOpenSidebar,
   hasArtifactOpen,
   onShowArtifact,
+  isMessageSaved,
+  isObservationSaved,
+  onSaveObservationArchive,
   sending,
   sendingIntent,
   liveStages,
@@ -183,6 +194,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const isEmpty = session.messages.length === 0;
 
   useEffect(() => {
+    setIntent('auto');
     if (wizardPrefill) {
       setWizardMode(wizardPrefill.mode);
     } else {
@@ -219,7 +231,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
     try {
       await navigator.clipboard.writeText(txt);
       setCopiedMsgId(msg.id);
-      onToast('建议已复制到剪贴板');
+      onToast('已复制到剪贴板，可直接粘贴到微信或 Word');
       setTimeout(() => setCopiedMsgId(null), 1800);
     } catch {
       setCopiedMsgId(null);
@@ -249,11 +261,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       return;
     }
     if (chipText.includes('《认识红色和黄色》')) {
+      onChangeDefaultAgeGroup('3-4');
       onSendMessage({
         text: '活动名称：小班科学《认识红色和黄色》\n活动目标：1.认识红色和黄色并大声说出名字；2.按颜色分塑料小纽扣。\n活动准备：小塑料纽扣若干盒（每桌一盒）。\n活动过程：讲解色卡10分钟，要求安静坐好回答；分组自己抓纽扣分类；表扬最快最响的小朋友。',
         intent: 'lesson-optimizer',
         ageGroup: '3-4',
-        specialNeedsNote: '情绪冲动或容易推打同伴（暴力倾向保护）'
+        specialNeedsNote: /推打|攻击|抢夺/.test(chipText) ? '容易推打同伴' : undefined
       });
       return;
     }
@@ -318,7 +331,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           {session.activeArtifact && !hasArtifactOpen && (
             <button
               type="button"
-              onClick={() => onShowArtifact(session.activeArtifact!)}
+              onClick={() => onShowArtifact(session.activeArtifact!, session.activeMessageId)}
               className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3.5 text-[13.5px] font-semibold text-[#2B6E57] hover:bg-[#E5F2EC]"
             >
               <PanelRightOpen className="h-4 w-4" aria-hidden="true" />
@@ -332,7 +345,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       {/* Empty Desk Home vs Active Dialogue */}
       {isEmpty ? (
         <div className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-8">
-          <CoconutLeafCorner className="absolute right-0 top-0 h-36 w-44" />
+          <CoconutLeafCorner className="absolute right-0 top-0 h-36 w-44 max-[420px]:h-20 max-[420px]:w-24" />
 
           <div className="relative z-10 mx-auto flex min-h-full max-w-[800px] flex-col justify-center space-y-6 py-2">
             {/* Warm Natural Greeting (No floating AI badge pill!) */}
@@ -340,7 +353,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <div className="text-[13.5px] font-semibold text-[#2B6E57]">
                 {getTimeOfDayGreeting()}
               </div>
-              <h2 className="font-editorial text-[22px] sm:text-[26px] font-bold leading-snug text-[#1C2B25]">
+              <h2 className={`font-editorial leading-snug text-[#1C2B25] ${wizardMode !== 'none' ? 'text-[18px] font-semibold' : 'text-[22px] font-bold sm:text-[26px]'}`}>
                 您好，我可以陪您一起观察孩子、分析记录，
                 <br className="hidden sm:inline" />
                 也可以帮您寻找适合的班级支持方法。
@@ -362,7 +375,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               />
             ) : (
               <>
-                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
                   {HOME_CARDS.map((card) => {
                     const Icon = card.icon;
                     return (
@@ -374,13 +387,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           else if (card.id === 'lesson-entry') setWizardMode('lesson');
                           else onQuickOpen3D();
                         }}
-                        className={`surface-card flex flex-col justify-between rounded-2xl border-t-[3px] ${card.topRule} p-5 text-left transition-all hover:border-[#2B6E57]/45 hover:shadow-md`}
+                        className="surface-card flex flex-col justify-between rounded-xl border border-[rgba(28,43,37,0.10)] bg-white p-6 text-left transition-colors hover:border-[#2B6E57]/45"
                       >
                         <div className="space-y-2.5">
-                          <div className={`inline-flex h-10 w-10 items-center justify-center rounded-xl ${card.iconTint}`}>
-                            <Icon className="h-6 w-6" />
+                          <div className={`inline-flex h-8 w-8 items-center justify-center ${card.iconTint}`}>
+                            <Icon className="h-[26px] w-[26px]" />
                           </div>
-                          <div className="text-[16px] font-bold text-[#1C2B25]">{card.title}</div>
+                          <div className="text-[16px] font-semibold text-[#1C2B25]">{card.title}</div>
                           <p className="text-[14px] leading-relaxed text-[#53635C]">{card.desc}</p>
                         </div>
                         <div className="mt-4 inline-flex items-center gap-1 text-[13.5px] font-semibold text-[#2B6E57]">
@@ -398,7 +411,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <Users className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
                     班级备忘：
                   </span>
-                  <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex flex-wrap items-center gap-3 max-[420px]:w-full max-[420px]:gap-1">
                     <button
                       type="button"
                       onClick={onOpenArchiveView}
@@ -406,7 +419,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     >
                       已追踪 {archiveChildCount} 位孩子成长档案 →
                     </button>
-                    <span className="text-[rgba(28,43,37,0.2)]">|</span>
+                    <span className="text-[rgba(28,43,37,0.2)] max-[420px]:hidden">|</span>
                     <button
                       type="button"
                       onClick={onOpenSavedPlansView}
@@ -428,6 +441,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   onToast={onToast}
                   onSubmit={(opts) => {
                     setInputText('');
+                    setIntent('auto');
                     onSendMessage({
                       text: opts.text,
                       intent,
@@ -437,6 +451,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     });
                   }}
                 />
+
+                <div className="relative flex flex-col items-center gap-1 pb-1">
+                  <GentleWaveFooter className="h-6 opacity-80" />
+                  <p className="text-center text-[12px] leading-relaxed text-[#72827B]">让每一个孩子，都能在熟悉的班级里被看见。</p>
+                </div>
               </>
             )}
           </div>
@@ -449,12 +468,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 if (msg.role === 'user') {
                   return (
                     <div key={msg.id} className="flex justify-end animate-gentle-up">
-                      <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-[#E5F2EC] border border-[#2B6E57]/15 px-4 py-3 text-[15.5px] text-[#153329] space-y-2">
+                      <div className="max-w-[85%] rounded-xl bg-[#E5F2EC] px-4 py-3 text-[15.5px] leading-relaxed text-[#1C2B25] space-y-2">
                         {msg.photoDataUrl && (
                           <img
                             src={msg.photoDataUrl}
                             alt="老师上传的照片"
-                            className="max-h-40 rounded-xl border border-[#2B6E57]/20 object-cover"
+                            className="max-h-40 rounded-lg object-cover"
                           />
                         )}
                         {!msg.photoDataUrl && msg.attachmentName && (
@@ -490,10 +509,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       {/* Partner Status Header (no robotic model badge!) */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(28,43,37,0.07)] pb-2.5">
                         <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-[#2B6E57]">
-                          <span>童融教研伙伴</span>
+                          <span>融合教育伙伴</span>
                           {msg.modeUsed === 'offline' && !isErrorReply && (
                             <span className="text-[12px] font-medium text-[#72827B]">
-                              · 园本离线参考模式
+                              · 离线园本知识参考{msg.artifact?.fallbackReason && '（' + msg.artifact.fallbackReason + '）'}
                             </span>
                           )}
                         </div>
@@ -543,41 +562,55 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <RichMessageBody text={msg.content} />
+                        <RichMessageBody text={hasArtifactOpen ? getCoreReply(msg.content) : msg.content} />
                       )}
 
-                      {blocks && (
-                        <div className={`grid grid-cols-1 gap-2.5 ${hasArtifactOpen ? '' : 'sm:grid-cols-2'}`}>
-                          <div className="rounded-xl border border-[rgba(28,43,37,0.08)] border-l-[3px] border-l-[#2B6E57] bg-[#FBF8F2] p-3.5">
-                            <div className="text-[13px] font-bold text-[#2B6E57] mb-1">{labels[0]}</div>
+                      {blocks && !hasArtifactOpen && (
+                        <div className="space-y-0 divide-y divide-[rgba(28,43,37,0.10)] rounded-xl border border-[rgba(28,43,37,0.10)] bg-white">
+                          <div className="p-3.5">
+                            <div className="text-[13px] font-semibold text-[#53635C] mb-1">{labels[0]}</div>
                             <p className="text-[14px] leading-relaxed text-[#1C2B25]">{blocks.behavior}</p>
                           </div>
-                          <div className="rounded-xl border border-[rgba(28,43,37,0.08)] border-l-[3px] border-l-[#C96432] bg-[#FBF8F2] p-3.5">
-                            <div className="text-[13px] font-bold text-[#C96432] mb-1">{labels[1]}</div>
+                          <div className="p-3.5">
+                            <div className="text-[13px] font-semibold text-[#53635C] mb-1">{labels[1]}</div>
                             <p className="text-[14px] leading-relaxed text-[#1C2B25]">{blocks.support}</p>
                           </div>
-                          <div className="rounded-xl border border-[rgba(28,43,37,0.08)] border-l-[3px] border-l-[#2B6E57] bg-[#E5F2EC]/45 p-3.5">
-                            <div className="text-[13px] font-bold text-[#2B6E57] mb-1">{labels[2]}</div>
+                          <div className="rounded-xl bg-[#E5F2EC]/45 p-3.5">
+                            <div className="text-[13px] font-semibold text-[#2B6E57] mb-1">{labels[2]}</div>
                             <p className="text-[14px] leading-relaxed text-[#1C2B25]">{blocks.firstAction}</p>
                           </div>
-                          <div className="rounded-xl border border-[rgba(28,43,37,0.08)] border-l-[3px] border-l-[#367699] bg-[#EAF3F7]/55 p-3.5">
-                            <div className="text-[13px] font-bold text-[#367699] mb-1">{labels[3]}</div>
+                          <div className="p-3.5">
+                            <div className="text-[13px] font-semibold text-[#53635C] mb-1">{labels[3]}</div>
                             <p className="text-[14px] leading-relaxed text-[#1C2B25]">{blocks.parentTip}</p>
                           </div>
                         </div>
                       )}
 
-                      {msg.artifact && artifactMeta && (
+                      {msg.artifact && artifactMeta && hasArtifactOpen && (
+                        <div className="flex items-center gap-2 rounded-lg border border-[rgba(28,43,37,0.10)] bg-[#FBF8F2] px-3 py-2 text-[13px] font-medium text-[#53635C]">
+                          <FileText className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
+                          <span className="min-w-0 flex-1 truncate">已在右侧展开：{artifactMeta.title}</span>
+                          <button
+                            type="button"
+                            onClick={() => onShowArtifact(msg.artifact!, msg.id)}
+                            className="shrink-0 text-[12.5px] font-semibold text-[#2B6E57] hover:underline"
+                          >
+                            查看
+                          </button>
+                        </div>
+                      )}
+
+                      {msg.artifact && artifactMeta && !hasArtifactOpen && (
                         <button
                           type="button"
-                          onClick={() => onShowArtifact(msg.artifact!)}
-                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[rgba(28,43,37,0.12)] bg-[#FBF8F2] p-3.5 text-left transition-colors hover:border-[#2B6E57]/45 hover:bg-[#F3F8F5]"
+                          onClick={() => onShowArtifact(msg.artifact!, msg.id)}
+                          className="flex w-full items-center justify-between gap-3 rounded-xl border border-[rgba(28,43,37,0.12)] bg-[#FBF8F2] p-3.5 text-left transition-colors hover:border-[#2B6E57]/45"
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="text-[12.5px] font-semibold text-[#2B6E57]">
                               {artifactMeta.tag}
                             </div>
-                            <div className="truncate text-[15px] font-bold text-[#1C2B25]">
+                            <div className="truncate text-[15px] font-semibold text-[#1C2B25]">
                               {artifactMeta.title}
                             </div>
                             <div className="truncate text-[13px] text-[#53635C]">
@@ -585,61 +618,78 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             </div>
                           </div>
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#2B6E57] px-3.5 py-1.5 text-[13px] font-semibold text-white">
-                            打开详情
+                            展开右侧方案
                             <ChevronRight className="h-4 w-4" aria-hidden="true" />
                           </span>
                         </button>
                       )}
 
-                      {(Boolean(msg.artifact) || Boolean(msg.structuredBlocks)) && (
-                        <div className="flex flex-wrap items-center gap-2 border-t border-[rgba(28,43,37,0.07)] pt-3">
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyMessage(msg)}
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
-                          >
-                            {copiedMsgId === msg.id ? (
-                              <Check className="h-3.5 w-3.5 text-[#2B6E57]" aria-hidden="true" />
-                            ) : (
-                              <Copy className="h-3.5 w-3.5 text-[#53635C]" aria-hidden="true" />
-                            )}
-                            {copiedMsgId === msg.id ? '已复制建议' : '复制建议'}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              exportQuickSummaryToWord(
-                                session.title || '观察与支持小结',
-                                msg.structuredBlocks,
-                                msg.content
-                              );
-                              onToast('已导出观察支持小结 (.doc)');
-                            }}
-                            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
-                          >
-                            <Download className="h-3.5 w-3.5 text-[#53635C]" aria-hidden="true" />
-                            导出观察小结
-                          </button>
-
-                          <button
-                            type="button"
-                            disabled={msg.savedToFavorites}
-                            onClick={() => onSaveToClassPlans(msg)}
-                            className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors ${
-                              msg.savedToFavorites
-                                ? 'bg-[#E5F2EC] text-[#2B6E57]'
-                                : 'bg-[#F5F1E7] text-[#1C2B25] hover:bg-[#EAE4D7]'
-                            }`}
-                          >
-                            {msg.savedToFavorites ? (
-                              <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
-                            ) : (
-                              <Bookmark className="h-3.5 w-3.5 text-[#367699]" aria-hidden="true" />
-                            )}
-                            {msg.savedToFavorites ? '已收藏到班级方案' : '收藏到班级方案'}
-                          </button>
-                        </div>
+                      {hasArtifactOpen ? (
+                        (Boolean(msg.artifact) || Boolean(msg.structuredBlocks)) && (
+                          <div className="flex flex-wrap items-center gap-2 border-t border-[rgba(28,43,37,0.07)] pt-3">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyMessage(msg)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <Check className="h-3.5 w-3.5 text-[#2B6E57]" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5 text-[#53635C]" aria-hidden="true" />
+                              )}
+                              {copiedMsgId === msg.id ? '已复制' : '复制话术'}
+                            </button>
+                          </div>
+                        )
+                      ) : (
+                        (Boolean(msg.artifact) || Boolean(msg.structuredBlocks)) && (
+                          <div className="flex flex-wrap items-center gap-2 border-t border-[rgba(28,43,37,0.07)] pt-3">
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyMessage(msg)}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
+                            >
+                              {copiedMsgId === msg.id ? (
+                                <Check className="h-3.5 w-3.5 text-[#2B6E57]" aria-hidden="true" />
+                              ) : (
+                                <Copy className="h-3.5 w-3.5 text-[#53635C]" aria-hidden="true" />
+                              )}
+                              {copiedMsgId === msg.id ? '已复制话术' : '复制话术'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                exportQuickSummaryToWord(
+                                  session.title || '观察与支持小结',
+                                  msg.structuredBlocks,
+                                  msg.content
+                                );
+                                onToast('已导出观察支持小结 (.doc)');
+                              }}
+                              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
+                            >
+                              <Download className="h-3.5 w-3.5 text-[#53635C]" aria-hidden="true" />
+                              导出观察小结
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isMessageSaved(msg)}
+                              onClick={() => onSaveToClassPlans(msg)}
+                              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-3 text-[13px] font-medium transition-colors ${
+                                isMessageSaved(msg)
+                                  ? 'bg-[#E5F2EC] text-[#2B6E57]'
+                                  : 'bg-[#F5F1E7] text-[#1C2B25] hover:bg-[#EAE4D7]'
+                              }`}
+                            >
+                              {isMessageSaved(msg) ? (
+                                <BookmarkCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                              ) : (
+                                <Bookmark className="h-3.5 w-3.5 text-[#367699]" aria-hidden="true" />
+                              )}
+                              {isMessageSaved(msg) ? '已收藏到班级方案' : '收藏到班级方案'}
+                            </button>
+                          </div>
+                        )
                       )}
 
                       {msg.followUps && msg.followUps.length > 0 && (
@@ -717,6 +767,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 onToast={onToast}
                 onSubmit={(opts) => {
                   setInputText('');
+                  setIntent('auto');
                   onSendMessage({
                     text: opts.text,
                     intent,

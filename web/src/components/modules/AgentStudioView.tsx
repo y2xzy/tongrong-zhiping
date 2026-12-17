@@ -80,7 +80,7 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
       '# 「童融智评」提示词配置、知识库与交互佐证包',
       '',
       `> 导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-      `> 推理底座：${llmConfig.mode === 'live' ? `${llmConfig.model} (${llmConfig.baseUrl})` : '园本离线循证引擎（支持切换在线大模型推理）'}`,
+      `> 使用方式：${llmConfig.mode === 'live' ? `${llmConfig.model} (${llmConfig.baseUrl})` : '离线园本知识参考'}`,
       `> 知识库条目：权威内置 ${baseCount} 条 + 自定义上传 ${customKnowledge.length} 条`,
       '',
       '---',
@@ -109,7 +109,7 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
     ];
 
     if (customKnowledge.length === 0) {
-      lines.push(`（当前使用内置 ${baseCount} 条《3-6 岁指南》+ UDL + 海南乡村一日生活 + GB 6675.2 权威库）`);
+      lines.push(`（当前使用内置 ${baseCount} 条《3-6 岁指南》+ 分层参与支持、海南乡村一日生活和玩具安全标准）`);
     } else {
       customKnowledge.slice(0, 20).forEach((k) => {
         lines.push(`- **[${k.id}] ${k.title}**（来源：${k.source}）：${k.content}`);

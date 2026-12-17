@@ -12,6 +12,7 @@ export const ComparisonLabView: React.FC<ComparisonLabViewProps> = ({
 }) => {
   const cases = demoCases.comparisonCases as Array<{
     id: string;
+    ageGroup: AgeGroup;
     title: string;
     userPrompt: string;
     generalAI: {
@@ -38,17 +39,17 @@ export const ComparisonLabView: React.FC<ComparisonLabViewProps> = ({
     if (current.id === 'cmp-lesson') {
       onRunSampleInWorkspace(
         '《小班科学活动：认识红色和黄色》\n活动目标：1.认识红色和黄色并大声说出名字；2.按颜色分塑料小纽扣。\n活动准备：红黄小塑料纽扣若干盒。\n活动过程：老师讲解色卡10分钟，要求安静坐好回答；每桌一盒纽扣自己抓着分颜色；表扬最响的小朋友。',
-        '3-4'
+        current.ageGroup
       );
     } else if (current.id === 'cmp-observation') {
       onRunSampleInWorkspace(
         '4岁小宇总自己反复排积木轮子，持续15分钟。老师叫名字两次没抬头，同伴拿他积木就大哭推人，家长之前偷偷问是不是自闭症，我也好焦虑不知道怎么教。',
-        '4-5'
+        current.ageGroup
       );
     } else {
       onRunSampleInWorkspace(
         '根据小班科学《认识红色和黄色》教案，帮我设计一款防误吞低成本 3D 打印玩教具图纸。',
-        '3-4'
+        current.ageGroup
       );
     }
   };

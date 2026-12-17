@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import type {
   AgeGroup,
   CanvasArtifact,
@@ -21,6 +21,7 @@ interface ArtifactCanvasProps {
   printerBedMm: number;
   defaultAgeGroup: AgeGroup;
   isObservationSaved?: (obs: ObservationOutput) => boolean;
+  isPlanSaved?: (artifact: CanvasArtifact) => boolean;
   onUpdateArtifact: (next: CanvasArtifact) => void;
   onSaveObservationArchive: (obs: ObservationOutput) => void;
   onSaveArtifactToPlans: (artifact: CanvasArtifact, title: string) => void;
@@ -44,6 +45,7 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   printerBedMm,
   defaultAgeGroup,
   isObservationSaved,
+  isPlanSaved,
   onUpdateArtifact,
   onSaveObservationArchive,
   onSaveArtifactToPlans,
@@ -52,10 +54,16 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   onGenerateCompanionActivity,
   onToast
 }) => {
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [artifact]);
+
   return (
     <section
       aria-label={ARTIFACT_LABELS[artifact.module]}
-      className={`print-area flex h-full flex-col border-l border-[rgba(28,43,37,0.09)] bg-white ${
+      className={`print-area flex h-full flex-col border-l border-[rgba(28,43,37,0.09)] bg-white @container ${
         fullscreen
           ? 'fixed inset-0 z-30 w-full'
           : 'fixed inset-0 z-30 w-full lg:static lg:z-auto lg:w-[55%] xl:w-[56%] lg:shrink-0'
@@ -92,13 +100,14 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-6 sm:px-7">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto overflow-x-hidden px-4 py-6 sm:px-7">
         <div className="mx-auto max-w-[820px]">
           <ErrorBoundary fallbackTitle="右侧方案卡片展示异常">
             {artifact.module === 'lesson-optimizer' && (
               <LessonCanvas
                 lesson={artifact as LessonOutput}
                 fullscreen={fullscreen}
+                isPlanSaved={isPlanSaved}
                 onUpdateLesson={(next) => onUpdateArtifact(next)}
                 onSaveToClassPlans={(lesson) => onSaveArtifactToPlans(lesson, lesson.lessonTitle)}
                 onCreateToyFromBrief={onCreateToyFromBrief}
@@ -111,6 +120,7 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
                 observation={artifact as ObservationOutput}
                 fullscreen={fullscreen}
                 alreadySaved={isObservationSaved?.(artifact as ObservationOutput) ?? false}
+                isPlanSaved={isPlanSaved}
                 onUpdateObservation={(next) => onUpdateArtifact(next)}
                 onSaveToArchive={onSaveObservationArchive}
                 onSaveToClassPlans={(obs) =>

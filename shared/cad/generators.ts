@@ -139,7 +139,7 @@ function buildTactileBoard(params: ToyParams): Triangle[] {
       }
     } else if (texture === 'stripes' || c % 3 === 1) {
       for (let s = -2; s <= 2; s++) {
-        addBox(tris, zcx, s * 13, T, zoneW * 0.72, 4.5, R);
+        addBox(tris, zcx, s * Math.min(13, (D - 5) / 4), T, zoneW * 0.72, 4.5, R);
       }
     } else {
       for (let w = -2; w <= 2; w++) {
@@ -154,7 +154,7 @@ function buildTactileBoard(params: ToyParams): Triangle[] {
 function buildEmotionWheel(params: ToyParams): Triangle[] {
   const tris: Triangle[] = [];
   const slots = Math.max(2, Math.min(5, Math.round(params.featureCount)));
-  const W = Math.max(params.widthMm, slots * (params.featureSizeMm + 8));
+  const W = params.widthMm;
   const D = Math.max(55, params.depthMm);
   const T = params.thicknessMm;
   const ridgeH = Math.max(12, Math.min(26, params.reliefHeightMm));
@@ -179,37 +179,79 @@ function buildEmotionWheel(params: ToyParams): Triangle[] {
   return tris;
 }
 
+// Reserve the right side of the print envelope for loose parts. Choose the
+// grid with the largest part size, then give remaining space to the board.
+function loosePartLayout(params: ToyParams, count: number, requestedSize: number) {
+  const gap = 3;
+  const availableWidth = params.widthMm - 40;
+  let size = 0;
+  let rows = 1;
+  let boardWidth = 0;
+  for (let n = 1; n <= count; n++) {
+    const cols = Math.ceil(count / n);
+    const fit = Math.min(requestedSize, availableWidth / cols - gap, (params.depthMm + gap) / n - gap);
+    const remaining = params.widthMm - cols * (fit + gap);
+    if (fit > size || (fit === size && remaining > boardWidth)) {
+      size = fit;
+      rows = n;
+      boardWidth = remaining;
+    }
+  }
+  return {
+    size,
+    count,
+    boardWidth,
+    boardX: (boardWidth - params.widthMm) / 2,
+    position(i: number) {
+      return {
+        x: params.widthMm / 2 - size / 2 - Math.floor(i / rows) * (size + gap),
+        y: (i % rows - (rows - 1) / 2) * (size + gap)
+      };
+    }
+  };
+}
+
+export function getPartLayout(moldId: 'adaptive_pegboard' | 'shape_sorter' | 'turn_token_tray', params: ToyParams) {
+  const n = Math.round(params.featureCount);
+  const size = params.featureSizeMm;
+  if (moldId === 'adaptive_pegboard') {
+    return loosePartLayout(params, Math.max(3, Math.min(9, n)), Math.max(22, Math.min(44, size * 0.72)));
+  }
+  if (moldId === 'shape_sorter') {
+    return loosePartLayout(params, Math.max(3, Math.min(4, n)), Math.max(26, Math.min(54, size)));
+  }
+  return loosePartLayout(params, Math.max(2, Math.min(3, n)), Math.max(36, Math.min(48, size)));
+}
+
 function buildAdaptivePegboard(params: ToyParams): Triangle[] {
   const tris: Triangle[] = [];
-  const W = params.widthMm;
   const D = params.depthMm;
   const T = params.thicknessMm;
-  const pegCount = Math.max(3, Math.min(9, Math.round(params.featureCount)));
-  const pegRadius = Math.max(11, Math.min(22, params.featureSizeMm * 0.36));
+  const layout = getPartLayout('adaptive_pegboard', params);
+  const pegCount = layout.count;
+  const W = layout.boardWidth;
+  const pegRadius = layout.size / 2;
   const pegHeight = Math.max(24, params.reliefHeightMm);
 
   // Base tray placed on negative X side
-  const offsetBoardX = -W * 0.28;
+  const offsetBoardX = layout.boardX;
   addBox(tris, offsetBoardX, 0, 0, W, D, T);
 
   // Raised socket collars on base board
-  const cols = Math.min(3, pegCount);
+  const cols = Math.max(1, Math.round(Math.sqrt(pegCount * W / D)));
   const rows = Math.ceil(pegCount / cols);
   for (let i = 0; i < pegCount; i++) {
     const c = i % cols;
     const r = Math.floor(i / cols);
     const sx = offsetBoardX + (c - (cols - 1) / 2) * (W / (cols + 0.4));
     const sy = (r - (rows - 1) / 2) * (D / (rows + 0.4));
-    addCylinder(tris, sx, sy, T, pegRadius + params.clearanceMm + 3.5, 6, 16);
+    const collarRadius = Math.min(pegRadius + params.clearanceMm + 3.5, W / (cols + 0.4) / 2, D / (rows + 0.4) / 2);
+    addCylinder(tris, sx, sy, T, collarRadius, 6, 16);
   }
 
   // Printable large-grip pegs placed beside board for single-plate printing
-  const pegStartX = W * 0.35;
   for (let i = 0; i < pegCount; i++) {
-    const c = i % 2;
-    const r = Math.floor(i / 2);
-    const px = pegStartX + c * (pegRadius * 2.6 + 8);
-    const py = (r - (Math.ceil(pegCount / 2) - 1) / 2) * (pegRadius * 2.6 + 8);
+    const { x: px, y: py } = layout.position(i);
     // Shaft
     addCylinder(tris, px, py, 0, pegRadius * 0.62, pegHeight * 0.55, 16);
     // Oversized ergonomic top grip knob
@@ -222,7 +264,7 @@ function buildAdaptivePegboard(params: ToyParams): Triangle[] {
 function buildVisualSchedule(params: ToyParams): Triangle[] {
   const tris: Triangle[] = [];
   const W = params.widthMm;
-  const D = params.depthMm;
+  const D = params.depthMm - (params.includeHangingHole !== false ? 12 : 0);
   const T = params.thicknessMm;
   const slots = Math.max(3, Math.min(6, Math.round(params.featureCount)));
   const sliderSize = Math.max(24, Math.min(48, params.featureSizeMm));
@@ -253,15 +295,14 @@ function buildVisualSchedule(params: ToyParams): Triangle[] {
 
 function buildShapeSorter(params: ToyParams): Triangle[] {
   const tris: Triangle[] = [];
-  const W = params.widthMm;
   const D = params.depthMm;
   const T = params.thicknessMm;
-  const count = Math.max(3, Math.min(4, Math.round(params.featureCount)));
-  const pieceSize = Math.max(26, Math.min(54, params.featureSizeMm));
+  const layout = getPartLayout('shape_sorter', params);
+  const count = layout.count;
+  const { size: pieceSize, boardWidth: W, boardX: bx } = layout;
   const pieceH = Math.max(12, params.reliefHeightMm);
 
   // Base sorter board on left
-  const bx = -W * 0.25;
   addBox(tris, bx, 0, 0, W, D, T);
 
   // Raised frame compartments on board
@@ -276,12 +317,11 @@ function buildShapeSorter(params: ToyParams): Triangle[] {
   }
 
   // Printable tactile shape blocks with oversized top grip handle on right
-  const rightX = W * 0.42;
   for (let i = 0; i < count; i++) {
-    const py = (i - (count - 1) / 2) * (pieceSize + 10);
+    const { x: rightX, y: py } = layout.position(i);
     if (i === 0) {
       // Round cylinder block
-      addCylinder(tris, rightX, py, 0, pieceSize * 0.48, pieceH * 0.55, 20);
+      addCylinder(tris, rightX, py, 0, pieceSize * 0.5, pieceH * 0.55, 20);
     } else if (i === 1) {
       // Square block
       addBox(tris, rightX, py, 0, pieceSize, pieceSize, pieceH * 0.55);
@@ -290,10 +330,10 @@ function buildShapeSorter(params: ToyParams): Triangle[] {
       addCylinder(tris, rightX, py, 0, pieceSize * 0.5, pieceH * 0.55, 6);
     } else {
       // Triangle prism block
-      addCylinder(tris, rightX, py, 0, pieceSize * 0.54, pieceH * 0.55, 3);
+      addCylinder(tris, rightX - pieceSize * 0.08, py, 0, pieceSize / Math.sqrt(3), pieceH * 0.55, 3);
     }
     // Large safety grip knob on top
-    addCylinder(tris, rightX, py, pieceH * 0.55, Math.max(12, pieceSize * 0.3), pieceH * 0.55, 16);
+    addCylinder(tris, rightX, py, pieceH * 0.55, Math.min(pieceSize / 2, Math.max(12, pieceSize * 0.3)), pieceH * 0.55, 16);
   }
 
   return tris;
@@ -304,7 +344,7 @@ function buildGripHelper(params: ToyParams): Triangle[] {
   const W = Math.max(90, params.widthMm);
   const D = Math.max(55, params.depthMm);
   const T = params.thicknessMm;
-  const bodyRadius = Math.max(18, Math.min(28, params.featureSizeMm * 0.48));
+  const bodyRadius = Math.min(W * 0.34 - 4, D / 2 - 4, Math.max(18, Math.min(28, params.featureSizeMm * 0.48)));
   const gripHeight = Math.max(36, params.reliefHeightMm);
   const ribs = Math.max(4, Math.min(8, Math.round(params.featureCount) * 2));
 
@@ -377,15 +417,14 @@ function buildCalmMaze(params: ToyParams): Triangle[] {
 
 function buildTurnTokenTray(params: ToyParams): Triangle[] {
   const tris: Triangle[] = [];
-  const W = params.widthMm;
   const D = params.depthMm;
   const T = params.thicknessMm;
-  const tracks = Math.max(2, Math.min(3, Math.round(params.featureCount)));
-  const tokenSize = Math.max(36, Math.min(48, params.featureSizeMm));
+  const layout = getPartLayout('turn_token_tray', params);
+  const tracks = layout.count;
+  const { size: tokenSize, boardWidth: W, boardX: bx } = layout;
   const tokenH = Math.max(12, params.reliefHeightMm);
 
   // Base tray on left
-  const bx = -W * 0.18;
   addBox(tris, bx, 0, 0, W, D, T);
 
   // Track divider rails
@@ -398,12 +437,11 @@ function buildTurnTokenTray(params: ToyParams): Triangle[] {
     addBox(tris, bx + W / 2 - 11, ty, T, 6, pitch * 0.65, 6);
   }
 
-  // Detachable oversized "train" turn tokens >= 42mm on right plate for single-bed printing
-  const rightX = bx + W / 2 + tokenSize * 0.75 + 14;
+  // Detachable turn tokens on the same print bed
   for (let i = 0; i < tracks; i++) {
-    const ty = (i - (tracks - 1) / 2) * (tokenSize + 10);
+    const { x: rightX, y: ty } = layout.position(i);
     addBox(tris, rightX, ty, 0, tokenSize, tokenSize * 0.86, tokenH * 0.55);
-    addCylinder(tris, rightX, ty, tokenH * 0.55, Math.max(13, tokenSize * 0.32), tokenH * 0.45, 18);
+    addCylinder(tris, rightX, ty, tokenH * 0.55, Math.min(tokenSize * 0.43, Math.max(13, tokenSize * 0.32)), tokenH * 0.45, 18);
   }
 
   return tris;

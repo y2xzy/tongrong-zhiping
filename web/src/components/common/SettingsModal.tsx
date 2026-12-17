@@ -271,7 +271,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     : 'border-[rgba(28,43,37,0.1)] bg-white text-[#1C2B25]'
                 }`}
               >
-                <div className="text-[14px] font-bold">园本离线兜底模式</div>
+                <div className="text-[14px] font-bold">离线园本知识参考</div>
                 <div className="mt-0.5 text-[12.5px] opacity-85">乡村断网可用 · 秒响应</div>
               </button>
             </div>

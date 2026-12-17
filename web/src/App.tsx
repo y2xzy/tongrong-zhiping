@@ -20,9 +20,10 @@ import type {
   Toy3DInput,
   Toy3DOutput
 } from '@shared/types';
-import { Loader2 } from 'lucide-react';
 import { executeChatTurn, testBackendHealth } from './lib/agentClient';
 import {
+  artifactKey,
+  hasHistory,
   hasSavedLLMConfig,
   loadChatSessions,
   loadChildArchives,
@@ -59,6 +60,23 @@ const JudgeStudioView = lazy(() =>
   import('./components/studio/JudgeStudioView').then((m) => ({ default: m.JudgeStudioView }))
 );
 
+function WorkspaceSkeleton({ title }: { title: string }) {
+  return (
+    <div role="status" aria-busy="true" className="min-w-0 flex-1 bg-canvas text-secondary">
+      <div className="flex h-14 items-center border-b border-line px-6 text-sm">正在打开{title}…</div>
+      <div className="mx-auto max-w-5xl space-y-5 p-6" aria-hidden="true">
+        <div className="h-6 w-40 rounded-lg bg-line" />
+        {[0, 1, 2].map(row => (
+          <div key={row} className="surface-card space-y-3 p-5">
+            <div className="h-4 w-1/4 rounded-lg bg-line" />
+            <div className="h-3 w-3/4 rounded-lg bg-line" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function createEmptySession(): ChatSession {
   return {
     id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -86,10 +104,9 @@ export const App: React.FC = () => {
     const saved = loadChatSessions();
     return saved.length > 0 ? saved : [createEmptySession()];
   });
-  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
-    const saved = loadChatSessions();
-    return saved[0]?.id ?? '';
-  });
+  const [activeSessionId, setActiveSessionId] = useState(sessions[0].id);
+  const [composerVersion, setComposerVersion] = useState(0);
+  const historySessions = useMemo(() => sessions.filter(hasHistory), [sessions]);
 
   useEffect(() => {
     if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
@@ -193,15 +210,25 @@ export const App: React.FC = () => {
 
   const openCanvasSafely = () => {
     setCanvasOpen(true);
-    if (typeof window !== 'undefined' && window.innerWidth < 1360) {
-      setSidebarOpen(false);
-    }
+    if (window.innerWidth < 1536) setSidebarOpen(false);
   };
+
+  const canvasAge = activeSession.activeArtifact?.ageGroup;
+  useEffect(() => {
+    if (activeView !== 'chat' || !canvasOpen || !activeSession.activeArtifact) return;
+    if (canvasAge) handleChangeDefaultAgeGroup(canvasAge);
+    const narrow = window.matchMedia('(width < 1536px)');
+    const collapse = () => { if (narrow.matches) setSidebarOpen(false); };
+    collapse();
+    narrow.addEventListener('change', collapse);
+    return () => narrow.removeEventListener('change', collapse);
+  }, [activeView, canvasOpen, activeSession.id, activeSession.activeMessageId, canvasAge]);
 
   const handleNewChat = () => {
     const fresh = createEmptySession();
+    setComposerVersion((version) => version + 1);
     setWizardPrefill(null);
-    setSessions((prev) => [fresh, ...prev]);
+    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setActiveView('chat');
     setCanvasOpen(false);
@@ -259,7 +286,7 @@ export const App: React.FC = () => {
   const handleSendMessage = async (opts: LastSendOpts) => {
     lastSendRef.current = opts;
     const targetId = opts.overrideSessionId ?? activeSession.id;
-    const currentSession = sessions.find((s) => s.id === targetId) ?? activeSession;
+    const currentSession = sessions.find((s) => s.id === targetId);
 
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}-u`,
@@ -271,7 +298,7 @@ export const App: React.FC = () => {
       attachmentName: opts.attachmentName
     };
 
-    const historyForTurn = currentSession.messages.slice(-6).map((m) => ({
+    const historyForTurn = (currentSession?.messages ?? []).slice(-6).map((m) => ({
       role: m.role,
       content: m.content
     }));
@@ -281,7 +308,9 @@ export const App: React.FC = () => {
         s.id === targetId
           ? {
               ...s,
-              title: s.messages.length === 0 ? opts.text.slice(0, 16) : s.title,
+              ageGroup: opts.ageGroup,
+              workshopPreview: false,
+              title: s.messages.length === 0 || s.workshopPreview ? opts.text.slice(0, 16) : s.title,
               updatedAt: Date.now(),
               messages: [...s.messages, userMsg]
             }
@@ -308,7 +337,7 @@ export const App: React.FC = () => {
           specialNeedsNote: opts.specialNeedsNote,
           allowCreateCompanionActivity: opts.allowCreateCompanionActivity,
           history: historyForTurn,
-          activeArtifact: currentSession.activeArtifact,
+          activeArtifact: currentSession?.activeArtifact,
           photoDataUrl: opts.photoDataUrl,
           attachmentName: opts.attachmentName
         },
@@ -349,6 +378,8 @@ export const App: React.FC = () => {
                 category: resp.suggestedCategory ?? s.category,
                 updatedAt: Date.now(),
                 messages: [...s.messages, assistantMsg],
+                activeMessageId: resp.artifact ? assistantMsg.id : s.activeMessageId,
+                ageGroup: resp.artifact?.ageGroup ?? s.ageGroup,
                 activeArtifact: resp.artifact ?? s.activeArtifact
               }
             : s
@@ -404,12 +435,20 @@ export const App: React.FC = () => {
   };
 
   const handleQuickOpen3DLibrary = () => {
+    setComposerVersion(v => v + 1);
+    setWizardPrefill(null);
+    setCanvasFullscreen(false);
+    const preview = sessions.find(s => s.workshopPreview);
+    if (preview) {
+      handleSelectSession(preview.id);
+      return;
+    }
     const preset = demoCases.toy3dPresets[0];
     const offline = runToy3DOffline(
       {
         sourceModule: 'standalone',
         sourceTitle: preset.sourceTitle,
-        ageGroup: defaultAgeGroup,
+        ageGroup: preset.ageGroup as AgeGroup,
         targetDomains: preset.targetDomains as Toy3DInput['targetDomains'],
         designGoal: preset.designGoal,
         constraints: preset.constraints,
@@ -423,6 +462,8 @@ export const App: React.FC = () => {
     const freshSession: ChatSession = {
       id: freshId,
       title: '玩教具小工坊',
+      workshopPreview: true,
+      ageGroup: offline.output.ageGroup,
       category: 'toy',
       updatedAt: Date.now(),
       activeArtifact: offline.output,
@@ -439,7 +480,7 @@ export const App: React.FC = () => {
         }
       ]
     };
-    setSessions((prev) => [freshSession, ...prev]);
+    setSessions((prev) => [freshSession, ...prev.filter(hasHistory)]);
     setActiveSessionId(freshId);
     setActiveView('chat');
     openCanvasSafely();
@@ -462,7 +503,14 @@ export const App: React.FC = () => {
     });
   };
 
+  const savedKeys = useMemo(() => new Set(savedPlans.flatMap(plan => plan.artifact ? [artifactKey(plan.artifact)] : [])), [savedPlans]);
+  const isPlanSaved = (artifact: CanvasArtifact) => savedKeys.has(artifactKey(artifact));
+  const isMessageSaved = (msg: ChatMessage) => msg.artifact
+    ? isPlanSaved(msg.artifact)
+    : savedPlans.some(plan => !plan.artifact && plan.summary === msg.content && JSON.stringify(plan.blocks) === JSON.stringify(msg.structuredBlocks));
+
   const handleSaveToClassPlans = (msg: ChatMessage) => {
+    if (isMessageSaved(msg)) return;
     const plan: SavedClassPlan = {
       id: `plan-${Date.now()}`,
       title: activeSession.title || '班级融合方案',
@@ -475,23 +523,11 @@ export const App: React.FC = () => {
     const nextPlans = [plan, ...savedPlans];
     setSavedPlans(nextPlans);
     saveSavedPlans(nextPlans);
-
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSession.id
-          ? {
-              ...s,
-              messages: s.messages.map((m) =>
-                m.id === msg.id ? { ...m, savedToFavorites: true } : m
-              )
-            }
-          : s
-      )
-    );
     showToast(`已收藏「${plan.title}」到班级方案夹`);
   };
 
   const handleSaveArtifactToPlans = (artifact: CanvasArtifact, title: string) => {
+    if (isPlanSaved(artifact)) return;
     const category: SessionCategory =
       artifact.module === 'toy-3d-studio'
         ? 'toy'
@@ -571,49 +607,48 @@ export const App: React.FC = () => {
         modeUsed: artifact.modeUsed
       }
     ];
-    setSessions((prev) => [fresh, ...prev]);
+    fresh.activeMessageId = fresh.messages[0].id;
+    fresh.ageGroup = artifact.ageGroup;
+    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setActiveView('chat');
     openCanvasSafely();
   };
 
-  // Update both activeArtifact AND matching message artifacts so closing/reopening canvas keeps edits (Fixes BUG-06)
-  const handleUpdateArtifact = (nextArtifact: CanvasArtifact) => {
-    setSessions((prev) =>
-      prev.map((s) => {
-        if (s.id !== activeSession.id) return s;
-        return {
-          ...s,
-          activeArtifact: nextArtifact,
-          messages: s.messages.map((m) =>
-            m.artifact && m.artifact.module === nextArtifact.module ? { ...m, artifact: nextArtifact } : m
-          )
-        };
-      })
-    );
+  const handleShowArtifact = (artifact: CanvasArtifact, messageId?: string) => {
+    setSessions(prev => prev.map(s => s.id !== activeSession.id ? s : {
+      ...s, activeArtifact: artifact, activeMessageId: messageId ?? s.activeMessageId,
+      ageGroup: artifact.ageGroup ?? s.ageGroup
+    }));
+    openCanvasSafely();
   };
 
-  const isObservationSaved = (obs: ObservationOutput): boolean => {
-    const todayPrefix = new Date().toISOString().slice(0, 10);
-    return archives.some(
-      (a) =>
-        a.childAlias === obs.childAlias &&
-        a.playZone === obs.playZone &&
-        a.dateLabel.startsWith(todayPrefix) &&
-        a.summary === obs.stateAndStageSummary
-    );
+  const handleUpdateArtifact = (nextArtifact: CanvasArtifact) => {
+    setSessions(prev => prev.map(s => {
+      if (s.id !== activeSession.id || !s.activeArtifact) return s;
+      const currentKey = artifactKey(s.activeArtifact);
+      const target = s.activeMessageId ?? [...s.messages].reverse().find(m =>
+        m.artifact && artifactKey(m.artifact) === currentKey
+      )?.id;
+      return {
+        ...s, activeArtifact: nextArtifact, activeMessageId: target,
+        messages: s.messages.map(m => m.id === target ? { ...m, artifact: nextArtifact,
+          structuredBlocks: nextArtifact.module === 'toy-3d-studio' ? m.structuredBlocks : nextArtifact.structuredSummary
+        } : m)
+      };
+    }));
   };
+
+  const archiveIndex = (obs: ObservationOutput) => archives.findIndex(a =>
+    a.childAlias === obs.childAlias && a.playZone === obs.playZone && a.ageGroup === obs.ageGroup &&
+    a.summary === obs.stateAndStageSummary && (!a.fullOutput ||
+      JSON.stringify(a.fullOutput.objectiveFacts) === JSON.stringify(obs.objectiveFacts))
+  );
+  const isObservationSaved = (obs: ObservationOutput) => archiveIndex(obs) >= 0;
 
   const handleSaveObservationArchive = (obs: ObservationOutput) => {
-    const nowLabel = new Date().toISOString().slice(0, 10);
-    const dateLabel = `${nowLabel}（${obs.playZone}）`;
-    const existingIdx = archives.findIndex(
-      (a) =>
-        a.childAlias === obs.childAlias &&
-        a.playZone === obs.playZone &&
-        a.dateLabel === dateLabel &&
-        a.summary === obs.stateAndStageSummary
-    );
+    const dateLabel = new Date().toLocaleDateString('sv-SE') + '（' + obs.playZone + '）';
+    const existingIdx = archiveIndex(obs);
     if (existingIdx >= 0) {
       const updated = archives.map((a, idx) =>
         idx === existingIdx ? { ...a, fullOutput: obs } : a
@@ -672,7 +707,7 @@ export const App: React.FC = () => {
     const fresh = createEmptySession();
     fresh.title = `观察：${alias}`;
     fresh.category = 'daily';
-    setSessions((prev) => [fresh, ...prev]);
+    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setWizardPrefill({
       mode: 'observation',
@@ -685,8 +720,9 @@ export const App: React.FC = () => {
   };
 
   const handleRunSampleInWorkspace = (prompt: string, ageGroup: AgeGroup) => {
+    handleChangeDefaultAgeGroup(ageGroup);
     const fresh = createEmptySession();
-    setSessions((prev) => [fresh, ...prev]);
+    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setActiveView('chat');
     setCanvasOpen(false);
@@ -737,7 +773,7 @@ export const App: React.FC = () => {
           setActiveView(v);
           setCanvasFullscreen(false);
         }}
-        sessions={sessions}
+        sessions={historySessions}
         activeSessionId={activeSession.id}
         onNewChat={handleNewChat}
         onSelectSession={handleSelectSession}
@@ -755,14 +791,15 @@ export const App: React.FC = () => {
           {activeView === 'chat' && (
             <>
               <ChatWorkspace
+                key={activeSession.id + '-' + composerVersion}
                 session={activeSession}
                 sidebarOpen={sidebarOpen}
                 onOpenSidebar={() => setSidebarOpen(true)}
                 hasArtifactOpen={canvasOpen && Boolean(activeSession.activeArtifact)}
-                onShowArtifact={(art) => {
-                  handleUpdateArtifact(art);
-                  openCanvasSafely();
-                }}
+                onShowArtifact={handleShowArtifact}
+                isMessageSaved={isMessageSaved}
+                isObservationSaved={isObservationSaved}
+                onSaveObservationArchive={handleSaveObservationArchive}
                 sending={sending}
                 sendingIntent={sendingIntent}
                 liveStages={liveStages}
@@ -799,6 +836,7 @@ export const App: React.FC = () => {
                   }}
                   printerBedMm={llmConfig.printerBedMm}
                   defaultAgeGroup={defaultAgeGroup}
+                  isPlanSaved={isPlanSaved}
                   isObservationSaved={isObservationSaved}
                   onUpdateArtifact={handleUpdateArtifact}
                   onSaveObservationArchive={handleSaveObservationArchive}
@@ -819,12 +857,7 @@ export const App: React.FC = () => {
 
           {activeView === 'archive' && (
             <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center gap-2 text-[14px] text-[#53635C]">
-                  <Loader2 className="h-5 w-5 animate-spin text-[#2B6E57]" />
-                  正在载入成长追踪档案...
-                </div>
-              }
+              fallback={<WorkspaceSkeleton title="成长档案" />}
             >
               <ChildArchiveView
                 archives={archives}
@@ -841,12 +874,7 @@ export const App: React.FC = () => {
 
           {activeView === 'saved-plans' && (
             <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center gap-2 text-[14px] text-[#53635C]">
-                  <Loader2 className="h-5 w-5 animate-spin text-[#2B6E57]" />
-                  正在载入收藏的班级方案...
-                </div>
-              }
+              fallback={<WorkspaceSkeleton title="收藏的班级方案" />}
             >
               <SavedPlansView
                 plans={savedPlans}
@@ -862,12 +890,7 @@ export const App: React.FC = () => {
 
           {activeView === 'judge-studio' && (
             <Suspense
-              fallback={
-                <div className="flex flex-1 items-center justify-center gap-2 text-[14px] text-[#53635C]">
-                  <Loader2 className="h-5 w-5 animate-spin text-[#2B6E57]" />
-                  正在载入教研后台...
-                </div>
-              }
+              fallback={<WorkspaceSkeleton title="教研后台" />}
             >
               <JudgeStudioView
                 sidebarOpen={sidebarOpen}

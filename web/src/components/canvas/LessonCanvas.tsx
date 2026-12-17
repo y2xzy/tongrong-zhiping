@@ -2,21 +2,19 @@ import React, { useEffect, useState } from 'react';
 import { MOLD_CATALOG } from '@shared/cad';
 import type { LessonOutput, Toy3DInput } from '@shared/types';
 import {
-  AlertCircle,
   ArrowRight,
   Bookmark,
   Check,
-  CheckCircle2,
   CheckSquare,
   ChevronDown,
   Columns2,
   Copy,
   Download,
   Edit3,
+  MoreHorizontal,
   Printer,
   Save,
   Square,
-  ThumbsUp
 } from 'lucide-react';
 import { exportLessonToWord } from '../../lib/exporters';
 import { RadarScoreCard } from '../common/RadarScoreCard';
@@ -25,6 +23,7 @@ interface LessonCanvasProps {
   lesson: LessonOutput;
   fullscreen: boolean;
   onUpdateLesson: (next: LessonOutput) => void;
+  isPlanSaved?: (artifact: LessonOutput) => boolean;
   onSaveToClassPlans: (lesson: LessonOutput) => void;
   onCreateToyFromBrief: (brief: Toy3DInput) => void;
   onToast: (msg: string) => void;
@@ -34,6 +33,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
   lesson,
   fullscreen,
   onUpdateLesson,
+  isPlanSaved,
   onSaveToClassPlans,
   onCreateToyFromBrief,
   onToast
@@ -44,7 +44,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
   const [editedIndices, setEditedIndices] = useState<Record<number, boolean>>({});
   const [evidenceOpen, setEvidenceOpen] = useState(false);
   const [copiedFull, setCopiedFull] = useState(false);
-  const [favorited, setFavorited] = useState(false);
+  const favorited = isPlanSaved?.(lesson) ?? false;
 
   // Sync local UI state when switching to a different lesson output (Fixes BUG-12)
   useEffect(() => {
@@ -53,7 +53,6 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
     setEditDraft('');
     setEditedIndices({});
     setEvidenceOpen(false);
-    setFavorited(false);
   }, [lesson.lessonTitle, lesson.ageGroup, lesson.optimizedSections.length]);
 
   const radarData = [
@@ -94,7 +93,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedFull(true);
-      onToast('已复制完整融合调整教案');
+      onToast('已复制到剪贴板，可直接粘贴到微信或 Word');
       setTimeout(() => setCopiedFull(false), 1800);
     } catch {
       setCopiedFull(false);
@@ -105,7 +104,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
     lesson.ageGroup === '3-4' ? '小班（3–4岁）' : lesson.ageGroup === '4-5' ? '中班（4–5岁）' : '大班（5–6岁）';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 @container">
       {/* Header & Clean Action Strip */}
       <div className="space-y-3 border-b border-[rgba(28,43,37,0.08)] pb-5">
         <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold text-[#2B6E57]">
@@ -120,6 +119,13 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
           )}
         </div>
         <h2 className="font-editorial text-2xl font-bold text-[#1C2B25]">{lesson.lessonTitle}</h2>
+
+        <nav aria-label="教案画布快捷跳转" className="no-print flex flex-wrap items-center gap-3 text-[12.5px] font-medium text-[#53635C]">
+          <a href="#lesson-quick" className="hover:text-brand">明日速查</a>
+          <a href="#lesson-prep" className="hover:text-brand">备料单</a>
+          <a href="#lesson-full" className="hover:text-brand">完整教案</a>
+          <a href="#lesson-reference" className="hover:text-brand">专业依据</a>
+        </nav>
 
         <div className="no-print flex flex-wrap items-center gap-2 pt-1">
           <button
@@ -136,81 +142,47 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
 
           <button
             type="button"
-            onClick={() => void handleCopyFullLesson()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3.5 text-[13.5px] font-semibold text-[#1C2B25] hover:bg-[#F5F1E7]"
+            popoverTarget="lesson-more-actions"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-line bg-paper px-3.5 text-[13.5px] font-semibold text-ink hover:bg-canvas"
           >
-            {copiedFull ? <Check className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" /> : <Copy className="h-4 w-4 text-[#53635C]" aria-hidden="true" />}
-            {copiedFull ? '已复制全文' : '复制全文'}
+            <MoreHorizontal className="h-4 w-4 text-secondary" aria-hidden="true" />
+            更多操作
           </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onSaveToClassPlans(lesson);
-              setFavorited(true);
-            }}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 text-[13.5px] font-semibold transition-colors ${
-              favorited
-                ? 'border-[#367699]/30 bg-[#EAF3F7] text-[#367699]'
-                : 'border-[rgba(28,43,37,0.12)] bg-white text-[#1C2B25] hover:bg-[#F5F1E7]'
-            }`}
-          >
-            <Bookmark className="h-4 w-4 text-[#367699]" aria-hidden="true" />
-            {favorited ? '已收藏教案' : '收藏到班级方案'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3.5 text-[13.5px] font-semibold text-[#1C2B25] hover:bg-[#F5F1E7]"
-          >
-            <Printer className="h-4 w-4 text-[#53635C]" aria-hidden="true" />
-            打印一页纸
-          </button>
-
-          <button
-            type="button"
-            aria-pressed={showCompare}
-            onClick={() => setShowCompare((v) => !v)}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 text-[13.5px] font-semibold transition-colors ${
-              showCompare
-                ? 'border-[#2B6E57] bg-[#E5F2EC] text-[#2B6E57]'
-                : 'border-[rgba(28,43,37,0.12)] bg-white text-[#1C2B25] hover:bg-[#F5F1E7]'
-            }`}
-          >
-            <Columns2 className="h-4 w-4" aria-hidden="true" />
-            {showCompare ? '隐藏原教案对照' : '对照原教案改动'}
-          </button>
+          <div id="lesson-more-actions" popover="auto" className="surface-card w-56 rounded-xl border border-line bg-paper p-1.5 shadow-lg">
+            <button type="button" onClick={() => void handleCopyFullLesson()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              {copiedFull ? <Check className="h-3.5 w-3.5 text-brand" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />}复制全文
+            </button>
+            <button type="button" onClick={() => onSaveToClassPlans(lesson)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              <Bookmark className="h-3.5 w-3.5 text-bay" aria-hidden="true" />{favorited ? '已收藏到班级方案' : '收藏到班级方案'}
+            </button>
+            <button type="button" onClick={() => window.print()} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              <Printer className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />打印一页纸
+            </button>
+            <button type="button" aria-pressed={showCompare} onClick={() => setShowCompare((v) => !v)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              <Columns2 className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />{showCompare ? '隐藏原教案对照' : '对照原教案改动'}
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Strengths & Weaknesses */}
-      <div className="space-y-4">
-        <section className="rounded-2xl border border-[#2B6E57]/20 bg-[#E5F2EC]/65 p-5 space-y-2.5">
-          <h3 className="flex items-center gap-2 text-[15px] font-bold text-[#2B6E57]">
-            <ThumbsUp className="h-4 w-4 shrink-0" aria-hidden="true" />
-            原教案值得保留的亮点
-          </h3>
-          <ul className="space-y-1.5 text-[14.5px] text-[#1C2B25]">
+      <div id="lesson-quick" className="space-y-4 border-t border-line pt-7">
+        <section className="space-y-2.5">
+          <h3 className="text-[15px] font-semibold text-brand">原教案值得保留的亮点</h3>
+          <ul className="space-y-1.5 text-[14.5px] leading-relaxed text-ink">
             {lesson.strengths.map((s, i) => (
-              <li key={i} className="flex items-start gap-2">
-                <CheckCircle2 className="mt-1 h-4 w-4 shrink-0 text-[#2B6E57]" aria-hidden="true" />
-                <span>{s}</span>
-              </li>
+              <li key={i}>{s}</li>
             ))}
           </ul>
         </section>
 
-        <section className="rounded-2xl border border-[#C96432]/22 bg-[#FCF0E8]/75 p-5 space-y-3">
-          <h3 className="flex items-center gap-2 text-[15px] font-bold text-[#A2471B]">
-            <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-            需要留意的环节风险（已按本班情况改掉）
-          </h3>
-          <div className="space-y-2.5">
+        <section className="space-y-3 border-t border-line pt-6">
+          <h3 className="text-[15px] font-semibold text-warm">需要留意的环节风险（已按本班情况改掉）</h3>
+          <div className="divide-y divide-line">
             {lesson.weaknesses.map((w, i) => (
-              <div key={i} className="rounded-xl bg-white/95 px-4 py-3 border border-[rgba(28,43,37,0.06)]">
-                <div className="text-[14px] font-bold text-[#1C2B25]">{w.section}</div>
-                <p className="mt-1 text-[14px] text-[#53635C]">{w.risk}</p>
+              <div key={i} className="py-3">
+                <div className="text-[14px] font-semibold text-ink">{w.section}</div>
+                <p className="mt-1 text-[14px] leading-relaxed text-secondary">{w.risk}</p>
               </div>
             ))}
           </div>
@@ -219,7 +191,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
 
       {/* Prep Checklist */}
       {lesson.prepChecklist && lesson.prepChecklist.length > 0 && (
-        <section className="surface-card rounded-2xl p-5 space-y-3">
+        <section id="lesson-prep" className="space-y-3 border-t border-line pt-7 scroll-mt-4">
           <div className="flex items-center justify-between">
             <h3 className="text-[16px] font-bold text-[#1C2B25]">进班前乡村材料准备单</h3>
             <span className="tabular-nums text-[12.5px] text-[#72827B]">
@@ -252,7 +224,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
       )}
 
       {/* Optimized Lesson Sections */}
-      <section className="space-y-4">
+      <section id="lesson-full" className="space-y-4 border-t border-line pt-7 scroll-mt-4">
         <h3 className="text-[17px] font-bold text-[#1C2B25]">
           改好后的完整教案（保留原教案骨架，进班可直接用）
         </h3>
@@ -261,10 +233,10 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
           {lesson.optimizedSections.map((sec, idx) => {
             const isEditing = editingIndex === idx;
             return (
-              <article key={idx} className="surface-card rounded-2xl p-5 space-y-4">
+              <article key={idx} className="space-y-4 border-b border-line pb-6">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2.5">
-                    <h4 className="text-[16px] font-bold text-[#1C2B25]">{sec.title}</h4>
+                    <h4 className="text-[16px] font-semibold text-ink">{['一、','二、','三、','四、','五、','六、'][idx] ?? `${idx + 1}. `}{sec.title}</h4>
                     {editedIndices[idx] && (
                       <span className="rounded-md bg-[#E5F2EC] px-2.5 py-0.5 text-[12.5px] font-semibold text-[#2B6E57]">
                         教师已校准

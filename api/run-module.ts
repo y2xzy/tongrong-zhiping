@@ -1,4 +1,5 @@
 import { runAgentModule } from '../shared/agent/orchestrator';
+import { resolveLLMConfig } from '../server/llmConfig';
 import type { AnyModulePayload, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
 // Lightweight serverless proxy adapter (Vercel / EdgeOne / Cloud Functions)
@@ -40,17 +41,7 @@ export default async function handler(req: any, res: any) {
     return;
   }
 
-  const serverKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
-  const apiKey = body.llmConfig?.apiKey?.trim() || serverKey;
-
-  const llmConfig: LLMConfig = {
-    mode: body.llmConfig?.mode === 'live' && apiKey ? 'live' : 'offline',
-    baseUrl: body.llmConfig?.baseUrl?.trim() || process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1',
-    model: body.llmConfig?.model?.trim() || process.env.LLM_MODEL || 'deepseek-chat',
-    apiKey,
-    temperature: body.llmConfig?.temperature ?? 0.3,
-    printerBedMm: body.llmConfig?.printerBedMm ?? 200
-  };
+  const llmConfig = resolveLLMConfig(body.llmConfig);
 
   const result = await runAgentModule(body.payload, {
     llmConfig,

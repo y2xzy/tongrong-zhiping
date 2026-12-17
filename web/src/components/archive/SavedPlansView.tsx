@@ -65,7 +65,7 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
     try {
       await navigator.clipboard.writeText(txt);
       setCopiedId(p.id);
-      onToast('已复制到剪贴板');
+      onToast('已复制到剪贴板，可直接粘贴到微信或 Word');
       setTimeout(() => setCopiedId(null), 1800);
     } catch {
       setCopiedId(null);
@@ -162,22 +162,21 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
                 ];
                 const isEditingNote = editingNoteId === p.id;
                 return (
-                  <article key={p.id} className="surface-card rounded-2xl p-5 space-y-3">
+                  <article key={p.id} className="surface-card rounded-xl border border-[rgba(28,43,37,0.10)] bg-white p-5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="rounded-lg bg-[#E5F2EC] px-2.5 py-0.5 text-[12.5px] font-semibold text-[#2B6E57]">
+                        <span className="rounded-md border border-[rgba(28,43,37,0.1)] bg-white px-2 py-0.5 text-[12px] font-medium text-[#53635C]">
                           {CAT_LABELS[p.category] ?? '班级方案'}
                         </span>
-                        <h3 className="text-[16px] font-bold text-[#1C2B25]">{p.title}</h3>
+                        <h3 className="text-[16px] font-semibold text-[#1C2B25]">{p.title}</h3>
                         <span className="text-[12.5px] text-[#72827B]">{p.createdAt}</span>
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex items-center gap-1.5">
                         {p.artifact && (
                           <button
                             type="button"
                             onClick={() => onOpenArtifactFromPlan(p.artifact!, p.title)}
-                            className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-[#E5F2EC] px-3 text-[13px] font-semibold text-[#2B6E57] hover:bg-[#D4EBDF]"
+                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-[#2B6E57]/25 bg-white px-3 text-[13px] font-medium text-[#2B6E57] hover:bg-[#F1F7F4]"
                           >
                             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                             打开完整画布
@@ -185,68 +184,78 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
                         )}
                         <button
                           type="button"
-                          onClick={() => void handleCopy(p)}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
+                          popoverTarget={`plan-menu-${p.id}`}
+                          aria-label={`更多操作：${p.title}`}
+                          className="inline-flex h-9 items-center rounded-lg border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13px] font-medium text-[#53635C] hover:bg-[#F5F1E7]"
                         >
-                          {copiedId === p.id ? <Check className="h-3.5 w-3.5 text-[#2B6E57]" /> : <Copy className="h-3.5 w-3.5 text-[#53635C]" />}
-                          {copiedId === p.id ? '已复制' : '复制'}
+                          更多
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            exportQuickSummaryToWord(p.title, p.blocks, p.summary);
-                            onToast(`已导出《${p.title}-支持小结.doc》`);
-                          }}
-                          className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-[#F5F1E7] px-3 text-[13px] font-medium text-[#1C2B25] hover:bg-[#EAE4D7]"
+                        <div
+                          id={`plan-menu-${p.id}`}
+                          popover="auto"
+                          className="rounded-xl border border-[rgba(28,43,37,0.12)] bg-white p-1.5 shadow-lg"
                         >
-                          <Download className="h-3.5 w-3.5 text-[#53635C]" />
-                          导出
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`删除收藏：${p.title}`}
-                          onClick={() => onDeletePlan(p.id)}
-                          className="inline-flex h-8 w-8 items-center justify-center rounded-xl text-[#72827B] hover:bg-[#FEE2E2] hover:text-[#B91C1C]"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden="true" />
-                        </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopy(p)}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-[#1C2B25] hover:bg-[#F5F1E7]"
+                          >
+                            {copiedId === p.id ? <Check className="h-3.5 w-3.5 text-[#2B6E57]" /> : <Copy className="h-3.5 w-3.5 text-[#53635C]" />}
+                            {copiedId === p.id ? '已复制' : '复制全文'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportQuickSummaryToWord(p.title, p.blocks, p.summary);
+                              onToast(`已导出《${p.title}-支持小结.doc》`);
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-[#1C2B25] hover:bg-[#F5F1E7]"
+                          >
+                            <Download className="h-3.5 w-3.5 text-[#53635C]" />
+                            导出小结
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeletePlan(p.id)}
+                            className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-[#8A3B2E] hover:bg-[#FCEDE8]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            删除收藏
+                          </button>
+                        </div>
                       </div>
                     </div>
 
-                    {p.blocks ? (
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 text-[14px]">
-                        <div className="rounded-xl bg-[#FBF8F2] p-3 border border-[rgba(28,43,37,0.06)]">
-                          <span className="font-bold text-[#2B6E57]">{labels[0]}：</span>
-                          <span>{p.blocks.behavior}</span>
-                        </div>
-                        <div className="rounded-xl bg-[#FCF0E8]/70 p-3 border border-[rgba(28,43,37,0.06)]">
-                          <span className="font-bold text-[#C96432]">{labels[1]}：</span>
-                          <span>{p.blocks.support}</span>
-                        </div>
-                        <div className="rounded-xl bg-[#E5F2EC]/55 p-3 border border-[rgba(28,43,37,0.06)]">
-                          <span className="font-bold text-[#2B6E57]">{labels[2]}：</span>
-                          <span>{p.blocks.firstAction}</span>
-                        </div>
-                        <div className="rounded-xl bg-[#EAF3F7]/70 p-3 border border-[rgba(28,43,37,0.06)]">
-                          <span className="font-bold text-[#367699]">{labels[3]}：</span>
-                          <span>{p.blocks.parentTip}</span>
-                        </div>
+                    <details className="group border-t border-[rgba(28,43,37,0.08)] pt-3 text-[14px] leading-[1.75] text-[#1C2B25]">
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-[13px] font-medium text-[#53635C]">
+                        <span>核心摘要</span>
+                        <span className="text-[12px] text-[#72827B] group-open:hidden">展开</span>
+                        <span className="hidden text-[12px] text-[#72827B] group-open:inline">收起</span>
+                      </summary>
+                      <div className="mt-2 space-y-1.5">
+                        {p.blocks ? (
+                          <>
+                            <p><span className="font-semibold text-[#2B6E57]">{labels[0]}：</span>{p.blocks.behavior}</p>
+                            <p><span className="font-semibold text-[#2B6E57]">{labels[1]}：</span>{p.blocks.support}</p>
+                            <p className="rounded-lg bg-[#E5F2EC]/50 px-2 py-1"><span className="font-semibold text-[#2B6E57]">{labels[2]}：</span>{p.blocks.firstAction}</p>
+                            <p><span className="font-semibold text-[#2B6E57]">{labels[3]}：</span>{p.blocks.parentTip}</p>
+                          </>
+                        ) : (
+                          <p>{p.summary}</p>
+                        )}
                       </div>
-                    ) : (
-                      <p className="text-[14.5px] text-[#53635C]">{p.summary}</p>
-                    )}
+                    </details>
 
-                    {/* Teacher Personal Note */}
-                    <div className="pt-1">
+                    <div className="border-t border-[rgba(28,43,37,0.08)] pt-3 text-[13px]">
                       {isEditingNote ? (
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <input
                             type="text"
                             aria-label="编辑班级使用备注"
                             value={noteDraft}
                             onChange={(e) => setNoteDraft(e.target.value)}
                             placeholder="记录这周带班用后的真实效果…"
-                            className="min-h-[36px] flex-1 rounded-xl border border-[#2B6E57] bg-white px-3 text-[13.5px]"
+                            className="min-h-[34px] min-w-0 flex-1 rounded-lg border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13px]"
                           />
                           <button
                             type="button"
@@ -254,29 +263,27 @@ export const SavedPlansView: React.FC<SavedPlansViewProps> = ({
                               onUpdatePlanNote(p.id, noteDraft.trim());
                               setEditingNoteId(null);
                             }}
-                            className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#2B6E57] px-3 text-[13px] font-semibold text-white"
+                            className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-[#2B6E57] px-3 text-[12.5px] font-medium text-white"
                           >
-                            <Save className="h-3.5 w-3.5" aria-hidden="true" />
+                            <Save className="h-3.5 w-3.5" />
                             保存
                           </button>
                         </div>
                       ) : (
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
-                          {p.note ? (
-                            <span className="font-medium text-[#C96432]">使用随记：{p.note}</span>
-                          ) : (
-                            <span className="text-[#72827B]">暂无班用随记</span>
-                          )}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className={p.note ? 'text-[#1C2B25]' : 'text-[#72827B]'}>
+                            {p.note ? `教师随记：${p.note}` : '暂无教师随记'}
+                          </span>
                           <button
                             type="button"
                             onClick={() => {
                               setNoteDraft(p.note ?? '');
                               setEditingNoteId(p.id);
                             }}
-                            className="inline-flex items-center gap-1 text-[#53635C] hover:text-[#2B6E57] font-medium"
+                            className="inline-flex items-center gap-1 text-[#2B6E57] hover:underline"
                           >
-                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                            {p.note ? '改随记' : '加随记'}
+                            <Edit3 className="h-3.5 w-3.5" />
+                            {p.note ? '修改随记' : '写随记'}
                           </button>
                         </div>
                       )}

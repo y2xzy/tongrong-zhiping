@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clampToSafeParams, evaluateToySafety, generateToyCAD, getDefaultMoldParams, MOLD_CATALOG } from '../shared/cad';
+import { clampToSafeParams, evaluateToySafety, generateToyCAD, getDefaultMoldParams, getSizePresetParams, MOLD_CATALOG } from '../shared/cad';
 import type { MoldId } from '../shared/types';
 
 describe('Parametric 3D CAD Engine & GB 6675.2 Safety Guardrail', () => {
@@ -23,6 +23,52 @@ describe('Parametric 3D CAD Engine & GB 6675.2 Safety Guardrail', () => {
       expect(res.costEstimate.materialCostYuan).toBeGreaterThanOrEqual(2.5);
       expect(res.costEstimate.materialCostYuan).toBeLessThanOrEqual(15);
     }
+  });
+
+  it('aligns the three UI presets, triangle vertices and drawing dimensions on every mold', () => {
+    for (const moldId of allMolds) {
+      for (const bed of [120, 160, 200]) {
+        for (const preset of ['small-safe', 'standard', 'classroom-large'] as const) {
+          const params = getSizePresetParams(moldId, preset, bed);
+          const result = generateToyCAD(moldId, params, bed);
+          expect(result.params).toEqual(params);
+          expect(result.safety.passed).toBe(true);
+          const vertices = result.mesh.triangles.flatMap((tri) => tri.vertices);
+          const spans = [0, 1, 2].map((axis) => {
+            const coordinates = vertices.map((vertex) => vertex[axis]);
+            return Math.max(...coordinates) - Math.min(...coordinates);
+          });
+          expect(spans[0]).toBeCloseTo(params.widthMm, 6);
+          expect(spans[1]).toBeCloseTo(params.depthMm, 6);
+          expect(Math.max(...spans)).toBeLessThanOrEqual(bed + 1e-6);
+          const { widthMm, depthMm, heightMm } = result.mesh.bounds;
+          expect(widthMm).toBe(params.widthMm);
+          expect(depthMm).toBe(params.depthMm);
+          expect(result.blueprintSvg).toContain('总宽 W = ' + widthMm + ' mm');
+          expect(result.blueprintSvg).toContain('纵深 D = ' + depthMm + ' mm');
+          expect(result.blueprintSvg).toContain('总高 H = ' + heightMm + ' mm');
+        }
+      }
+    }
+  });
+
+  it('clamps oversized input at the generation boundary without mutating saved parameters', () => {
+    for (const moldId of allMolds) {
+      const input = { ...getDefaultMoldParams(moldId), widthMm: 500, depthMm: 500 };
+      const result = generateToyCAD(moldId, input, 160);
+      expect(result.params).toMatchObject({ widthMm: 160, depthMm: 160 });
+      expect(result.mesh.bounds).toMatchObject({ widthMm: 160, depthMm: 160 });
+      expect(input.widthMm).toBe(500);
+    }
+  });
+
+  it('blocks loose parts squeezed below 35mm by a narrow layout and restores them on repair', () => {
+    const request = { ...getDefaultMoldParams('shape_sorter'), widthMm: 90, depthMm: 55 };
+    const result = generateToyCAD('shape_sorter', request);
+    expect(result.safety.passed).toBe(false);
+    expect(result.safety.violations[0].currentMm).toBeLessThan(35);
+    const fixed = clampToSafeParams('shape_sorter', request, 120);
+    expect(generateToyCAD('shape_sorter', fixed, 120).safety.passed).toBe(true);
   });
 
   it('blocks undersized detachable parts (<35mm) and thin walls (<2.5mm), and clamps back to safe values', () => {

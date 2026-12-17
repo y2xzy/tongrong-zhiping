@@ -2,7 +2,7 @@ import toysData from '../data/toys_3d.json';
 import type { CADGenerationResult, CostEstimate, MoldId, ToyParams } from '../types';
 import { generateBlueprintSVG, generateOpenSCAD, meshToAsciiSTL } from './exporters';
 import { generateMeshData } from './generators';
-import { clampToSafeParams, evaluateToySafety } from './safety';
+import { clampToBed, clampToSafeParams, evaluateToySafety } from './safety';
 
 export interface MoldCatalogItem {
   moldId: MoldId;
@@ -21,6 +21,23 @@ export const MOLD_CATALOG = toysData.molds as MoldCatalogItem[];
 export function getDefaultMoldParams(moldId: MoldId): ToyParams {
   const found = MOLD_CATALOG.find((m) => m.moldId === moldId) ?? MOLD_CATALOG[0];
   return { ...found.defaultParams };
+}
+
+export type SizePreset = 'small-safe' | 'standard' | 'classroom-large';
+
+export function getSizePresetParams(moldId: MoldId, preset: SizePreset, bedSizeMm = 200): ToyParams {
+  const base = getDefaultMoldParams(moldId);
+  if (preset === 'small-safe') {
+    base.widthMm = Math.round(base.widthMm * 1.12);
+    base.depthMm = Math.round(base.depthMm * 1.1);
+    base.featureSizeMm = Math.max(44, base.featureSizeMm + 6);
+    base.thicknessMm = Math.max(9, base.thicknessMm + 2);
+  } else if (preset === 'classroom-large') {
+    base.widthMm = Math.round(base.widthMm * 1.22);
+    base.depthMm = Math.round(base.depthMm * 1.18);
+    base.featureSizeMm = Math.max(42, base.featureSizeMm + 4);
+  }
+  return clampToBed(base, bedSizeMm);
 }
 
 export function estimatePrintCost(volumeCm3: number): CostEstimate {
@@ -47,9 +64,10 @@ export function estimatePrintCost(volumeCm3: number): CostEstimate {
 
 export function generateToyCAD(
   moldId: MoldId,
-  params: ToyParams,
+  requestedParams: ToyParams,
   bedSizeMm = 200
 ): CADGenerationResult {
+  const params = clampToBed(requestedParams, bedSizeMm);
   const safety = evaluateToySafety(moldId, params, bedSizeMm);
   const mesh = generateMeshData(moldId, params);
   const stlText = meshToAsciiSTL(`TongRong_${moldId}`, mesh.triangles);

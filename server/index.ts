@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { resolveLLMConfig } from './llmConfig';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
@@ -44,19 +45,8 @@ app.get('/api/health', (_req, res) => {
 
 app.post('/api/test-llm', async (req, res) => {
   const body = (req.body ?? {}) as Partial<LLMConfig>;
-  const hasExplicitKey = Boolean(body.apiKey?.trim());
-  const apiKey = body.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || '';
-  const baseUrl = (
-    (hasExplicitKey ? body.baseUrl?.trim() : '') ||
-    process.env.LLM_BASE_URL ||
-    body.baseUrl?.trim() ||
-    'https://api.deepseek.com/v1'
-  ).replace(/\/+$/, '');
-  const model =
-    (hasExplicitKey ? body.model?.trim() : '') ||
-    process.env.LLM_MODEL ||
-    body.model?.trim() ||
-    'deepseek-chat';
+  const { apiKey, baseUrl: endpoint, model } = resolveLLMConfig(body);
+  const baseUrl = endpoint.replace(/\/+$/, '');
 
   if (!apiKey) {
     res.status(400).json({ ok: false, message: '未提供 API Key（当前也可直接使用离线高仿真演示模式）' });
@@ -206,16 +196,7 @@ app.post('/api/run-module', async (req, res) => {
     return;
   }
 
-  const effectiveKey = body.llmConfig?.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || '';
-  const hasExplicitKey = Boolean(body.llmConfig?.apiKey?.trim());
-  const effectiveConfig: LLMConfig = {
-    mode: body.llmConfig?.mode === 'live' && effectiveKey ? 'live' : body.llmConfig?.mode === 'live' && !effectiveKey ? 'offline' : body.llmConfig?.mode ?? (effectiveKey ? 'live' : 'offline'),
-    baseUrl: (hasExplicitKey ? body.llmConfig?.baseUrl?.trim() : '') || process.env.LLM_BASE_URL || body.llmConfig?.baseUrl?.trim() || 'https://api.deepseek.com/v1',
-    model: (hasExplicitKey ? body.llmConfig?.model?.trim() : '') || process.env.LLM_MODEL || body.llmConfig?.model?.trim() || 'deepseek-chat',
-    apiKey: effectiveKey,
-    temperature: body.llmConfig?.temperature ?? 0.3,
-    printerBedMm: body.llmConfig?.printerBedMm ?? 200
-  };
+  const effectiveConfig = resolveLLMConfig(body.llmConfig);
 
   const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
   const reqAbort = new AbortController();
@@ -287,29 +268,7 @@ app.post('/api/chat', async (req, res) => {
     return;
   }
 
-  const effectiveKey = body.llmConfig?.apiKey?.trim() || process.env.DEEPSEEK_API_KEY?.trim() || '';
-  const hasExplicitKey = Boolean(body.llmConfig?.apiKey?.trim());
-  const effectiveConfig: LLMConfig = {
-    mode:
-      body.llmConfig?.mode === 'offline'
-        ? 'offline'
-        : effectiveKey
-          ? 'live'
-          : 'offline',
-    baseUrl:
-      (hasExplicitKey ? body.llmConfig?.baseUrl?.trim() : '') ||
-      process.env.LLM_BASE_URL ||
-      body.llmConfig?.baseUrl?.trim() ||
-      'https://api.deepseek.com/v1',
-    model:
-      (hasExplicitKey ? body.llmConfig?.model?.trim() : '') ||
-      process.env.LLM_MODEL ||
-      body.llmConfig?.model?.trim() ||
-      'deepseek-chat',
-    apiKey: effectiveKey,
-    temperature: body.llmConfig?.temperature ?? 0.3,
-    printerBedMm: body.llmConfig?.printerBedMm ?? 200
-  };
+  const effectiveConfig = resolveLLMConfig(body.llmConfig);
 
   const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
   const reqAbort = new AbortController();

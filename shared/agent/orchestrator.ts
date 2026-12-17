@@ -135,6 +135,9 @@ export async function callChatCompletions(
     }
 
     throw new Error('模型未返回有效回复正文');
+  } catch (error) {
+    if (controller.signal.aborted && !opts.signal?.aborted) throw new Error('在线模型请求超时（65 秒）');
+    throw error;
   } finally {
     clearTimeout(timeout);
     opts.signal?.removeEventListener('abort', onParentAbort);
@@ -204,7 +207,8 @@ function normalizeChecklist(
 
 export function normalizeLessonOutput(
   parsed: Record<string, unknown>,
-  offline: LessonOutput
+  offline: LessonOutput,
+  rawText?: string
 ): LessonOutput {
   const strengths = asStringArray(parsed.strengths, offline.strengths);
 
@@ -249,9 +253,10 @@ export function normalizeLessonOutput(
         const fallbackSec = offline.optimizedSections[idx] ?? offline.optimizedSections[0];
         const optimized = asNonEmptyString(obj.optimized, '');
         if (!optimized) return null;
+        const quote = asNonEmptyString(obj.original, '');
         return {
           title: asNonEmptyString(obj.title, fallbackSec?.title ?? `环节 ${idx + 1}`),
-          original: asNonEmptyString(obj.original, fallbackSec?.original ?? '原教案对应环节'),
+          original: quote && (!rawText || rawText.includes(quote)) ? quote : fallbackSec?.original || rawText || '',
           optimized,
           scaffolds: asStringArray(obj.scaffolds, fallbackSec?.scaffolds ?? ['视觉步骤卡 + 短口令']),
           ruralMaterials: asNonEmptyString(obj.ruralMaterials, fallbackSec?.ruralMaterials ?? '废旧纸箱、大瓶盖等身边低成本材料'),
@@ -411,6 +416,7 @@ export function normalizeToyOutput(
     reliefHeightMm: clampNum(rawParams.reliefHeightMm, 3, 55, offline.recommendedParams.reliefHeightMm),
     clearanceMm: clampNum(rawParams.clearanceMm, 0.3, 1.5, offline.recommendedParams.clearanceMm)
   };
+  const cadResult = generateToyCAD(chosenMold, mergedParams, bedSizeMm);
   return {
     ...offline,
     modeUsed: 'live',
@@ -419,9 +425,47 @@ export function normalizeToyOutput(
     educationalValue: asNonEmptyString(parsed.educationalValue, offline.educationalValue),
     inclusivePlaySteps: asStringArray(parsed.inclusivePlaySteps, offline.inclusivePlaySteps),
     ruralAdaptationTips: asNonEmptyString(parsed.ruralAdaptationTips, offline.ruralAdaptationTips),
-    recommendedParams: mergedParams,
-    cadResult: generateToyCAD(chosenMold, mergedParams, bedSizeMm)
+    recommendedParams: cadResult.params,
+    cadResult
   };
+}
+
+// 拒绝空对象和与当前任务无关的 JSON，避免整份本地模板被标为在线结果。
+function hasModuleContent(module: AnyModulePayload['module'], data: Record<string, unknown>): boolean {
+  const hasText = (value: unknown) => typeof value === 'string' && Boolean(value.trim());
+  if (module === 'lesson-optimizer') {
+    return Array.isArray(data.optimizedSections) && data.optimizedSections.some(section => hasText(section?.optimized));
+  }
+  if (module === 'observation-tracker') {
+    return hasText(data.parentScript) || hasText(data.stateAndStageSummary) ||
+      Object.values(data.iepPlan ?? {}).some(hasText);
+  }
+  return VALID_MOLDS.includes(data.moldId as MoldId) || hasText(data.educationalValue) ||
+    (Array.isArray(data.inclusivePlaySteps) && data.inclusivePlaySteps.some(hasText));
+}
+
+async function generateStructuredOutput(
+  module: AnyModulePayload['module'],
+  options: RunAgentOptions,
+  system: string,
+  prompt: string,
+  onRetry: (reason: string) => void
+): Promise<Record<string, unknown>> {
+  let retryPrompt = prompt;
+  for (let attempt = 0; ; attempt++) {
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const raw = await callOpenAICompatible(options.llmConfig, system, retryPrompt, options.signal);
+      parsed = repairAndParseJson(raw);
+    } catch (error) {
+      if (!(error instanceof SyntaxError) || options.signal?.aborted) throw error;
+    }
+    if (parsed && hasModuleContent(module, parsed)) return parsed;
+    const reason = parsed ? 'JSON 缺少可用的方案内容' : '模型回复无法解析为有效 JSON';
+    if (attempt === 1) throw new Error(reason + '（已尝试本地修复并在线重试 1 次）');
+    onRetry(reason);
+    retryPrompt = prompt + '\n上次' + reason + '。请按系统字段重新输出完整 JSON 对象，检查引号、转义和括号，不附解释。';
+  }
 }
 
 export async function runAgentModule(
@@ -504,25 +548,25 @@ export async function runAgentModule(
       : '使用同构本地高仿真循证引擎生成结构化方案...'
   });
 
-  if (canTryLive) {
+  if (options.llmConfig.mode === 'live') {
     try {
+      if (!canTryLive) throw new Error('在线模式缺少可用的客户端或服务端密钥');
       const sysPrompt =
         options.customPrompts?.[payload.module]?.trim() || DEFAULT_SYSTEM_PROMPTS[payload.module];
       const ragContext = baseOffline.citations
         .map((c) => `[${c.id}] (${c.source}) ${c.title}: ${c.content}`)
         .join('\n');
 
-      const userPrompt = `【用户输入】\n${JSON.stringify(payload.input, null, 2)}\n\n【本地知识库检索到的权威依据（务必参考并循证）】\n${ragContext}\n\n请严格仅输出合法 JSON 对象，不要附加多余解释文本。`;
+      // OCR 已提取正文，避免把整张照片的 base64 串当成文本发给模型。
+      const inputText = JSON.stringify(payload.input, (key, value) => key === 'photoDataUrl' ? undefined : value);
+      const userPrompt = `【用户输入】\n${inputText}\n\n【本地知识库参考，仅采纳与输入相符的情境】\n${ragContext}\n\n请严格仅输出合法 JSON 对象，不要附加多余解释文本。`;
 
-      const llmText = await callOpenAICompatible(options.llmConfig, sysPrompt, userPrompt, options.signal);
-      const parsed = repairAndParseJson<Record<string, unknown>>(llmText);
-
-      if (!parsed) {
-        throw new Error('模型输出未能解析为有效 JSON，已自动切换同构本地引擎兜底');
-      }
+      const parsed = await generateStructuredOutput(payload.module, options, sysPrompt, userPrompt, reason => {
+        emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' });
+      });
 
       if (payload.module === 'lesson-optimizer') {
-        finalOutput = normalizeLessonOutput(parsed, baseOffline.output as LessonOutput);
+        finalOutput = normalizeLessonOutput(parsed, baseOffline.output as LessonOutput, payload.input.rawText);
       } else if (payload.module === 'observation-tracker') {
         finalOutput = normalizeObservationOutput(parsed, baseOffline.output as ObservationOutput);
       } else {

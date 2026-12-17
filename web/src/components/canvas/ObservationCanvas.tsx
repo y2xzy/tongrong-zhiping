@@ -13,6 +13,7 @@ import {
   Download,
   Edit3,
   HeartHandshake,
+  MoreHorizontal,
   Save,
   ShieldCheck,
   Square
@@ -24,6 +25,7 @@ interface ObservationCanvasProps {
   observation: ObservationOutput;
   fullscreen: boolean;
   alreadySaved?: boolean;
+  isPlanSaved?: (artifact: ObservationOutput) => boolean;
   onUpdateObservation: (next: ObservationOutput) => void;
   onSaveToArchive: (obs: ObservationOutput) => void;
   onSaveToClassPlans: (obs: ObservationOutput) => void;
@@ -44,6 +46,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
   observation,
   fullscreen,
   alreadySaved = false,
+  isPlanSaved,
   onUpdateObservation,
   onSaveToArchive,
   onSaveToClassPlans,
@@ -59,21 +62,14 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
   const [draftText, setDraftText] = useState('');
   const [commAudience, setCommAudience] = useState<'parent' | 'grandparent'>('parent');
   const [copiedScript, setCopiedScript] = useState(false);
-  const [savedNotice, setSavedNotice] = useState(alreadySaved);
-  const [favorited, setFavorited] = useState(false);
+  const favorited = isPlanSaved?.(observation) ?? false;
   const [detailsOpen, setDetailsOpen] = useState(false);
-
-  // Sync archive status independently so saving does not reset active tab or grandparent script view
-  useEffect(() => {
-    setSavedNotice(alreadySaved);
-  }, [alreadySaved]);
 
   // Sync local UI states whenever switching to a different observation session/result (Fixes BUG-11)
   useEffect(() => {
     setActiveTab(observation.sceneCategory === 'daily' ? 'arrivalTransition' : 'zonePlay');
     setEditingTab(false);
     setDraftText('');
-    setFavorited(false);
     setDetailsOpen(false);
     setCommAudience('parent');
   }, [observation.childAlias, observation.playZone, observation.stateAndStageSummary]);
@@ -114,7 +110,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
     try {
       await navigator.clipboard.writeText(displayedScript);
       setCopiedScript(true);
-      onToast(commAudience === 'grandparent' ? '已复制“跟爷爷奶奶聊”家常话术' : '已复制发给爸爸妈妈的微信话术');
+      onToast('已复制到剪贴板，可直接粘贴到微信或 Word');
       setTimeout(() => setCopiedScript(false), 2000);
     } catch {
       setCopiedScript(false);
@@ -148,7 +144,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
       : observation.iepPlan.zonePlay);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 @container">
       {/* Progress & Meta Header */}
       <div className="space-y-3 border-b border-[rgba(28,43,37,0.08)] pb-5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
@@ -164,20 +160,26 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
           {observation.childAlias}的观察评估与支持建议
         </h2>
 
+        <nav aria-label="观察画布快捷跳转" className="no-print flex flex-wrap items-center gap-3 text-[12.5px] font-medium text-[#53635C]">
+          <a href="#observation-quick" className="hover:text-brand">明日速查</a>
+          <a href="#observation-scenes" className="hover:text-brand">一日五场景</a>
+          <a href="#observation-comm" className="hover:text-brand">家园沟通</a>
+          <a href="#observation-reference" className="hover:text-brand">参考维度</a>
+        </nav>
+
         <div className="no-print flex flex-wrap items-center gap-2 pt-1">
           <button
             type="button"
             onClick={() => {
               onSaveToArchive(observation);
-              setSavedNotice(true);
             }}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#2B6E57] px-4 text-[13.5px] font-semibold text-white hover:bg-[#215744]"
           >
-            {savedNotice ? <BookmarkCheck className="h-4 w-4" aria-hidden="true" /> : <BookmarkPlus className="h-4 w-4" aria-hidden="true" />}
-            {savedNotice ? '已存入成长档案' : '存入孩子成长档案'}
+            {alreadySaved ? <BookmarkCheck className="h-4 w-4" aria-hidden="true" /> : <BookmarkPlus className="h-4 w-4" aria-hidden="true" />}
+            {alreadySaved ? '已存入成长档案' : '存入孩子成长档案'}
           </button>
 
-          {savedNotice && (
+          {alreadySaved && (
             <button
               type="button"
               onClick={onOpenArchive}
@@ -190,58 +192,36 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              onSaveToClassPlans(observation);
-              setFavorited(true);
-            }}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3.5 text-[13.5px] font-semibold transition-colors ${
-              favorited
-                ? 'border-[#367699]/30 bg-[#EAF3F7] text-[#367699]'
-                : 'border-[rgba(28,43,37,0.12)] bg-white text-[#1C2B25] hover:bg-[#F5F1E7]'
-            }`}
+            popoverTarget="observation-more-actions"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-line bg-paper px-3.5 text-[13.5px] font-semibold text-ink hover:bg-canvas"
           >
-            <Bookmark className="h-4 w-4 text-[#367699]" aria-hidden="true" />
-            {favorited ? '已收藏方案' : '收藏到班级方案'}
+            <MoreHorizontal className="h-4 w-4 text-secondary" aria-hidden="true" />
+            更多操作
           </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              exportObservationToWord(observation);
-              onToast(`已导出《${observation.childAlias}-因材施教支持单.doc》`);
-            }}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-4 text-[13.5px] font-semibold text-[#1C2B25] hover:bg-[#F5F1E7]"
-          >
-            <Download className="h-4 w-4 text-[#53635C]" aria-hidden="true" />
-            导出支持单 (.doc)
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onCreateToyFromBrief({
-                sourceModule: 'observation-tracker',
-                sourceTitle: `${observation.childAlias} · ${observation.playZone}`,
-                ageGroup: observation.suggestedToyBrief.ageGroup,
-                targetDomains: observation.suggestedToyBrief.targetDomains,
-                designGoal: observation.suggestedToyBrief.goal,
-                constraints: observation.suggestedToyBrief.constraints,
-                preferredMoldId: observation.suggestedToyBrief.moldId
-              })
-            }
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-[#C96432]/35 bg-[#FCF0E8] px-4 text-[13.5px] font-semibold text-[#A2471B] hover:bg-[#F9E1D2]"
-          >
-            生成 3D 玩教具图纸
-            <ArrowRight className="h-4 w-4" aria-hidden="true" />
-          </button>
+          <div id="observation-more-actions" popover="auto" className="surface-card w-56 rounded-xl border border-line bg-paper p-1.5 shadow-lg">
+            {alreadySaved && (
+              <button type="button" onClick={onOpenArchive} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+                <ArrowRight className="h-3.5 w-3.5 text-brand" aria-hidden="true" />看成长曲线
+              </button>
+            )}
+            <button type="button" onClick={() => onSaveToClassPlans(observation)} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              <Bookmark className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />{favorited ? '已收藏到班级方案' : '收藏到班级方案'}
+            </button>
+            <button type="button" onClick={() => { exportObservationToWord(observation); onToast(`已导出《${observation.childAlias}-因材施教支持单.doc》`); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              <Download className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />导出支持单 (.doc)
+            </button>
+            <button type="button" onClick={() => onCreateToyFromBrief({ sourceModule: 'observation-tracker', sourceTitle: `${observation.childAlias} · ${observation.playZone}`, ageGroup: observation.suggestedToyBrief.ageGroup, targetDomains: observation.suggestedToyBrief.targetDomains, designGoal: observation.suggestedToyBrief.goal, constraints: observation.suggestedToyBrief.constraints, preferredMoldId: observation.suggestedToyBrief.moldId })} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+              <ArrowRight className="h-3.5 w-3.5 text-warm" aria-hidden="true" />生成 3D 玩教具图纸
+            </button>
+          </div>
         </div>
       </div>
 
       {/* Current Presentation -> Support Need -> Next Step */}
-      <section className={`rounded-2xl border p-5 space-y-4 ${tierTone.bg} ${tierTone.border}`}>
+      <section id="observation-quick" className="space-y-3 border-y border-line py-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className={`rounded-lg bg-white/90 px-3 py-1 text-[13.5px] font-bold ${tierTone.text}`}>
-            支持建议：{gentleLevel}
+          <span className={`border-b pb-1 text-[14px] font-semibold ${tierTone.border} ${tierTone.text}`}>
+            {gentleLevel}
           </span>
           <span className="inline-flex items-center gap-1 text-[13px] font-medium text-[#53635C]">
             <ShieldCheck className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
@@ -249,29 +229,29 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl bg-white/90 p-3.5 border border-black/5">
-            <div className="text-[13px] font-bold text-[#2B6E57] mb-1">当前表现（{observation.partenStage.stageName}）</div>
-            <p className="text-[14px] leading-relaxed text-[#1C2B25]">
+        <div className="divide-y divide-line">
+          <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-3 @max-[360px]:grid-cols-1">
+            <div className="text-[13px] font-semibold text-brand">当前表现</div>
+            <p className="text-[14px] leading-relaxed text-ink">
               {observation.childStrengths[0]}
             </p>
           </div>
-          <div className="rounded-xl bg-white/90 p-3.5 border border-black/5">
-            <div className="text-[13px] font-bold text-[#C96432] mb-1">支持需求</div>
-            <p className="text-[14px] leading-relaxed text-[#1C2B25]">
+          <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-3 py-3 @max-[360px]:grid-cols-1">
+            <div className="text-[13px] font-semibold text-secondary">支持需求</div>
+            <p className="text-[14px] leading-relaxed text-ink">
               {observation.stateAndStageSummary}
             </p>
           </div>
-          <div className="rounded-xl bg-white/90 p-3.5 border border-black/5">
-            <div className="text-[13px] font-bold text-[#367699] mb-1">下一步行动</div>
-            <p className="text-[14px] leading-relaxed text-[#1C2B25]">{firstStepText}</p>
+          <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-3 rounded-lg bg-brand-soft/45 px-3 py-3 @max-[360px]:grid-cols-1">
+            <div className="text-[13px] font-semibold text-brand">下一步行动</div>
+            <p className="text-[14px] leading-relaxed text-ink">{firstStepText}</p>
           </div>
         </div>
       </section>
 
       {/* Tomorrow Classroom 3-Step Checklist */}
       {observation.checklistSteps && observation.checklistSteps.length > 0 && (
-        <section className="surface-card rounded-2xl p-5 space-y-3">
+        <section className="space-y-3 border-t border-line pt-7">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-[16px] font-bold text-[#1C2B25]">明天进班 3 步行动清单（可勾选留痕）</h3>
             <span className="tabular-nums text-[12.5px] font-medium text-[#72827B]">
@@ -304,7 +284,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
       )}
 
       {/* 5-Scene Daily Practice Tabs */}
-      <section className="surface-card rounded-2xl p-5 space-y-4">
+      <section id="observation-scenes" className="space-y-4 border-t border-line pt-7">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-[17px] font-bold text-[#1C2B25]">
@@ -327,7 +307,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
           )}
         </div>
 
-        <div className="flex flex-wrap gap-2" role="tablist" aria-label="一日五个环节支持策略">
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-b border-line" role="tablist" aria-label="一日五个环节支持策略">
           {IEP_TABS.map((tab) => {
             const active = tab.key === activeTab;
             return (
@@ -340,10 +320,8 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
                   setActiveTab(tab.key);
                   setEditingTab(false);
                 }}
-                className={`min-h-[38px] rounded-xl px-4 text-[13.5px] font-semibold transition-colors ${
-                  active
-                    ? 'bg-[#2B6E57] text-white'
-                    : 'bg-[#F5F1E7] text-[#1C2B25] hover:bg-[#EAE4D7]'
+                className={`min-h-[38px] border-b-2 px-2 text-[13.5px] font-semibold transition-colors ${
+                  active ? 'border-brand text-brand' : 'border-transparent text-secondary hover:text-ink'
                 }`}
               >
                 {tab.shortLabel}
@@ -352,7 +330,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
           })}
         </div>
 
-        <div className="rounded-xl bg-[#FBF8F2] p-4 border border-[rgba(28,43,37,0.08)] space-y-2.5">
+        <div className="space-y-2.5 py-2">
           <div className="text-[14px] font-bold text-[#2B6E57]">{activeTabInfo.fullTitle}</div>
           {editingTab ? (
             <div className="space-y-2.5">
@@ -389,7 +367,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
       </section>
 
       {/* Dual-Audience Parent & Grandparent Communication Card */}
-      <section className="surface-card rounded-2xl p-5 space-y-3.5">
+      <section id="observation-comm" className="space-y-4 border-t border-line pt-7">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-[16px] font-bold text-[#1C2B25]">
             <HeartHandshake className="h-5 w-5 text-[#C96432]" aria-hidden="true" />
@@ -428,18 +406,13 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
           </button>
         </div>
 
-        <div
-          className={`rounded-xl p-4 text-[15px] leading-relaxed ${
-            commAudience === 'grandparent'
-              ? 'bg-[#FCF0E8]/85 text-[#4A2511]'
-              : 'bg-[#E5F2EC]/70 text-[#153329]'
-          }`}
-        >
+        <div className={`border-y border-line py-5 text-[15px] leading-[1.75] ${commAudience === 'grandparent' ? 'text-[#4A2511]' : 'text-ink'}`}>
           {displayedScript}
         </div>
       </section>
 
       {/* Radar Reference */}
+      <div id="observation-reference" className="scroll-mt-4">
       <RadarScoreCard
         title="五维观察参考概览"
         subtitle="辅助查看不同发展维度的强弱分布（仅供日常支持参考，非医学评分）"
@@ -447,6 +420,8 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
         primaryName={`${observation.childAlias}（${ageLabel}）`}
         layout={fullscreen ? 'auto' : 'stacked'}
       />
+
+      </div>
 
       {/* Collapsible Objective Facts & Guardrail Audit */}
       <div className="rounded-2xl border border-[rgba(28,43,37,0.09)] bg-white">

@@ -30,6 +30,19 @@ export interface ExecuteChatTurnParams {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+function recordBackendFailure(
+  error: unknown,
+  result: { stages: AgentStageEvent[] },
+  output: AnyModuleOutput | undefined,
+  onStageEvent: (event: AgentStageEvent) => void
+) {
+  const reason = '工作台接口请求失败，已在浏览器继续处理。' + (error instanceof Error ? error.message : '连接异常');
+  const warning: AgentStageEvent = { stage: 1, name: '工作台连接', status: 'warn', summary: reason };
+  result.stages.unshift(warning);
+  if (output?.modeUsed === 'offline') output.fallbackReason = [reason, output.fallbackReason].filter(Boolean).join('。');
+  onStageEvent(warning);
+}
+
 async function consumeSSEStream<T>(
   resp: Response,
   onStageEvent: (event: AgentStageEvent) => void
@@ -111,7 +124,7 @@ export async function executeAgentPipeline({
       return { output: json.output, stages: json.stages ?? [] };
     }
     return await consumeSSEStream<{ output: AnyModuleOutput; stages: AgentStageEvent[] }>(resp, onStageEvent);
-  } catch {
+  } catch (err) {
     const collected: AgentStageEvent[] = [];
     const res = await runAgentModule(payload, {
       llmConfig,
@@ -120,6 +133,7 @@ export async function executeAgentPipeline({
       onStageEvent: (ev) => collected.push(ev)
     });
 
+    recordBackendFailure(err, res, res.output, onStageEvent);
     for (const ev of collected) {
       onStageEvent(ev);
       if (ev.status !== 'running') await sleep(120);
@@ -177,6 +191,7 @@ export async function executeChatTurn({
       onStageEvent: (ev) => collected.push(ev),
       signal
     });
+    recordBackendFailure(err, res, res.artifact, onStageEvent);
     for (const ev of collected) {
       onStageEvent(ev);
       if (ev.status !== 'running') await sleep(100);

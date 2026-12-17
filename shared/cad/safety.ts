@@ -1,3 +1,4 @@
+import { getPartLayout } from './generators';
 import type { MoldId, SafetyCheckResult, SafetyViolation, ToyParams } from '../types';
 
 export const MIN_SAFE_PART_MM = 35;
@@ -34,10 +35,12 @@ export function evaluateToySafety(
   }
 
   const isDetachable = MOLD_HAS_DETACHABLE_PARTS[moldId];
-  const partEnvelopeMm =
-    moldId === 'adaptive_pegboard'
-      ? Math.max(params.featureSizeMm, params.reliefHeightMm)
-      : params.featureSizeMm;
+  let partEnvelopeMm = params.featureSizeMm;
+  if (moldId === 'adaptive_pegboard') {
+    partEnvelopeMm = Math.max(getPartLayout(moldId, params).size, params.reliefHeightMm);
+  } else if (moldId === 'shape_sorter' || moldId === 'turn_token_tray') {
+    partEnvelopeMm = Math.min(params.featureSizeMm, getPartLayout(moldId, params).size);
+  }
 
   if (isDetachable && partEnvelopeMm < MIN_SAFE_PART_MM) {
     violations.push({
@@ -95,15 +98,21 @@ export function evaluateToySafety(
   };
 }
 
+export function clampToBed(params: ToyParams, bedSizeMm: number): ToyParams {
+  return {
+    ...params,
+    widthMm: Math.min(bedSizeMm, Math.max(90, params.widthMm)),
+    depthMm: Math.min(bedSizeMm, Math.max(55, params.depthMm))
+  };
+}
+
 export function clampToSafeParams(
   moldId: MoldId,
   params: ToyParams,
   bedSizeMm = 200
 ): ToyParams {
-  const next: ToyParams = { ...params };
+  const next = clampToBed(params, bedSizeMm);
   next.thicknessMm = Math.max(MIN_WALL_THICKNESS_MM, Math.min(20, next.thicknessMm));
-  next.widthMm = Math.max(90, Math.min(bedSizeMm, next.widthMm));
-  next.depthMm = Math.max(55, Math.min(bedSizeMm, next.depthMm));
 
   if (MOLD_HAS_DETACHABLE_PARTS[moldId]) {
     next.featureSizeMm = Math.max(MIN_SAFE_PART_MM, Math.min(75, next.featureSizeMm));
@@ -114,5 +123,10 @@ export function clampToSafeParams(
     next.featureSizeMm = Math.max(28, Math.min(80, next.featureSizeMm));
   }
 
+  if ((moldId === 'shape_sorter' || moldId === 'turn_token_tray') && getPartLayout(moldId, next).size < MIN_SAFE_PART_MM) {
+    // Two columns of two loose parts, with 3 mm spacing and a 40 mm base.
+    next.widthMm = Math.min(bedSizeMm, Math.max(116, next.widthMm));
+    next.depthMm = Math.min(bedSizeMm, Math.max(73, next.depthMm));
+  }
   return next;
 }

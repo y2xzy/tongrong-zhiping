@@ -1,9 +1,27 @@
 @import "tailwindcss";
 
+@theme {
+  --color-canvas: #FBF8F2;
+  --color-paper: #FFFFFF;
+  --color-sidebar: #F3EEE4;
+  --color-line: rgba(28, 43, 37, 0.10);
+  --color-line-strong: rgba(28, 43, 37, 0.16);
+  --color-ink: #1C2B25;
+  --color-secondary: #53635C;
+  --color-muted: #72827B;
+  --color-brand: #2B6E57;
+  --color-brand-dark: #215744;
+  --color-brand-soft: #E5F2EC;
+  --color-warm: #C96432;
+  --color-warm-soft: #FCF0E8;
+  --color-bay: #367699;
+  --color-bay-soft: #EAF3F7;
+}
+
 @layer base {
   :root {
     --bg-canvas: #FBF8F2;
-    --bg-sidebar: #F2EDE2;
+    --bg-sidebar: #F3EEE4;
     --bg-surface: #FFFFFF;
     --bg-subtle: #F5F1E7;
     --border-subtle: rgba(28, 43, 37, 0.09);
@@ -21,10 +39,10 @@
   }
 
   body {
-    font-family: "PingFang SC", "HarmonyOS Sans SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+    font-family: "HarmonyOS Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     background-color: var(--bg-canvas);
     color: var(--ink-primary);
-    font-size: 15.5px;
+    font-size: 16px;
     line-height: 1.72;
     letter-spacing: 0.01em;
     -webkit-font-smoothing: antialiased;
@@ -80,7 +98,6 @@ dialog::backdrop {
 .surface-card {
   background-color: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  box-shadow: 0 1px 2px rgba(28, 43, 37, 0.03), 0 10px 24px -16px rgba(28, 43, 37, 0.08);
 }
 
 .surface-soft {
