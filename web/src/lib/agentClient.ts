@@ -124,37 +124,13 @@ export async function executeChatTurn({
   return consumeSSEStream<ChatTurnResponse>(resp, onStageEvent);
 }
 
-export async function testBackendHealth(): Promise<{
-  backendReachable: boolean;
-  hasServerDeepSeekKey: boolean;
-  defaultBaseUrl: string;
-  defaultModel: string;
-  hasVisionOcr: boolean;
-}> {
+export async function testBackendHealth(): Promise<{ backendReachable: boolean }> {
   try {
     const resp = await fetch('/api/health');
     if (!resp.ok) throw new Error('not ok');
-    const data = (await resp.json()) as {
-      ok: boolean;
-      hasServerDeepSeekKey: boolean;
-      defaultBaseUrl?: string;
-      defaultModel?: string;
-      hasVisionOcr?: boolean;
-    };
-    return {
-      backendReachable: Boolean(data.ok),
-      hasServerDeepSeekKey: Boolean(data.hasServerDeepSeekKey),
-      defaultBaseUrl: data.defaultBaseUrl || 'https://api.deepseek.com/v1',
-      defaultModel: data.defaultModel || 'deepseek-chat',
-      hasVisionOcr: Boolean(data.hasVisionOcr)
-    };
+    const data = (await resp.json()) as { ok?: boolean };
+    return { backendReachable: Boolean(data.ok) };
   } catch {
-    return {
-      backendReachable: false,
-      hasServerDeepSeekKey: false,
-      defaultBaseUrl: 'https://api.deepseek.com/v1',
-      defaultModel: 'deepseek-chat',
-      hasVisionOcr: false
-    };
+    return { backendReachable: false };
   }
 }

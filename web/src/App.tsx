@@ -20,11 +20,11 @@ import type {
   Toy3DInput,
   Toy3DOutput
 } from '@shared/types';
-import { executeChatTurn, testBackendHealth } from './lib/agentClient';
+import { executeChatTurn } from './lib/agentClient';
+import { fetchMe, logout, type AuthUser } from './lib/authClient';
 import {
   artifactKey,
   hasHistory,
-  hasSavedLLMConfig,
   loadChatSessions,
   loadChildArchives,
   loadCustomKnowledge,
@@ -49,6 +49,8 @@ import { SidebarRail, type ActiveWorkspaceView } from './components/chat/Sidebar
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { SettingsModal } from './components/common/SettingsModal';
 import { ToastBar, type ToastItem } from './components/common/ToastBar';
+import { LoginPage } from './components/auth/LoginPage';
+import { ChangePasswordDialog } from './components/auth/ChangePasswordDialog';
 
 const ChildArchiveView = lazy(() =>
   import('./components/archive/ChildArchiveView').then((m) => ({ default: m.ChildArchiveView }))
@@ -59,6 +61,18 @@ const SavedPlansView = lazy(() =>
 const JudgeStudioView = lazy(() =>
   import('./components/studio/JudgeStudioView').then((m) => ({ default: m.JudgeStudioView }))
 );
+const AdminUsersView = lazy(() =>
+  import('./components/admin/AdminUsersView').then((m) => ({ default: m.AdminUsersView }))
+);
+
+function clearLocalApiKey(): void {
+  try {
+    const cfg = loadLLMConfig();
+    if (cfg.apiKey) saveLLMConfig({ ...cfg, apiKey: '' });
+  } catch {
+    // ignore
+  }
+}
 
 function WorkspaceSkeleton({ title }: { title: string }) {
   return (
@@ -100,6 +114,78 @@ interface LastSendOpts {
 }
 
 export const App: React.FC = () => {
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchMe().then((user) => {
+      if (cancelled) return;
+      if (user) clearLocalApiKey();
+      setAuthUser(user);
+      setAuthChecking(false);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setLoginNotice('登录已过期，请重新登录');
+      setAuthUser(null);
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener('trzp:unauthorized', handleUnauthorized);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      window.removeEventListener('trzp:unauthorized', handleUnauthorized);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, []);
+
+  if (authChecking) {
+    return (
+      <div className="flex min-h-dvh w-full items-center justify-center bg-[#FBF8F2] text-sm text-[#53635C]" role="status">
+        正在进入…
+      </div>
+    );
+  }
+
+  if (!authUser) {
+    return (
+      <LoginPage
+        notice={loginNotice}
+        onLoggedIn={(user) => {
+          clearLocalApiKey();
+          setLoginNotice(null);
+          setAuthUser(user);
+        }}
+      />
+    );
+  }
+
+  return (
+    <Workspace
+      key={authUser.id}
+      user={authUser}
+      onLogout={() => {
+        setLoginNotice(null);
+        setAuthUser(null);
+      }}
+    />
+  );
+};
+
+interface WorkspaceProps {
+  user: AuthUser;
+  onLogout: () => void;
+}
+
+const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   const [sessions, setSessions] = useState<ChatSession[]>(() => {
     const saved = loadChatSessions();
     return saved.length > 0 ? saved : [createEmptySession()];
@@ -136,8 +222,25 @@ export const App: React.FC = () => {
   const [archives, setArchives] = useState<ChildArchiveRecord[]>(() => loadChildArchives());
   const [savedPlans, setSavedPlans] = useState<SavedClassPlan[]>(() => loadSavedPlans());
   const [interactionLogs, setInteractionLogs] = useState<InteractionLogEntry[]>(() => loadInteractionLogs());
-  const [hasServerKey, setHasServerKey] = useState(false);
+  const hasServerKey = user.serverModelReady;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [changePwdOpen, setChangePwdOpen] = useState(false);
+  const [pwdTipOpen, setPwdTipOpen] = useState<boolean>(() => {
+    try {
+      return !window.localStorage.getItem(`trzp_pwd_prompted_${user.id}`);
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (!pwdTipOpen) return;
+    try {
+      window.localStorage.setItem(`trzp_pwd_prompted_${user.id}`, '1');
+    } catch {
+      // ignore
+    }
+  }, [pwdTipOpen, user.id]);
 
   const [sending, setSending] = useState(false);
   const [sendingIntent, setSendingIntent] = useState<ChatIntent>('auto');
@@ -168,28 +271,15 @@ export const App: React.FC = () => {
   };
 
   useEffect(() => {
-    void testBackendHealth().then((info) => {
-      setHasServerKey(info.hasServerDeepSeekKey);
-      if (info.hasServerDeepSeekKey) {
-        const savedAlready = hasSavedLLMConfig();
-        setLlmConfig((prev) => {
-          const shouldSync = !savedAlready || !prev.apiKey?.trim();
-          if (!shouldSync) return prev;
-          const synced: LLMConfig = {
-            ...prev,
-            baseUrl: info.defaultBaseUrl,
-            model: info.defaultModel
-          };
-          saveLLMConfig(synced);
-          return synced;
-        });
-      }
-    });
-  }, []);
-
-  useEffect(() => {
     saveChatSessions(sessions);
   }, [sessions]);
+
+  const handleLogout = async () => {
+    setSettingsOpen(false);
+    setChangePwdOpen(false);
+    await logout();
+    onLogout();
+  };
 
   const handleChangeDefaultAgeGroup = (nextAge: AgeGroup) => {
     setDefaultAgeGroup(nextAge);
@@ -763,6 +853,10 @@ export const App: React.FC = () => {
         onToggleCollapse={() => setSidebarOpen((v) => !v)}
         activeView={activeView}
         onSelectView={(v) => {
+          if (user.role !== 'developer' && (v === 'judge-studio' || v === 'admin-users')) {
+            setActiveView('chat');
+            return;
+          }
           setActiveView(v);
           setCanvasFullscreen(false);
         }}
@@ -777,6 +871,8 @@ export const App: React.FC = () => {
         llmConfig={llmConfig}
         hasServerKey={hasServerKey}
         onOpenSettings={() => setSettingsOpen(true)}
+        user={user}
+        onLogout={() => void handleLogout()}
       />
 
       <main className="flex min-w-0 flex-1 overflow-hidden">
@@ -883,7 +979,7 @@ export const App: React.FC = () => {
             </Suspense>
           )}
 
-          {activeView === 'judge-studio' && (
+          {activeView === 'judge-studio' && user.role === 'developer' && (
             <Suspense
               fallback={<WorkspaceSkeleton title="教研后台" />}
             >
@@ -908,12 +1004,25 @@ export const App: React.FC = () => {
               />
             </Suspense>
           )}
+
+          {activeView === 'admin-users' && user.role === 'developer' && (
+            <Suspense fallback={<WorkspaceSkeleton title="开发者后台" />}>
+              <AdminUsersView
+                sidebarOpen={sidebarOpen}
+                onOpenSidebar={() => setSidebarOpen(true)}
+                currentUserId={user.id}
+                onToast={(m) => showToast(m)}
+              />
+            </Suspense>
+          )}
         </ErrorBoundary>
       </main>
 
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
+        role={user.role}
+        user={user}
         config={llmConfig}
         onSave={(next) => {
           setLlmConfig(next);
@@ -922,8 +1031,56 @@ export const App: React.FC = () => {
         }}
         hasServerKey={hasServerKey}
         onRestoreBackup={handleRestoreBackup}
+        onChangePassword={() => {
+          setSettingsOpen(false);
+          setChangePwdOpen(true);
+        }}
+        onLogout={() => void handleLogout()}
         onToast={(m) => showToast(m)}
       />
+
+      <ChangePasswordDialog
+        open={changePwdOpen}
+        onClose={() => setChangePwdOpen(false)}
+        onToast={(m) => showToast(m)}
+      />
+
+      {pwdTipOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1C2B25]/45 p-4" role="presentation">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="pwd-tip-title"
+            className="w-[min(92vw,400px)] rounded-2xl bg-white p-5 text-[#1C2B25] shadow-2xl"
+          >
+            <h2 id="pwd-tip-title" className="text-base font-bold">
+              建议修改初始密码
+            </h2>
+            <p className="mt-2 text-sm leading-6 text-[#53635C]">
+              如果这是管理员给您的初始密码，为了账号安全，建议现在改成只有您自己知道的新密码。
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPwdTipOpen(false)}
+                className="min-h-[42px] rounded-xl px-4 text-sm font-semibold text-[#53635C] hover:bg-[#F2EDE2]"
+              >
+                以后再说
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPwdTipOpen(false);
+                  setChangePwdOpen(true);
+                }}
+                className="min-h-[42px] rounded-xl bg-[#2B6E57] px-5 text-sm font-semibold text-white hover:bg-[#215744]"
+              >
+                去改密码
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ToastBar toast={toast} onDismiss={() => setToast(null)} />
     </div>

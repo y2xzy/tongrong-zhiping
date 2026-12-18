@@ -8,10 +8,12 @@ import {
   Check,
   ClipboardList,
   Edit2,
+  LogOut,
   MessageSquarePlus,
   PanelLeftClose,
   Search,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   Trash2,
@@ -19,8 +21,9 @@ import {
   X
 } from 'lucide-react';
 import { BrandMark } from '../common/BrandMark';
+import type { AuthUser } from '../../lib/authClient';
 
-export type ActiveWorkspaceView = 'chat' | 'archive' | 'saved-plans' | 'judge-studio';
+export type ActiveWorkspaceView = 'chat' | 'archive' | 'saved-plans' | 'judge-studio' | 'admin-users';
 
 interface SidebarRailProps {
   open: boolean;
@@ -39,6 +42,8 @@ interface SidebarRailProps {
   llmConfig: LLMConfig;
   hasServerKey: boolean;
   onOpenSettings: () => void;
+  user: AuthUser;
+  onLogout: () => void;
 }
 
 type CategoryFilterId = 'all' | SessionCategory;
@@ -135,9 +140,12 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
   savedPlansCount,
   llmConfig,
   hasServerKey,
-  onOpenSettings
+  onOpenSettings,
+  user,
+  onLogout
 }) => {
-  const aiReady = Boolean(llmConfig.apiKey?.trim() || hasServerKey);
+  const isDeveloper = user.role === 'developer';
+  const aiReady = Boolean(llmConfig.apiKey?.trim() || hasServerKey || user.serverModelReady);
   const [filterCat, setFilterCat] = useState<CategoryFilterId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -416,20 +424,60 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
       </div>
 
       <div className="border-t border-[rgba(28,43,37,0.10)] px-4 py-2">
-        <div className="flex min-h-8 items-center justify-between gap-2">
+        {isDeveloper && (
+          <div className="mb-1.5 flex min-h-8 items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-current={activeView === 'judge-studio' ? 'page' : undefined}
+              onClick={() => {
+                onSelectView('judge-studio');
+                onCloseMobile();
+              }}
+              className={`truncate text-xs font-normal transition-colors hover:text-[#1C2B25] ${
+                activeView === 'judge-studio' ? 'text-[#1C2B25]' : 'text-[#72827B]'
+              }`}
+            >
+              教研后台与评委佐证
+            </button>
+            <button
+              type="button"
+              aria-current={activeView === 'admin-users' ? 'page' : undefined}
+              onClick={() => {
+                onSelectView('admin-users');
+                onCloseMobile();
+              }}
+              className={`inline-flex shrink-0 items-center gap-1 text-xs font-normal transition-colors hover:text-[#1C2B25] ${
+                activeView === 'admin-users' ? 'text-[#1C2B25]' : 'text-[#72827B]'
+              }`}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
+              开发者后台
+            </button>
+          </div>
+        )}
+
+        <div className="mb-1.5 flex min-h-8 items-center justify-between gap-2">
+          <span className="flex min-w-0 items-center gap-1.5 text-xs text-[#1C2B25]">
+            <span className="truncate font-medium">{user.displayName}</span>
+            <span className="shrink-0 rounded bg-[#E7E1D5] px-1 py-0.5 text-[11px] leading-none text-[#53635C]">
+              {isDeveloper ? '开发者' : '老师'}
+            </span>
+          </span>
           <button
             type="button"
-            aria-current={activeView === 'judge-studio' ? 'page' : undefined}
             onClick={() => {
-              onSelectView('judge-studio');
               onCloseMobile();
+              onLogout();
             }}
-            className={`truncate text-xs font-normal transition-colors hover:text-[#1C2B25] ${
-              activeView === 'judge-studio' ? 'text-[#1C2B25]' : 'text-[#72827B]'
-            }`}
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg px-1.5 py-1 text-xs text-[#72827B] transition-colors hover:bg-[#E7E1D5] hover:text-[#A34A1F]"
+            aria-label="退出登录"
           >
-            教研后台与评委佐证
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            退出登录
           </button>
+        </div>
+
+        <div className="flex min-h-8 items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => {
