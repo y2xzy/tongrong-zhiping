@@ -1,3 +1,5 @@
+import type { AssistantRunStatus } from './assistant/types';
+
 export type ModuleId =
   | 'lesson-optimizer'
   | 'observation-tracker'
@@ -391,6 +393,7 @@ export interface ChatMessage {
   followUps?: string[];
   structuredBlocks?: StructuredSupportBlocks;
   savedToFavorites?: boolean;
+  assistant?: { runId: string; status: AssistantRunStatus; replyText?: string };
 }
 
 export interface ChatSession {
