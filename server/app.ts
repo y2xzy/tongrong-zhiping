@@ -7,45 +7,17 @@ import { resolveLLMConfig } from './llmConfig';
 import { createAuthRouter } from './auth/router';
 import { ensureAuthInitialized } from './auth/userStore';
 import { getAuthUser, requireAuth, requireDeveloper, type AuthUser } from './auth/middleware';
-import { consumeQuota, getUsedToday } from './auth/usageStore';
+import { isOverDailyQuota, makeOnModelCall } from './auth/quota';
+import { createAssistantRouter } from './assistant/router';
+import { mapAgentError } from './errorMap';
 import { runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
-import {
-  AgentUnavailableError,
-  ModelOutputError,
-  NO_API_KEY_MESSAGE,
-  QuotaExceededError
-} from '../shared/agent/errors';
+import { NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
 import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function mapAgentError(error: unknown): { status: number; code: string; message: string } {
-  if (error instanceof QuotaExceededError) {
-    return { status: 429, code: 'QUOTA_EXCEEDED', message: error.message };
-  }
-  if (error instanceof AgentUnavailableError) {
-    return { status: 503, code: error.code, message: error.message };
-  }
-  if (error instanceof ModelOutputError) {
-    return { status: 502, code: error.code, message: error.message };
-  }
-  return { status: 500, code: 'INTERNAL_ERROR', message: '智能体执行失败，请稍后点「重试一次」。' };
-}
-
-function isOverDailyQuota(user: AuthUser): boolean {
-  return user.role === 'teacher' && user.dailyQuota > 0 && getUsedToday(user.id) >= user.dailyQuota;
-}
-
-/** 每次真实模型请求前计数；教师超出每日上限时抛 QuotaExceededError 中止请求。 */
-function makeOnModelCall(user: AuthUser): () => void {
-  return () => {
-    consumeQuota(user.id);
-    if (user.role === 'teacher' && user.dailyQuota > 0 && getUsedToday(user.id) > user.dailyQuota) {
-      throw new QuotaExceededError();
-    }
-  };
-}
+export { mapAgentError } from './errorMap';
 
 export function createApp(): express.Express {
   ensureAuthInitialized();
@@ -72,6 +44,7 @@ export function createApp(): express.Express {
   });
 
   app.use('/api', createAuthRouter());
+  app.use('/api/assistant', createAssistantRouter());
 
   app.post('/api/test-llm', requireAuth, requireDeveloper, async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Partial<LLMConfig>;
