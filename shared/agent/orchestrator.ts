@@ -1,5 +1,6 @@
-import { generateToyCAD } from '../cad';
+import { generateToyCAD, getDefaultMoldParams, MOLD_CATALOG } from '../cad';
 import { enforceLessonEthics, enforceObservationEthics, sanitizeTextAndLog } from '../ethics/guardrail';
+import { retrieveKnowledge } from '../rag/retriever';
 import type {
   AgentStageEvent,
   AnyModuleOutput,
@@ -7,22 +8,41 @@ import type {
   CustomPromptMap,
   DomainKey,
   KnowledgeEntry,
-  LLMConfig,
+  LessonInput,
   LessonOutput,
+  LLMConfig,
   MoldId,
+  ObservationInput,
   ObservationOutput,
+  Toy3DInput,
   Toy3DOutput,
   ToyParams
 } from '../types';
-import { repairAndParseJson } from './jsonRepair';
 import {
+  AgentUnavailableError,
+  ModelOutputError,
+  NO_API_KEY_MESSAGE,
+  TIMEOUT_MESSAGE,
+  toTeacherFacingMessage
+} from './errors';
+import {
+  buildLessonNeedsMoreInfo,
+  buildObservationNeedsMoreInfo,
+  hasSubstantiveLessonContent,
+  hasSubstantiveObservationContent
+} from './inputGuards';
+import { repairAndParseJson } from './jsonRepair';
+import { DEFAULT_SYSTEM_PROMPTS } from './prompts';
+import {
+  ageGroupLabel,
   buildLessonStructuredSummary,
   buildObservationStructuredSummary,
-  runLessonOffline,
-  runObservationOffline,
-  runToy3DOffline
-} from './offlineEngine';
-import { DEFAULT_SYSTEM_PROMPTS } from './prompts';
+  chooseMoldByContext,
+  detectObservationMethod,
+  getSceneCategory,
+  inferDomainsFromLesson,
+  inferDomainsFromObservation
+} from './rules';
 
 export interface RunAgentOptions {
   llmConfig: LLMConfig;
@@ -42,6 +62,8 @@ const VALID_MOLDS: MoldId[] = [
   'calm_maze',
   'turn_token_tray'
 ];
+
+const DOMAIN_KEYS: DomainKey[] = ['language', 'social', 'emotion', 'cognition', 'sensory'];
 
 const STAGE_NAMES: Record<AnyModulePayload['module'], [string, string, string, string]> = {
   'lesson-optimizer': [
@@ -75,11 +97,17 @@ export interface CallChatOptions {
   allowReasoningFallback?: boolean;
 }
 
+export function assertLLMReady(config: LLMConfig): void {
+  if (!config.apiKey?.trim()) throw new AgentUnavailableError(NO_API_KEY_MESSAGE);
+}
+
 export async function callChatCompletions(
   config: LLMConfig,
   messages: ChatCompletionMessage[],
   maxTokensOrOptions: number | CallChatOptions = 6144
 ): Promise<string> {
+  assertLLMReady(config);
+
   const opts: CallChatOptions =
     typeof maxTokensOrOptions === 'number' ? { maxTokens: maxTokensOrOptions } : maxTokensOrOptions;
   const maxTokens = opts.maxTokens ?? 6144;
@@ -112,7 +140,15 @@ export async function callChatCompletions(
 
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
-      throw new Error(`HTTP ${resp.status}: ${errText.slice(0, 120)}`);
+      if (resp.status === 401 || resp.status === 403) {
+        throw new AgentUnavailableError('在线模型的密钥验证未通过，请到「设置」核对 API Key 后重试。');
+      }
+      if (resp.status === 429) {
+        throw new AgentUnavailableError('在线模型当前请求较多或额度受限（HTTP 429），请稍后点「重试一次」。');
+      }
+      throw new AgentUnavailableError(
+        `在线模型服务暂时不可用（HTTP ${resp.status}）：${errText.slice(0, 80) || '请稍后重试'}`
+      );
     }
 
     const data = (await resp.json()) as {
@@ -134,10 +170,13 @@ export async function callChatCompletions(
       }
     }
 
-    throw new Error('模型未返回有效回复正文');
+    throw new ModelOutputError('在线模型没有返回可用内容，请点「重试一次」。');
   } catch (error) {
-    if (controller.signal.aborted && !opts.signal?.aborted) throw new Error('在线模型请求超时（65 秒）');
-    throw error;
+    if (error instanceof AgentUnavailableError || error instanceof ModelOutputError) throw error;
+    if (opts.signal?.aborted) throw error;
+    if (controller.signal.aborted) throw new AgentUnavailableError(TIMEOUT_MESSAGE);
+    const detail = error instanceof Error ? error.message : '网络连接异常';
+    throw new AgentUnavailableError(`连不上在线模型服务：${detail}。请检查网络后点「重试一次」。`);
   } finally {
     clearTimeout(timeout);
     opts.signal?.removeEventListener('abort', onParentAbort);
@@ -160,312 +199,404 @@ export async function callOpenAICompatible(
   );
 }
 
-function asNonEmptyString(val: unknown, fallback: string): string {
-  return typeof val === 'string' && val.trim().length > 0 ? val.trim() : fallback;
+/* ------------------------------------------------------------------ */
+/* 严格校验：模型必填字段缺失即视为输出不完整，不再用任何模板补齐内容。 */
+/* ------------------------------------------------------------------ */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function asStringArray(val: unknown, fallback: string[]): string[] {
-  if (!Array.isArray(val)) return fallback;
-  const cleaned = val
-    .map((item) => (typeof item === 'string' ? item.trim() : ''))
-    .filter(Boolean);
-  return cleaned.length > 0 ? cleaned : fallback;
+function incomplete(field: string): ModelOutputError {
+  return new ModelOutputError(`模型输出不完整：缺少「${field}」。`);
 }
 
-function asClampedScore(val: unknown, fallback: number): number {
-  const num = typeof val === 'number' ? val : Number(val);
-  if (!Number.isFinite(num)) return fallback;
+function requireString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw incomplete(field);
+  return value.trim();
+}
+
+/** 有的模型会把“材料清单”写成字符串数组，这里只做表示形式归一，不新增内容。 */
+function requireText(value: unknown, field: string): string {
+  if (typeof value === 'string' && value.trim()) return value.trim();
+  if (Array.isArray(value) && value.length > 0) {
+    return value
+      .map((item, idx) => {
+        if (typeof item !== 'string' || !item.trim()) throw incomplete(`${field}[${idx}]`);
+        return item.trim();
+      })
+      .join('、');
+  }
+  throw incomplete(field);
+}
+
+function requireArray(value: unknown, field: string): unknown[] {
+  if (!Array.isArray(value) || value.length === 0) throw incomplete(field);
+  return value;
+}
+
+function requireStringArray(value: unknown, field: string): string[] {
+  const raw = requireArray(value, field);
+  const items = raw.map((item, idx) => {
+    if (typeof item !== 'string' || !item.trim()) throw incomplete(`${field}[${idx}]`);
+    return item.trim();
+  });
+  return items;
+}
+
+function requireNumber(value: unknown, field: string): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) throw incomplete(field);
+  return num;
+}
+
+function clampScore(value: unknown, field: string): number {
+  const num = requireNumber(value, field);
   return Math.max(1, Math.min(5, Math.round(num * 10) / 10));
 }
 
-function normalizeChecklist(
-  rawList: unknown,
-  fallback: Array<{ id: string; text: string; done?: boolean }> | undefined,
-  prefix: string
-): Array<{ id: string; text: string; done?: boolean }> | undefined {
-  if (!Array.isArray(rawList) || rawList.length === 0) return fallback;
-  const items = rawList
-    .map((item, idx) => {
-      if (typeof item === 'string' && item.trim()) {
-        return { id: `${prefix}-${idx + 1}`, text: item.trim(), done: false };
-      }
-      if (item && typeof item === 'object' && typeof (item as { text?: unknown }).text === 'string') {
-        const text = (item as { text: string }).text.trim();
-        if (!text) return null;
-        return {
-          id: asNonEmptyString((item as { id?: unknown }).id, `${prefix}-${idx + 1}`),
-          text,
-          done: Boolean((item as { done?: unknown }).done)
-        };
-      }
-      return null;
-    })
-    .filter((x): x is { id: string; text: string; done: boolean } => Boolean(x));
-
-  return items.length > 0 ? items.slice(0, 5) : fallback;
+function requireRecord(value: unknown, field: string): Record<string, unknown> {
+  if (!isRecord(value)) throw incomplete(field);
+  return value;
 }
 
-export function normalizeLessonOutput(
+function isDomainKey(value: unknown): value is DomainKey {
+  return typeof value === 'string' && (DOMAIN_KEYS as string[]).includes(value);
+}
+
+function normalizeChecklist(
+  raw: unknown,
+  field: string,
+  prefix: string
+): Array<{ id: string; text: string; done?: boolean }> {
+  const list = requireArray(raw, field);
+  return list.map((item, idx) => {
+    if (typeof item === 'string' && item.trim()) {
+      return { id: `${prefix}-${idx + 1}`, text: item.trim(), done: false };
+    }
+    if (isRecord(item)) {
+      return {
+        id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `${prefix}-${idx + 1}`,
+        text: requireString(item.text, `${field}[${idx}].text`),
+        done: Boolean(item.done)
+      };
+    }
+    throw incomplete(`${field}[${idx}]`);
+  });
+}
+
+function normalizeToyBrief(
+  raw: unknown,
+  ageGroup: LessonInput['ageGroup'],
+  fallbackDomains: DomainKey[]
+): LessonOutput['suggestedToyBrief'] {
+  const brief = requireRecord(raw, 'suggestedToyBrief');
+  const moldId = VALID_MOLDS.includes(brief.moldId as MoldId)
+    ? (brief.moldId as MoldId)
+    : chooseMoldByContext(String(brief.goal ?? ''), fallbackDomains);
+  const targetDomains =
+    Array.isArray(brief.targetDomains) && brief.targetDomains.some(isDomainKey)
+      ? (brief.targetDomains.filter(isDomainKey) as DomainKey[])
+      : fallbackDomains;
+  return {
+    moldId,
+    goal: requireString(brief.goal, 'suggestedToyBrief.goal'),
+    targetDomains,
+    ageGroup,
+    constraints: requireString(brief.constraints, 'suggestedToyBrief.constraints')
+  };
+}
+
+export function buildLessonOutputFromModel(
   parsed: Record<string, unknown>,
-  offline: LessonOutput,
-  rawText?: string
+  input: LessonInput,
+  citations: KnowledgeEntry[]
 ): LessonOutput {
-  const strengths = asStringArray(parsed.strengths, offline.strengths);
+  const rawText = input.rawText.trim();
+  const strengths = requireStringArray(parsed.strengths, 'strengths');
+  const weaknesses = requireArray(parsed.weaknesses, 'weaknesses').map((item, idx) => {
+    const row = requireRecord(item, `weaknesses[${idx}]`);
+    // affectedNeeds 是标签性元数据，模型漏写时用输入里的特需标签兜底，不编造诊断内容。
+    const affectedNeeds =
+      Array.isArray(row.affectedNeeds) && row.affectedNeeds.length > 0
+        ? requireStringArray(row.affectedNeeds, `weaknesses[${idx}].affectedNeeds`)
+        : input.needsFocus.length > 0
+          ? input.needsFocus
+          : ['班级融合需要'];
+    return {
+      section: requireString(row.section, `weaknesses[${idx}].section`),
+      risk: requireString(row.risk, `weaknesses[${idx}].risk`),
+      affectedNeeds
+    };
+  });
 
-  let weaknesses = offline.weaknesses;
-  if (Array.isArray(parsed.weaknesses) && parsed.weaknesses.length > 0) {
-    const mapped = parsed.weaknesses
-      .map((w, idx) => {
-        if (typeof w === 'string' && w.trim()) {
-          return { section: `关注环节 ${idx + 1}`, risk: w.trim(), affectedNeeds: ['班级融合需要'] };
-        }
-        if (w && typeof w === 'object') {
-          const obj = w as Record<string, unknown>;
-          const risk = asNonEmptyString(obj.risk, '');
-          if (!risk) return null;
-          return {
-            section: asNonEmptyString(obj.section, `重点环节 ${idx + 1}`),
-            risk,
-            affectedNeeds: asStringArray(obj.affectedNeeds, ['班级融合支持'])
-          };
-        }
-        return null;
-      })
-      .filter((x): x is LessonOutput['weaknesses'][number] => Boolean(x));
-    if (mapped.length > 0) weaknesses = mapped;
-  }
-
-  const rawRadar = (parsed.radarScores as Record<string, unknown> | undefined) ?? {};
+  const rawRadar = requireRecord(parsed.radarScores, 'radarScores');
   const radarScores: LessonOutput['radarScores'] = {
-    goalLayering: asClampedScore(rawRadar.goalLayering, offline.radarScores.goalLayering),
-    multiSensory: asClampedScore(rawRadar.multiSensory, offline.radarScores.multiSensory),
-    environmentInclusion: asClampedScore(rawRadar.environmentInclusion, offline.radarScores.environmentInclusion),
-    peerSupport: asClampedScore(rawRadar.peerSupport, offline.radarScores.peerSupport),
-    ruralFeasibility: asClampedScore(rawRadar.ruralFeasibility, offline.radarScores.ruralFeasibility)
+    goalLayering: clampScore(rawRadar.goalLayering, 'radarScores.goalLayering'),
+    multiSensory: clampScore(rawRadar.multiSensory, 'radarScores.multiSensory'),
+    environmentInclusion: clampScore(rawRadar.environmentInclusion, 'radarScores.environmentInclusion'),
+    peerSupport: clampScore(rawRadar.peerSupport, 'radarScores.peerSupport'),
+    ruralFeasibility: clampScore(rawRadar.ruralFeasibility, 'radarScores.ruralFeasibility')
   };
 
-  let optimizedSections = offline.optimizedSections;
-  if (Array.isArray(parsed.optimizedSections) && parsed.optimizedSections.length > 0) {
-    const mappedSections = parsed.optimizedSections
-      .map((sec, idx) => {
-        if (!sec || typeof sec !== 'object') return null;
-        const obj = sec as Record<string, unknown>;
-        const fallbackSec = offline.optimizedSections[idx] ?? offline.optimizedSections[0];
-        const optimized = asNonEmptyString(obj.optimized, '');
-        if (!optimized) return null;
-        const quote = asNonEmptyString(obj.original, '');
-        return {
-          title: asNonEmptyString(obj.title, fallbackSec?.title ?? `环节 ${idx + 1}`),
-          original: quote && (!rawText || rawText.includes(quote)) ? quote : fallbackSec?.original || rawText || '',
-          optimized,
-          scaffolds: asStringArray(obj.scaffolds, fallbackSec?.scaffolds ?? ['视觉步骤卡 + 短口令']),
-          ruralMaterials: asNonEmptyString(obj.ruralMaterials, fallbackSec?.ruralMaterials ?? '废旧纸箱、大瓶盖等身边低成本材料'),
-          emergencyTip: asNonEmptyString(obj.emergencyTip, fallbackSec?.emergencyTip ?? '先安抚情绪、递出休息卡再温和引导')
-        };
-      })
-      .filter((x): x is LessonOutput['optimizedSections'][number] => Boolean(x));
-    if (mappedSections.length > 0) optimizedSections = mappedSections;
-  }
+  const optimizedSections = requireArray(parsed.optimizedSections, 'optimizedSections').map((item, idx) => {
+    const row = requireRecord(item, `optimizedSections[${idx}]`);
+    const quote = requireString(row.original, `optimizedSections[${idx}].original`);
+    return {
+      title: requireString(row.title, `optimizedSections[${idx}].title`),
+      // 逐字引用必须是原稿子串；不匹配时回落到完整原文，绝不编造引文。
+      original: rawText.includes(quote) ? quote : rawText,
+      optimized: requireString(row.optimized, `optimizedSections[${idx}].optimized`),
+      scaffolds: requireStringArray(row.scaffolds, `optimizedSections[${idx}].scaffolds`),
+      ruralMaterials: requireText(row.ruralMaterials, `optimizedSections[${idx}].ruralMaterials`),
+      emergencyTip: requireText(row.emergencyTip, `optimizedSections[${idx}].emergencyTip`)
+    };
+  });
 
-  const rawBrief = (parsed.suggestedToyBrief as Record<string, unknown> | undefined) ?? {};
-  const briefMold = VALID_MOLDS.includes(rawBrief.moldId as MoldId)
-    ? (rawBrief.moldId as MoldId)
-    : offline.suggestedToyBrief.moldId;
-  const suggestedToyBrief: LessonOutput['suggestedToyBrief'] = {
-    moldId: briefMold,
-    goal: asNonEmptyString(rawBrief.goal, offline.suggestedToyBrief.goal),
-    targetDomains: Array.isArray(rawBrief.targetDomains) && rawBrief.targetDomains.length > 0
-      ? (rawBrief.targetDomains as DomainKey[])
-      : offline.suggestedToyBrief.targetDomains,
-    ageGroup: offline.ageGroup,
-    constraints: asNonEmptyString(rawBrief.constraints, offline.suggestedToyBrief.constraints)
-  };
-
-  const prepChecklist = normalizeChecklist(parsed.prepChecklist, offline.prepChecklist, 'prep');
+  const inferredDomains = inferDomainsFromLesson(`${input.title} ${rawText}`, input.needsFocus);
+  const suggestedToyBrief = normalizeToyBrief(parsed.suggestedToyBrief, input.ageGroup, inferredDomains);
 
   const draft: LessonOutput = {
-    ...offline,
-    modeUsed: 'live',
+    module: 'lesson-optimizer',
+    lessonTitle:
+      typeof parsed.lessonTitle === 'string' && parsed.lessonTitle.trim()
+        ? parsed.lessonTitle.trim()
+        : input.title || '幼儿园教学活动',
+    ageGroup: input.ageGroup,
+    specialNeedsNote: input.needsFocus.join('、') || undefined,
     strengths,
     weaknesses,
     radarScores,
     optimizedSections,
-    prepChecklist,
-    suggestedToyBrief
+    prepChecklist: normalizeChecklist(parsed.prepChecklist, 'prepChecklist', 'prep'),
+    suggestedToyBrief,
+    ragCitations: citations,
+    ethicsLog: [],
+    disclaimer: typeof parsed.disclaimer === 'string' ? parsed.disclaimer : ''
   };
-
-  // Recompute structuredSummary so chat cards stay 100% consistent with live output
   draft.structuredSummary = buildLessonStructuredSummary(draft);
   return draft;
 }
 
-export function normalizeObservationOutput(
+export function buildObservationOutputFromModel(
   parsed: Record<string, unknown>,
-  offline: ObservationOutput
+  input: ObservationInput,
+  citations: KnowledgeEntry[]
 ): ObservationOutput {
-  const tier =
-    parsed.supportTier === 1 || parsed.supportTier === 2 || parsed.supportTier === 3
-      ? parsed.supportTier
-      : offline.supportTier;
-  const gentleSupportLevel =
-    parsed.gentleSupportLevel === '可以继续观察' ||
-    parsed.gentleSupportLevel === '可以提供少量支持' ||
-    parsed.gentleSupportLevel === '建议进一步观察或转介'
-      ? parsed.gentleSupportLevel
-      : tier === 3
-        ? '建议进一步观察或转介'
-        : tier === 2
-          ? '可以提供少量支持'
-          : '可以继续观察';
-
-  const rawParten = (parsed.partenStage as Record<string, unknown> | undefined) ?? {};
-  const partenStage = {
-    stageName: asNonEmptyString(rawParten.stageName, offline.partenStage.stageName),
-    explanation: asNonEmptyString(rawParten.explanation, offline.partenStage.explanation)
-  };
-
-  const rawRadar = (parsed.radarScores as Record<string, unknown> | undefined) ?? {};
+  const cleanedText = input.rawText.trim();
+  const rawRadar = requireRecord(parsed.radarScores, 'radarScores');
   const radarScores: Record<DomainKey, number> = {
-    language: asClampedScore(rawRadar.language, offline.radarScores.language),
-    social: asClampedScore(rawRadar.social, offline.radarScores.social),
-    emotion: asClampedScore(rawRadar.emotion, offline.radarScores.emotion),
-    cognition: asClampedScore(rawRadar.cognition, offline.radarScores.cognition),
-    sensory: asClampedScore(rawRadar.sensory, offline.radarScores.sensory)
+    language: clampScore(rawRadar.language, 'radarScores.language'),
+    social: clampScore(rawRadar.social, 'radarScores.social'),
+    emotion: clampScore(rawRadar.emotion, 'radarScores.emotion'),
+    cognition: clampScore(rawRadar.cognition, 'radarScores.cognition'),
+    sensory: clampScore(rawRadar.sensory, 'radarScores.sensory')
   };
 
-  const rawEvidence = (parsed.domainEvidence as Record<string, unknown> | undefined) ?? {};
+  const rawEvidence = requireRecord(parsed.domainEvidence, 'domainEvidence');
   const domainEvidence: Record<DomainKey, string> = {
-    language: asNonEmptyString(rawEvidence.language, offline.domainEvidence.language),
-    social: asNonEmptyString(rawEvidence.social, offline.domainEvidence.social),
-    emotion: asNonEmptyString(rawEvidence.emotion, offline.domainEvidence.emotion),
-    cognition: asNonEmptyString(rawEvidence.cognition, offline.domainEvidence.cognition),
-    sensory: asNonEmptyString(rawEvidence.sensory, offline.domainEvidence.sensory)
+    language: requireString(rawEvidence.language, 'domainEvidence.language'),
+    social: requireString(rawEvidence.social, 'domainEvidence.social'),
+    emotion: requireString(rawEvidence.emotion, 'domainEvidence.emotion'),
+    cognition: requireString(rawEvidence.cognition, 'domainEvidence.cognition'),
+    sensory: requireString(rawEvidence.sensory, 'domainEvidence.sensory')
   };
 
-  const rawIep = (parsed.iepPlan as Record<string, unknown> | undefined) ?? {};
+  const rawIep = requireRecord(parsed.iepPlan, 'iepPlan');
   const iepPlan = {
-    arrivalTransition: asNonEmptyString(rawIep.arrivalTransition, offline.iepPlan.arrivalTransition),
-    groupActivity: asNonEmptyString(rawIep.groupActivity, offline.iepPlan.groupActivity),
-    zonePlay: asNonEmptyString(rawIep.zonePlay, offline.iepPlan.zonePlay),
-    peerSupport: asNonEmptyString(rawIep.peerSupport, offline.iepPlan.peerSupport),
-    dailyCare: asNonEmptyString(rawIep.dailyCare, offline.iepPlan.dailyCare)
+    arrivalTransition: requireString(rawIep.arrivalTransition, 'iepPlan.arrivalTransition'),
+    groupActivity: requireString(rawIep.groupActivity, 'iepPlan.groupActivity'),
+    zonePlay: requireString(rawIep.zonePlay, 'iepPlan.zonePlay'),
+    peerSupport: requireString(rawIep.peerSupport, 'iepPlan.peerSupport'),
+    dailyCare: requireString(rawIep.dailyCare, 'iepPlan.dailyCare')
   };
 
-  const rawBrief = (parsed.suggestedToyBrief as Record<string, unknown> | undefined) ?? {};
-  const briefMold = VALID_MOLDS.includes(rawBrief.moldId as MoldId)
-    ? (rawBrief.moldId as MoldId)
-    : offline.suggestedToyBrief.moldId;
+  const tierValue = requireNumber(parsed.supportTier, 'supportTier');
+  if (tierValue !== 1 && tierValue !== 2 && tierValue !== 3) throw incomplete('supportTier');
+  const supportTier = tierValue as 1 | 2 | 3;
+
+  const supportLevel = requireString(parsed.gentleSupportLevel, 'gentleSupportLevel');
+  if (
+    supportLevel !== '可以继续观察' &&
+    supportLevel !== '可以提供少量支持' &&
+    supportLevel !== '建议进一步观察或转介'
+  ) {
+    throw incomplete('gentleSupportLevel');
+  }
+
+  const rawParten = requireRecord(parsed.partenStage, 'partenStage');
+  const partenStage = {
+    stageName: requireString(rawParten.stageName, 'partenStage.stageName'),
+    explanation: requireString(rawParten.explanation, 'partenStage.explanation')
+  };
+
+  const fallbackDomains = inferDomainsFromObservation(cleanedText, input.selectedTags);
+  const suggestedToyBrief = normalizeToyBrief(parsed.suggestedToyBrief, input.ageGroup, fallbackDomains);
 
   const draft: ObservationOutput = {
-    ...offline,
-    modeUsed: 'live',
+    module: 'observation-tracker',
+    childAlias: input.childAlias.trim() || '该幼儿',
+    ageGroup: input.ageGroup,
+    playZone: input.playZone,
     sceneCategory:
       parsed.sceneCategory === 'daily' || parsed.sceneCategory === 'play'
         ? parsed.sceneCategory
-        : offline.sceneCategory,
-    observationMethod: asNonEmptyString(parsed.observationMethod, offline.observationMethod ?? '日常观察'),
-    gentleSupportLevel,
-    objectiveFacts: asStringArray(parsed.objectiveFacts, offline.objectiveFacts),
+        : getSceneCategory(input.playZone, cleanedText),
+    observationMethod:
+      typeof parsed.observationMethod === 'string' && parsed.observationMethod.trim()
+        ? parsed.observationMethod.trim()
+        : detectObservationMethod(cleanedText),
+    gentleSupportLevel: supportLevel,
+    objectiveFacts: requireStringArray(parsed.objectiveFacts, 'objectiveFacts'),
     partenStage,
-    childStrengths: asStringArray(parsed.childStrengths, offline.childStrengths),
+    childStrengths: requireStringArray(parsed.childStrengths, 'childStrengths'),
     radarScores,
     domainEvidence,
-    supportTier: tier,
-    tierLabel: asNonEmptyString(parsed.tierLabel, offline.tierLabel),
-    stateAndStageSummary: asNonEmptyString(parsed.stateAndStageSummary, offline.stateAndStageSummary),
+    supportTier,
+    tierLabel: requireString(parsed.tierLabel, 'tierLabel'),
+    stateAndStageSummary: requireString(parsed.stateAndStageSummary, 'stateAndStageSummary'),
     iepPlan,
-    parentScript: asNonEmptyString(parsed.parentScript, offline.parentScript),
-    grandparentScript: asNonEmptyString(parsed.grandparentScript, offline.grandparentScript ?? offline.parentScript),
-    referralNotice: typeof parsed.referralNotice === 'string' ? parsed.referralNotice : offline.referralNotice,
-    checklistSteps: normalizeChecklist(parsed.checklistSteps, offline.checklistSteps, 'chk'),
-    suggestedToyBrief: {
-      moldId: briefMold,
-      goal: asNonEmptyString(rawBrief.goal, offline.suggestedToyBrief.goal),
-      targetDomains: Array.isArray(rawBrief.targetDomains) && rawBrief.targetDomains.length > 0
-        ? (rawBrief.targetDomains as DomainKey[])
-        : offline.suggestedToyBrief.targetDomains,
-      ageGroup: offline.ageGroup,
-      constraints: asNonEmptyString(rawBrief.constraints, offline.suggestedToyBrief.constraints)
-    }
+    parentScript: requireString(parsed.parentScript, 'parentScript'),
+    grandparentScript: requireString(parsed.grandparentScript, 'grandparentScript'),
+    referralNotice: typeof parsed.referralNotice === 'string' ? parsed.referralNotice : '',
+    checklistSteps: normalizeChecklist(parsed.checklistSteps, 'checklistSteps', 'chk'),
+    suggestedToyBrief,
+    ragCitations: citations,
+    ethicsLog: [],
+    disclaimer: typeof parsed.disclaimer === 'string' ? parsed.disclaimer : ''
   };
-
   draft.structuredSummary = buildObservationStructuredSummary(draft);
   return draft;
 }
 
-export function normalizeToyOutput(
+function clampParam(value: unknown, min: number, max: number, fallback: number): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function buildToyOutputFromModel(
   parsed: Record<string, unknown>,
-  offline: Toy3DOutput,
+  input: Toy3DInput,
+  citations: KnowledgeEntry[],
   bedSizeMm: number
 ): Toy3DOutput {
-  const chosenMold = VALID_MOLDS.includes(parsed.moldId as MoldId)
+  const moldId = VALID_MOLDS.includes(parsed.moldId as MoldId)
     ? (parsed.moldId as MoldId)
-    : offline.moldId;
-  const rawParams = (parsed.recommendedParams as Partial<ToyParams> | undefined) ?? {};
-  const clampNum = (v: unknown, min: number, max: number, fb: number) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : fb;
-  };
+    : chooseMoldByContext(
+        `${input.sourceTitle} ${input.designGoal} ${input.constraints}`,
+        input.targetDomains,
+        input.preferredMoldId
+      );
+  const catalogItem = MOLD_CATALOG.find((m) => m.moldId === moldId) ?? MOLD_CATALOG[0];
+  const defaults = getDefaultMoldParams(moldId);
+  const rawParams = isRecord(parsed.recommendedParams) ? parsed.recommendedParams : {};
+
   const mergedParams: ToyParams = {
-    ...offline.recommendedParams,
-    widthMm: clampNum(rawParams.widthMm, 90, bedSizeMm, offline.recommendedParams.widthMm),
-    depthMm: clampNum(rawParams.depthMm, 55, bedSizeMm, offline.recommendedParams.depthMm),
-    thicknessMm: clampNum(rawParams.thicknessMm, 3, 18, offline.recommendedParams.thicknessMm),
-    featureCount: Math.round(clampNum(rawParams.featureCount, 2, 8, offline.recommendedParams.featureCount)),
-    featureSizeMm: clampNum(rawParams.featureSizeMm, 35, 70, offline.recommendedParams.featureSizeMm),
-    reliefHeightMm: clampNum(rawParams.reliefHeightMm, 3, 55, offline.recommendedParams.reliefHeightMm),
-    clearanceMm: clampNum(rawParams.clearanceMm, 0.3, 1.5, offline.recommendedParams.clearanceMm)
+    ...defaults,
+    widthMm: clampParam(rawParams.widthMm, 90, bedSizeMm, defaults.widthMm),
+    depthMm: clampParam(rawParams.depthMm, 55, bedSizeMm, defaults.depthMm),
+    thicknessMm: clampParam(rawParams.thicknessMm, 3, 18, defaults.thicknessMm),
+    featureCount: Math.round(clampParam(rawParams.featureCount, 2, 8, defaults.featureCount)),
+    featureSizeMm: clampParam(rawParams.featureSizeMm, 35, 70, defaults.featureSizeMm),
+    reliefHeightMm: clampParam(rawParams.reliefHeightMm, 3, 55, defaults.reliefHeightMm),
+    clearanceMm: clampParam(rawParams.clearanceMm, 0.3, 1.5, defaults.clearanceMm)
   };
-  const cadResult = generateToyCAD(chosenMold, mergedParams, bedSizeMm);
+  if (input.ageGroup === '3-4') {
+    mergedParams.featureSizeMm = Math.max(mergedParams.featureSizeMm, 42);
+    mergedParams.thicknessMm = Math.max(mergedParams.thicknessMm, 9);
+  }
+
+  const cadResult = generateToyCAD(moldId, mergedParams, bedSizeMm);
+  const { sanitized: cleanValue, logs: ethicsLog } = sanitizeTextAndLog(
+    requireString(parsed.educationalValue, 'educationalValue')
+  );
+  const { sanitized: cleanGoal } = sanitizeTextAndLog(input.designGoal);
+
   return {
-    ...offline,
-    modeUsed: 'live',
-    moldId: chosenMold,
-    toyName: asNonEmptyString(parsed.toyName, offline.toyName),
-    educationalValue: asNonEmptyString(parsed.educationalValue, offline.educationalValue),
-    inclusivePlaySteps: asStringArray(parsed.inclusivePlaySteps, offline.inclusivePlaySteps),
-    ruralAdaptationTips: asNonEmptyString(parsed.ruralAdaptationTips, offline.ruralAdaptationTips),
+    module: 'toy-3d-studio',
+    moldId,
+    toyName: typeof parsed.toyName === 'string' && parsed.toyName.trim() ? parsed.toyName.trim() : catalogItem.name,
+    ageGroup: input.ageGroup,
+    sourceContext: `${input.sourceTitle} — ${cleanGoal}`,
+    educationalValue: cleanValue,
+    inclusivePlaySteps: requireStringArray(parsed.inclusivePlaySteps, 'inclusivePlaySteps'),
+    ruralAdaptationTips: requireString(parsed.ruralAdaptationTips, 'ruralAdaptationTips'),
     recommendedParams: cadResult.params,
-    cadResult
+    cadResult,
+    ragCitations: citations,
+    ethicsLog,
+    disclaimer:
+      typeof parsed.disclaimer === 'string' && parsed.disclaimer.trim()
+        ? parsed.disclaimer.trim()
+        : '【3D 玩教具安全提示】导出标准 .STL 图纸与打印说明单后，交给学校机房或打印店线下制作；打印完成后请轻磨边角毛刺，确认光滑无尖锐再投入班级。'
   };
 }
 
-// 拒绝空对象和与当前任务无关的 JSON，避免整份本地模板被标为在线结果。
-function hasModuleContent(module: AnyModulePayload['module'], data: Record<string, unknown>): boolean {
-  const hasText = (value: unknown) => typeof value === 'string' && Boolean(value.trim());
-  if (module === 'lesson-optimizer') {
-    return Array.isArray(data.optimizedSections) && data.optimizedSections.some(section => hasText(section?.optimized));
-  }
-  if (module === 'observation-tracker') {
-    return hasText(data.parentScript) || hasText(data.stateAndStageSummary) ||
-      Object.values(data.iepPlan ?? {}).some(hasText);
-  }
-  return VALID_MOLDS.includes(data.moldId as MoldId) || hasText(data.educationalValue) ||
-    (Array.isArray(data.inclusivePlaySteps) && data.inclusivePlaySteps.some(hasText));
-}
+/* ------------------------------------------------------------------ */
+/* 生成：1 次在线重试；仍不完整则抛 ModelOutputError。                */
+/* ------------------------------------------------------------------ */
 
-async function generateStructuredOutput(
-  module: AnyModulePayload['module'],
+async function generateModuleOutput<T>(
   options: RunAgentOptions,
   system: string,
   prompt: string,
-  onRetry: (reason: string) => void
-): Promise<Record<string, unknown>> {
+  onRetry: (reason: string) => void,
+  validate: (parsed: Record<string, unknown>) => T
+): Promise<T> {
   let retryPrompt = prompt;
   for (let attempt = 0; ; attempt++) {
-    let parsed: Record<string, unknown> | null = null;
-    try {
-      const raw = await callOpenAICompatible(options.llmConfig, system, retryPrompt, options.signal);
-      parsed = repairAndParseJson(raw);
-    } catch (error) {
-      if (!(error instanceof SyntaxError) || options.signal?.aborted) throw error;
+    const raw = await callOpenAICompatible(options.llmConfig, system, retryPrompt, options.signal);
+    const parsed = repairAndParseJson(raw);
+    let reason: string;
+    if (!parsed) {
+      reason = '模型回复无法解析为有效 JSON';
+    } else {
+      try {
+        return validate(parsed);
+      } catch (error) {
+        if (!(error instanceof ModelOutputError)) throw error;
+        reason = error.message;
+      }
     }
-    if (parsed && hasModuleContent(module, parsed)) return parsed;
-    const reason = parsed ? 'JSON 缺少可用的方案内容' : '模型回复无法解析为有效 JSON';
-    if (attempt === 1) throw new Error(reason + '（已尝试本地修复并在线重试 1 次）');
+    if (attempt === 1) throw new ModelOutputError(`${reason}（已在线重试 1 次）`);
     onRetry(reason);
-    retryPrompt = prompt + '\n上次' + reason + '。请按系统字段重新输出完整 JSON 对象，检查引号、转义和括号，不附解释。';
+    retryPrompt =
+      prompt + `\n上次${reason}。请按系统字段重新输出完整 JSON 对象，检查引号、转义和括号，不附解释。`;
   }
+}
+
+function lessonFacts(input: LessonInput): string[] {
+  return [
+    `原教案：《${input.title || '未命名教案'}》`,
+    `年龄段：${ageGroupLabel(input.ageGroup)}`,
+    '场景：集体教学活动',
+    `班内特需关注：${input.needsFocus.length > 0 ? input.needsFocus.join('、') : '未特别标注'}`
+  ];
+}
+
+function observationFacts(input: ObservationInput): string[] {
+  return [
+    `观察对象：${input.childAlias.trim() || '该幼儿'}`,
+    `年龄段：${ageGroupLabel(input.ageGroup)}`,
+    `场景：${input.playZone}`,
+    `记录要点：${input.selectedTags.length > 0 ? input.selectedTags.join('、') : '以原文日常记录为准'}`
+  ];
+}
+
+function toyFacts(input: Toy3DInput): string[] {
+  const source =
+    input.sourceModule === 'lesson-optimizer'
+      ? '教师教案直接推导'
+      : input.sourceModule === 'observation-tracker'
+        ? '幼儿日常/游戏观察定制'
+        : '玩教具小工坊定制';
+  return [
+    `需求来源：${source}（《${input.sourceTitle}》）`,
+    `年龄段：${ageGroupLabel(input.ageGroup)}`,
+    `目标领域：${input.targetDomains.join('、') || '未指定'}`,
+    `设计目标：${input.designGoal.slice(0, 80)}`
+  ];
 }
 
 export async function runAgentModule(
@@ -484,39 +615,73 @@ export async function runAgentModule(
 
   emit({ stage: 1, name: names[0], status: 'running', summary: '正在解析输入文本与客观要素...' });
 
-  let baseOffline:
-    | { facts: string[]; citations: KnowledgeEntry[]; output: LessonOutput }
-    | { facts: string[]; citations: KnowledgeEntry[]; output: ObservationOutput }
-    | { facts: string[]; citations: KnowledgeEntry[]; output: Toy3DOutput };
+  let citations: KnowledgeEntry[];
+  let facts: string[];
+  let guardOutput: LessonOutput | ObservationOutput | null = null;
 
   if (payload.module === 'lesson-optimizer') {
-    baseOffline = runLessonOffline(payload.input, customKnowledge);
+    const input = payload.input;
+    const cleanedText = input.rawText.trim();
+    const inferredDomains = inferDomainsFromLesson(`${input.title} ${cleanedText}`, input.needsFocus);
+    citations = retrieveKnowledge({
+      text: `${input.title} ${cleanedText} ${input.needsFocus.join('、')}`,
+      ageGroup: input.ageGroup,
+      domains: inferredDomains,
+      customEntries: customKnowledge,
+      topK: 5
+    });
+    facts = lessonFacts(input);
+    if (!hasSubstantiveLessonContent(cleanedText)) {
+      guardOutput = buildLessonNeedsMoreInfo(input, citations, inferredDomains);
+    }
   } else if (payload.module === 'observation-tracker') {
-    baseOffline = runObservationOffline(payload.input, customKnowledge);
+    const input = payload.input;
+    const cleanedText = input.rawText.trim();
+    const domains = inferDomainsFromObservation(cleanedText, input.selectedTags);
+    citations = retrieveKnowledge({
+      text: `${cleanedText} ${input.selectedTags.join(' ')} ${input.playZone}`,
+      ageGroup: input.ageGroup,
+      domains,
+      customEntries: customKnowledge,
+      topK: 5
+    });
+    facts = observationFacts(input);
+    if (!hasSubstantiveObservationContent(cleanedText, input.selectedTags)) {
+      guardOutput = buildObservationNeedsMoreInfo(input, citations, domains);
+    }
   } else {
-    baseOffline = runToy3DOffline(payload.input, customKnowledge, bedSizeMm);
+    const input = payload.input;
+    const combined = `${input.sourceTitle} ${input.designGoal} ${input.constraints}`;
+    citations = retrieveKnowledge({
+      text: `${combined} 玩教具 低成本 材料 安全`,
+      ageGroup: input.ageGroup,
+      domains: input.targetDomains,
+      customEntries: customKnowledge,
+      topK: 4
+    });
+    facts = toyFacts(input);
   }
 
   emit({
     stage: 1,
     name: names[0],
-    status: baseOffline.output && 'needsMoreInfo' in baseOffline.output && baseOffline.output.needsMoreInfo ? 'warn' : 'done',
-    summary: baseOffline.facts[0] ?? '已完成输入要素抽取',
-    detail: baseOffline.facts
+    status: guardOutput ? 'warn' : 'done',
+    summary: facts[0] ?? '已完成输入要素抽取',
+    detail: facts
   });
 
-  if ('needsMoreInfo' in baseOffline.output && baseOffline.output.needsMoreInfo) {
+  if (guardOutput) {
     emit({
       stage: 2,
       name: names[1],
       status: 'done',
-      summary: `已就绪 ${baseOffline.citations.length} 条本地标准，等待补充信息后执行深度生成`
+      summary: `已就绪 ${citations.length} 条园本依据，等待补充信息后执行深度生成`
     });
     emit({
       stage: 3,
       name: names[2],
       status: 'warn',
-      summary: '输入信息过短，已返回引导追问卡片'
+      summary: '输入信息不足，已返回引导追问卡片（未调用模型）'
     });
     emit({
       stage: 4,
@@ -524,76 +689,80 @@ export async function runAgentModule(
       status: 'done',
       summary: '防幻觉追问校验通过'
     });
-    return { output: baseOffline.output, stages };
+    return { output: guardOutput, stages };
   }
 
   emit({
     stage: 2,
     name: names[1],
     status: 'done',
-    summary: `本地 Hybrid RAG 精准命中 ${baseOffline.citations.length} 条权威依据`,
-    detail: baseOffline.citations.map((c) => `${c.id}: ${c.title}`)
+    summary: `本地 Hybrid RAG 精准命中 ${citations.length} 条权威依据`,
+    detail: citations.map((c) => `${c.id}: ${c.title}`)
   });
 
-  const canTryLive = options.llmConfig.mode === 'live' && Boolean(options.llmConfig.apiKey?.trim());
-  let finalOutput: AnyModuleOutput = baseOffline.output;
-  let fallbackNote: string | undefined;
+  if (!options.llmConfig.apiKey?.trim()) {
+    throw new AgentUnavailableError(NO_API_KEY_MESSAGE);
+  }
 
+  const modelName = options.llmConfig.model || 'DeepSeek';
   emit({
     stage: 3,
     name: names[2],
     status: 'running',
-    summary: canTryLive
-      ? `正在调用 ${options.llmConfig.model || 'DeepSeek'} 结合检索依据生成结构化方案...`
-      : '使用同构本地高仿真循证引擎生成结构化方案...'
+    summary: `正在调用 ${modelName} 结合检索依据生成结构化方案...`
   });
 
-  if (options.llmConfig.mode === 'live') {
-    try {
-      if (!canTryLive) throw new Error('在线模式缺少可用的客户端或服务端密钥');
-      const sysPrompt =
-        options.customPrompts?.[payload.module]?.trim() || DEFAULT_SYSTEM_PROMPTS[payload.module];
-      const ragContext = baseOffline.citations
-        .map((c) => `[${c.id}] (${c.source}) ${c.title}: ${c.content}`)
-        .join('\n');
+  const sysPrompt = options.customPrompts?.[payload.module]?.trim() || DEFAULT_SYSTEM_PROMPTS[payload.module];
+  const ragContext = citations.map((c) => `[${c.id}] (${c.source}) ${c.title}: ${c.content}`).join('\n');
+  // OCR 已提取正文，避免把整张照片的 base64 串当成文本发给模型。
+  const inputText = JSON.stringify(payload.input, (key, value) =>
+    key === 'photoDataUrl' ? undefined : value
+  );
+  const userPrompt = `【用户输入】\n${inputText}\n\n【本地知识库参考，仅采纳与输入相符的情境】\n${ragContext}\n\n请严格仅输出合法 JSON 对象，不要附加多余解释文本。`;
 
-      // OCR 已提取正文，避免把整张照片的 base64 串当成文本发给模型。
-      const inputText = JSON.stringify(payload.input, (key, value) => key === 'photoDataUrl' ? undefined : value);
-      const userPrompt = `【用户输入】\n${inputText}\n\n【本地知识库参考，仅采纳与输入相符的情境】\n${ragContext}\n\n请严格仅输出合法 JSON 对象，不要附加多余解释文本。`;
-
-      const parsed = await generateStructuredOutput(payload.module, options, sysPrompt, userPrompt, reason => {
-        emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' });
-      });
-
-      if (payload.module === 'lesson-optimizer') {
-        finalOutput = normalizeLessonOutput(parsed, baseOffline.output as LessonOutput, payload.input.rawText);
-      } else if (payload.module === 'observation-tracker') {
-        finalOutput = normalizeObservationOutput(parsed, baseOffline.output as ObservationOutput);
-      } else {
-        finalOutput = normalizeToyOutput(parsed, baseOffline.output as Toy3DOutput, bedSizeMm);
-      }
-    } catch (err) {
-      if (options.signal?.aborted) {
-        throw err;
-      }
-      fallbackNote = err instanceof Error ? err.message : '在线大模型连接失败，已自动切换同构本地引擎演示';
-      finalOutput = {
-        ...baseOffline.output,
-        modeUsed: 'offline',
-        fallbackReason: fallbackNote
-      };
+  let finalOutput: AnyModuleOutput;
+  try {
+    if (payload.module === 'lesson-optimizer') {
+      finalOutput = await generateModuleOutput(
+        options,
+        sysPrompt,
+        userPrompt,
+        (reason) => emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' }),
+        (parsed) => buildLessonOutputFromModel(parsed, payload.input, citations)
+      );
+    } else if (payload.module === 'observation-tracker') {
+      finalOutput = await generateModuleOutput(
+        options,
+        sysPrompt,
+        userPrompt,
+        (reason) => emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' }),
+        (parsed) => buildObservationOutputFromModel(parsed, payload.input, citations)
+      );
+    } else {
+      finalOutput = await generateModuleOutput(
+        options,
+        sysPrompt,
+        userPrompt,
+        (reason) => emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' }),
+        (parsed) => buildToyOutputFromModel(parsed, payload.input, citations, bedSizeMm)
+      );
     }
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    emit({
+      stage: 3,
+      name: names[2],
+      status: 'warn',
+      summary: toTeacherFacingMessage(error)
+    });
+    throw error;
   }
 
   emit({
     stage: 3,
     name: names[2],
-    status: fallbackNote ? 'warn' : 'done',
-    summary: fallbackNote
-      ? `在线推理降级提示：${fallbackNote}`
-      : finalOutput.modeUsed === 'live'
-        ? `已完成 ${options.llmConfig.model || 'DeepSeek'} 循证方案生成`
-        : '已完成同构本地高仿真循证方案生成'
+    status: 'done',
+    summary: `已完成 ${modelName} 循证方案生成`
   });
 
   if (finalOutput.module === 'lesson-optimizer') {
@@ -625,4 +794,44 @@ export async function runAgentModule(
   });
 
   return { output: finalOutput, stages };
+}
+
+/* ------------------------------------------------------------------ */
+/* 过渡期编译兼容（阶段 7 重写测试后删除）。                          */
+/* ------------------------------------------------------------------ */
+
+/** @deprecated 使用 buildLessonOutputFromModel。 */
+export function normalizeLessonOutput(
+  parsed: Record<string, unknown>,
+  offline: LessonOutput,
+  rawText?: string
+): LessonOutput {
+  return buildLessonOutputFromModel(
+    parsed,
+    {
+      title: offline.lessonTitle,
+      ageGroup: offline.ageGroup,
+      rawText: rawText ?? '',
+      needsFocus: offline.specialNeedsNote ? [offline.specialNeedsNote] : []
+    },
+    offline.ragCitations
+  );
+}
+
+/** @deprecated 使用 buildObservationOutputFromModel。 */
+export function normalizeObservationOutput(
+  parsed: Record<string, unknown>,
+  offline: ObservationOutput
+): ObservationOutput {
+  return buildObservationOutputFromModel(
+    parsed,
+    {
+      childAlias: offline.childAlias,
+      ageGroup: offline.ageGroup,
+      playZone: offline.playZone,
+      rawText: offline.objectiveFacts.join('。'),
+      selectedTags: []
+    },
+    offline.ragCitations
+  );
 }
