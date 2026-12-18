@@ -12,6 +12,8 @@ import { createAssistantRouter } from './assistant/router';
 import { mapAgentError } from './errorMap';
 import { runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
+import { createKbRouter } from './kb/router';
+import { initKbService } from './kb/search';
 import { NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
 import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
@@ -21,6 +23,8 @@ export { mapAgentError } from './errorMap';
 
 export function createApp(): express.Express {
   ensureAuthInitialized();
+  // 知识库启动时同步加载；加载失败只打日志（[kb] load failed），不阻塞服务启动，/api/kb/* 会回 503 kb_not_ready
+  initKbService();
 
   const app = express();
   if (process.env.TRUST_PROXY === '1') {
@@ -45,6 +49,9 @@ export function createApp(): express.Express {
 
   app.use('/api', createAuthRouter());
   app.use('/api/assistant', createAssistantRouter());
+
+  // 知识库检索接口：全部挂 requireAuth（trzp_session Cookie），管理接口再叠 developer 校验
+  app.use('/api/kb', createKbRouter());
 
   app.post('/api/test-llm', requireAuth, requireDeveloper, async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Partial<LLMConfig>;

@@ -432,3 +432,85 @@ export interface ChatTurnResponse {
   suggestedCategory?: SessionCategory;
   structuredBlocks?: StructuredSupportBlocks;
 }
+
+// ============================================================================
+// 服务端知识库（依据层）类型契约
+// 与上面的 KnowledgeEntry（判据层/旧对话层）分开定义：KnowledgeChunk 是服务端
+// BM25 检索库里的条目，category 使用清洗后的五类 + 'custom'（园本补充库专用）。
+// 需要交给旧对话/模块层时，必须走 toKnowledgeEntry() 显式转换，禁止 as 强转。
+// ============================================================================
+
+/** 内置清洗数据的五类 + 开发者维护的园本补充库 'custom' */
+export type KnowledgeCategory = 'policy' | 'observation' | 'curriculum' | 'theory' | 'case' | 'custom';
+
+export interface KnowledgeChunk {
+  id: string;
+  source: string;
+  category: KnowledgeCategory;
+  title: string;
+  ageGroups: AgeGroup[];
+  domains: DomainKey[];
+  keywords: string[];
+  content: string;
+  docId: string;
+  docTitle: string;
+  docType?: string;
+  sensitive?: boolean;
+  year?: number | null;
+  docNumber?: string | null;
+  privacyChecked?: boolean;
+  contentHash?: string;
+  mergedFrom?: string[];
+}
+
+/** POST /api/kb/search 的命中条目（KnowledgeHit 接口契约） */
+export interface KnowledgeHit {
+  id: string;
+  docId: string;
+  docTitle: string;
+  source: string;
+  category: KnowledgeCategory;
+  ageGroups: AgeGroup[];
+  domains: DomainKey[];
+  title: string;
+  content: string;
+  score: number;
+  matchedTerms: string[];
+  sensitive: boolean;
+  year: number | null;
+  docNumber: string | null;
+}
+
+export interface KbSearchRequest {
+  query: string;
+  topK?: number;
+  categories?: KnowledgeCategory[];
+  ageGroup?: AgeGroup;
+  domains?: DomainKey[];
+  allowSensitive?: boolean;
+}
+
+export type KbConfidence = 'high' | 'low' | 'none';
+
+export interface KbSearchResponse {
+  hits: KnowledgeHit[];
+  noEvidence: boolean;
+  confidence: KbConfidence;
+  /** 最终检索词（空格拼接的字符串），不是数组 */
+  rewritten: string;
+  /** 可选：仅调试用，保留扩展过程 */
+  rewrittenTerms?: string[];
+  /** 本次检索耗时（ms，不含 LLM 改写等待） */
+  took: number;
+}
+
+export interface KbStats {
+  builtin: number;
+  custom: number;
+  sensitive: number;
+  /** 0–1 的小数 */
+  policyYearCoverage: number;
+  terms: number;
+  memoryMB: number;
+  loadedAt: string;
+}
