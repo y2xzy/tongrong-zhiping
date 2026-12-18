@@ -394,6 +394,28 @@ export interface ChatMessage {
   structuredBlocks?: StructuredSupportBlocks;
   savedToFavorites?: boolean;
   assistant?: { runId: string; status: AssistantRunStatus; replyText?: string };
+  /** 助手入口的班型追问卡片（教师选择/确认后 answered=true） */
+  classAsk?: ClassAskState;
+}
+
+export interface ClassAskState {
+  askId: string;
+  answered: boolean;
+  /** 已选结果的白话标签，例如“中班”“其他班（K1班）”“没有固定班级” */
+  answerLabel?: string;
+  /** 等待超过 10 分钟无回复 → true（卡片保留，回答后继续原任务） */
+  paused?: boolean;
+}
+
+/** 班型未确认时暂存的原始请求；教师回答后从原步骤继续。 */
+export interface PendingAssistantTurn {
+  text: string;
+  intent?: ChatIntent;
+  ageGroup?: AgeGroup;
+  sceneHint?: PlayZone;
+  childAliasHint?: string;
+  specialNeedsNote?: string;
+  createdAt: number;
 }
 
 export interface ChatSession {
@@ -406,6 +428,10 @@ export interface ChatSession {
   updatedAt: number;
   messages: ChatMessage[];
   activeArtifact?: CanvasArtifact;
+  /** 本会话的班型确认状态（小班/中班/大班/其他班/没有），按会话隔离 */
+  classContext?: import('./classContext').ClassContext;
+  /** 等待教师回答班型期间暂存的原任务 */
+  pendingAssistantTurn?: PendingAssistantTurn;
 }
 
 export interface ChatTurnRequest {
@@ -461,6 +487,8 @@ export interface KnowledgeChunk {
   privacyChecked?: boolean;
   contentHash?: string;
   mergedFrom?: string[];
+  /** 开发者后台确认入库 / 教师个人库条目的入库时间 */
+  createdAt?: string;
 }
 
 /** POST /api/kb/search 的命中条目（KnowledgeHit 接口契约） */

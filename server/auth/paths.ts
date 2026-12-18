@@ -24,3 +24,17 @@ export function getUsersDir(): string {
 export function getRunsDir(): string {
   return path.join(getDataDir(), 'runs');
 }
+
+/** 每个账号一份的服务端工作区文件目录（教研记录/成长档案/收藏方案/交互日志等）。 */
+export function getWorkspaceDir(): string {
+  return path.join(getDataDir(), 'workspace');
+}
+
+/** 开发者后台模型配置（仅服务端保存，密钥不返回前端）。 */
+export function getModelConfigFile(): string {
+  return path.join(getDataDir(), 'model-config.json');
+}
+
+export function getModelConfigAuditFile(): string {
+  return path.join(getDataDir(), 'model-config-audit.json');
+}

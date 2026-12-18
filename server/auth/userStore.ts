@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { hashPassword } from './password';
 import { getDataDir, getUsersFilePath } from './paths';
+import { isServerModelReady } from '../modelConfig/store';
 import type { UserRole } from './tokens';
 
 export interface UserRecord {
@@ -201,6 +202,6 @@ export function toSelfDto(record: UserRecord, usedToday: number): SelfDto {
     role: record.role,
     dailyQuota: record.dailyQuota,
     usedToday,
-    serverModelReady: Boolean(process.env.DEEPSEEK_API_KEY?.trim())
+    serverModelReady: isServerModelReady()
   };
 }

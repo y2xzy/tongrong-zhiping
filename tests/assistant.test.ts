@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,9 +17,11 @@ import { buildSummaryReply, cancelActiveRun, isRunActive, resolveRefs, runPlan }
 import { runStore } from '../server/assistant/runStore';
 import type { AssistantTool } from '../server/assistant/tools';
 import { mockModelSequence } from './helpers/mockModel';
+import { removeDirSafely, restoreEnv, snapshotEnv } from './helpers/testEnv';
 
 let dataDir = '';
 let runCounter = 0;
+const envSnapshot = snapshotEnv();
 
 function nextRunId(): string {
   runCounter += 1;
@@ -112,13 +114,14 @@ beforeAll(() => {
   process.env.TRZP_DATA_DIR = dataDir;
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 afterAll(() => {
-  delete process.env.TRZP_DATA_DIR;
-  try {
-    fs.rmSync(dataDir, { recursive: true, force: true });
-  } catch {
-    // ignore
-  }
+  vi.unstubAllGlobals();
+  restoreEnv(envSnapshot);
+  removeDirSafely(dataDir);
 });
 
 describe('B01 多动作触发判断', () => {
@@ -578,7 +581,7 @@ describe('执行器 B08-B13', () => {
     const summary = events[events.length - 1];
     if (summary.event === 'summary') {
       expect(summary.data.replyText).toContain('请把原来的教案内容粘贴或拍照发给我');
-      expect(summary.data.replyText).toContain('补充后请再发一次这句话。');
+      expect(summary.data.replyText).toContain('补充后请点「继续完成计划」，会接着原来的步骤往下做，不用重新描述全部任务。');
     }
   });
 

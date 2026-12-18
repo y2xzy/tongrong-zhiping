@@ -13,6 +13,8 @@ const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
 export const KB_DATA_FILE = 'knowledge_base.cleaned.json';
 export const KB_MANIFEST_FILE = 'kb_manifest.json';
 export const KB_CUSTOM_FILE = 'custom.json';
+/** 开发者后台人工确认入库的共享条目（knowledge-base/admin/approved.json 的相对文件名） */
+export const KB_APPROVED_FILE = 'approved.json';
 
 const BUILTIN_CATEGORIES: ReadonlySet<string> = new Set(['policy', 'observation', 'curriculum', 'theory', 'case']);
 const ALL_CATEGORIES: ReadonlySet<string> = new Set([...BUILTIN_CATEGORIES, 'custom']);
@@ -114,6 +116,7 @@ export function parseKnowledgeChunk(raw: unknown, options: ParseChunkOptions = {
   else if (raw.docNumber === null) chunk.docNumber = null;
   if (raw.privacyChecked === true) chunk.privacyChecked = true;
   if (typeof raw.contentHash === 'string' && raw.contentHash) chunk.contentHash = raw.contentHash;
+  if (typeof raw.createdAt === 'string' && raw.createdAt) chunk.createdAt = raw.createdAt;
   const mergedFrom = toStringArray(raw.mergedFrom);
   if (mergedFrom.length > 0) chunk.mergedFrom = mergedFrom;
 
@@ -211,6 +214,29 @@ export function saveCustomCorpus(dataDir: string, entries: KnowledgeChunk[]): vo
   const payload = { entries };
   fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 1), 'utf8');
   fs.renameSync(tmpPath, filePath);
+}
+
+/**
+ * 读取“开发者后台确认入库”的共享条目（approved.json）。
+ * 文件不存在视为空；任何一条不合法只跳过该条，不影响内置库加载。
+ */
+export function loadApprovedCorpus(approvedFilePath: string): KnowledgeChunk[] {
+  if (!fs.existsSync(approvedFilePath)) return [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(approvedFilePath, 'utf8'));
+    if (!isRecord(parsed) || !Array.isArray(parsed.entries)) return [];
+    const out: KnowledgeChunk[] = [];
+    const seen = new Set<string>();
+    for (const raw of parsed.entries) {
+      const chunk = parseKnowledgeChunk(raw, { allowed: ALL_CATEGORIES });
+      if (!chunk || seen.has(chunk.id)) continue;
+      seen.add(chunk.id);
+      out.push(chunk);
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 /** 读取同义词表 / 领域术语表 / 敏感词表（默认放在 server/kb 目录）。 */

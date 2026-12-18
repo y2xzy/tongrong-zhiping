@@ -1,19 +1,25 @@
 import { Router, type Request, type Response } from 'express';
 import { randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { getAuthUser, requireAuth, type AuthUser } from '../auth/middleware';
 import { isOverDailyQuota, makeOnModelCall } from '../auth/quota';
-import { resolveLLMConfig } from '../llmConfig';
+import { getEffectiveLLMConfig } from '../modelConfig/store';
 import { mapAgentError } from '../errorMap';
+import { normalizeClassContext } from '../../shared/classContext';
 import { runChatTurn } from '../../shared/agent/chatEngine';
 import { MAX_MESSAGE_CHARS } from '../../shared/assistant/limits';
 import { shouldConsiderAssistant } from '../../shared/assistant/trigger';
 import { isTerminalRunStatus } from '../../shared/assistant/types';
 import type { AssistantRun, AssistantRunEvent } from '../../shared/assistant/types';
-import type { AgeGroup, CanvasArtifact, ChatTurnRequest, PlayZone } from '../../shared/types';
+import type { AgeGroup, CanvasArtifact, ChatTurnRequest, KbSearchResponse, PlayZone } from '../../shared/types';
+import { inferClassContext } from './classInfer';
 import { planAssistantTurn } from './planner';
 import { cancelActiveRun, runPlan } from './executor';
 import { runStore } from './runStore';
-import { AGE_GROUPS, PLAY_ZONES } from './tools/shared';
+import { AGE_GROUPS, PLAY_ZONES, type KbToolSearchOutcome } from './tools/shared';
+import { exportFilePath } from './tools/exportDoc';
+import { buildMemoryContext, captureMemoryFromMessage, rememberSessionContext } from '../memory/store';
 
 type HistoryTurn = { role: 'user' | 'assistant'; content: string };
 
@@ -52,9 +58,70 @@ function runNotFound(res: Response): void {
   res.status(404).json({ ok: false, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' });
 }
 
+/**
+ * searchKnowledge 专用桥：用当前请求的登录 Cookie 在进程内调用服务端 POST /api/kb/search。
+ * 工具本身不直接读知识库 JSON，身份只来自当前登录 Cookie。
+ */
+async function kbSearchViaHttp(
+  req: Request,
+  input: { query: string; category?: string; topK?: number }
+): Promise<KbToolSearchOutcome> {
+  const port = req.socket.localPort;
+  const cookie = req.headers.cookie ?? '';
+  if (!port) return { ok: false, reason: 'unavailable' };
+  if (!cookie) return { ok: false, reason: 'unauthorized', status: 401 };
+  try {
+    const resp = await fetch(`http://127.0.0.1:${port}/api/kb/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({
+        query: input.query,
+        ...(input.topK ? { topK: input.topK } : {}),
+        ...(input.category ? { categories: [input.category] } : {})
+      })
+    });
+    if (resp.status === 401) return { ok: false, reason: 'unauthorized', status: 401 };
+    if (resp.status === 503 || resp.status === 429) return { ok: false, reason: 'unavailable', status: resp.status };
+    if (!resp.ok) return { ok: false, reason: 'error', status: resp.status };
+    const data = (await resp.json()) as KbSearchResponse;
+    return { ok: true, data };
+  } catch {
+    return { ok: false, reason: 'unavailable' };
+  }
+}
+
 export function createAssistantRouter(): Router {
   const router = Router();
   router.use(requireAuth);
+
+  /* ---------------- POST /api/assistant/class-context ---------------- */
+  /** 班型识别：模型只提出建议（classType/className/classCount/confidence），由前端/教师决定是否采用。 */
+  router.post('/class-context', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const message = typeof body.message === 'string' ? body.message.trim() : '';
+      if (!message) {
+        res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '请输入要识别的内容。' });
+        return;
+      }
+      if (message.length > MAX_MESSAGE_CHARS) {
+        res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: `一次最多输入 ${MAX_MESSAGE_CHARS} 个字。` });
+        return;
+      }
+      if (quotaExceededResponse(res, user)) return;
+      const history = sanitizeHistory(body.history);
+      const suggestion = await inferClassContext(
+        { message, history },
+        { llmConfig: getEffectiveLLMConfig(), onModelCall: makeOnModelCall(user) }
+      );
+      res.json({ ok: true, suggestion });
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '班型识别暂时不可用，请稍后再试。' });
+      }
+    }
+  });
 
   /* ---------------- POST /api/assistant/plan ---------------- */
   router.post('/plan', async (req: Request, res: Response) => {
@@ -95,10 +162,11 @@ export function createAssistantRouter(): Router {
           ? body.childAliasHint.trim().slice(0, 20)
           : undefined;
       const allowCreateCompanionActivity = body.allowCreateCompanionActivity === true;
+      const classContext = normalizeClassContext(body.classContext);
 
       if (quotaExceededResponse(res, user)) return;
       const onModelCall = makeOnModelCall(user);
-      const llmConfig = resolveLLMConfig({});
+      const llmConfig = getEffectiveLLMConfig();
 
       const reqAbort = new AbortController();
       res.on('close', () => {
@@ -127,6 +195,27 @@ export function createAssistantRouter(): Router {
       };
 
       try {
+        // 记忆捕获（服务端完成）：会话记忆 + 老师明确说“记住：…”；说“不要记住”时不写长期记忆
+        try {
+          if (conversationId) {
+            rememberSessionContext(user.id, { sessionId: conversationId, history, message });
+          }
+          captureMemoryFromMessage(user.id, message, {
+            ...(conversationId ? { sessionId: conversationId } : {}),
+            ...(classContext ? { classContext } : {}),
+            ...(childAliasHint ? { childAlias: childAliasHint } : {})
+          });
+        } catch {
+          // 记忆失败不影响本轮规划
+        }
+
+        // 相关长期记忆（只注入当前账号且相关的教师/班级/同学/会话记忆，限长 600 字）
+        const relevantMemory = buildMemoryContext(user.id, {
+          ...(conversationId ? { sessionId: conversationId } : {}),
+          ...(classContext ? { classContext } : {}),
+          ...(childAliasHint ? { childAlias: childAliasHint } : {})
+        });
+
         // 服务端同样先跑触发判断，防止直接调接口绕过。
         if (!shouldConsiderAssistant(message)) {
           await runSingle();
@@ -134,7 +223,7 @@ export function createAssistantRouter(): Router {
         }
 
         const planned = await planAssistantTurn(
-          { message, history, activeArtifact, ageGroupHint, sceneHint, childAliasHint },
+          { message, history, activeArtifact, ageGroupHint, sceneHint, childAliasHint, classContext, memoryContext: relevantMemory },
           { llmConfig, signal: reqAbort.signal, onModelCall }
         );
         if (reqAbort.signal.aborted || res.writableEnded) return;
@@ -158,6 +247,8 @@ export function createAssistantRouter(): Router {
           runId: `run_${randomBytes(6).toString('hex')}`,
           userId: user.id,
           ...(conversationId ? { conversationId } : {}),
+          ...(classContext ? { classContext } : {}),
+          llmConfigVersion: llmConfig.configVersion,
           status: 'planned',
           plan: planned.plan,
           steps: planned.plan.steps.map((step) => ({ stepId: step.id, status: 'pending' as const })),
@@ -210,6 +301,14 @@ export function createAssistantRouter(): Router {
         res.status(409).json({ ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' });
         return;
       }
+      if (run.status === 'awaiting_confirmation') {
+        res.status(409).json({
+          ok: false,
+          code: 'CONFIRMATION_REQUIRED',
+          message: '这一步需要您先确认，确认后才会继续。'
+        });
+        return;
+      }
 
       // 终态 run：只回放，不记录幂等键；未开始的 run 记录幂等键。
       if (!isTerminalRunStatus(run.status)) {
@@ -245,8 +344,9 @@ export function createAssistantRouter(): Router {
           user: { id: user.id },
           signal: abortCtrl.signal,
           emit,
-          llmConfig: resolveLLMConfig({}),
-          onModelCall: makeOnModelCall(user)
+          llmConfig: getEffectiveLLMConfig(run.llmConfigVersion),
+          onModelCall: makeOnModelCall(user),
+          kbSearch: (input) => kbSearchViaHttp(req, input)
         });
       } catch (err) {
         const mapped = mapAgentError(err);
@@ -308,6 +408,174 @@ export function createAssistantRouter(): Router {
       res.json({ ok: true, run });
     } catch {
       res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
+    }
+  });
+
+  /* ---------------- POST /api/assistant/runs/:runId/confirm ---------------- */
+  /** 教师确认/取消需要确认的步骤（写档案、收藏方案、导出文档）。重复提交幂等。 */
+  router.post('/runs/:runId/confirm', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const runId = String(req.params.runId ?? '');
+      const run = await runStore.get(user.id, runId);
+      if (!run) {
+        runNotFound(res);
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const stepId = typeof body.stepId === 'string' ? body.stepId : '';
+      const decision = body.decision === 'cancel' ? 'cancel' : body.decision === 'approve' ? 'approve' : '';
+      if (!stepId || !decision) {
+        res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '请求内容不完整。' });
+        return;
+      }
+      const state = run.steps.find((s) => s.stepId === stepId);
+      if (!state) {
+        res.status(404).json({ ok: false, code: 'STEP_NOT_FOUND', message: '找不到这一步。' });
+        return;
+      }
+      // 幂等：已完成的步骤再次确认 → 直接返回当前快照，不重复执行
+      if (state.status === 'completed' || state.status === 'cancelled') {
+        res.json({ ok: true, run });
+        return;
+      }
+      if (run.status === 'running') {
+        res.status(409).json({ ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' });
+        return;
+      }
+      const now = new Date().toISOString();
+      if (decision === 'approve') {
+        if (state.status !== 'awaiting_confirm' && state.confirmed !== true) {
+          res.status(409).json({ ok: false, code: 'NOT_AWAITING_CONFIRM', message: '这一步现在不需要确认。' });
+          return;
+        }
+        state.confirmed = true;
+        state.confirmedAt = state.confirmedAt ?? now;
+        if (state.status === 'awaiting_confirm') state.status = 'pending';
+        if (run.status === 'awaiting_confirmation' || run.status === 'partially_completed' || run.status === 'failed') {
+          run.status = 'planned';
+        }
+        await runStore.save(run);
+        res.json({ ok: true, run });
+        return;
+      }
+      // cancel：这一步以及后面还没做的步骤全部取消，run 置 cancelled
+      for (const s of run.steps) {
+        if (s.stepId === stepId || s.status === 'pending' || s.status === 'awaiting_confirm') {
+          if (s.status !== 'completed' && s.status !== 'cancelled') {
+            s.status = 'cancelled';
+            s.reason = 'user_cancelled';
+            s.finishedAt = now;
+          }
+        }
+      }
+      run.status = 'cancelled';
+      run.cancelReason = 'user_cancelled';
+      run.updatedAt = now;
+      await runStore.save(run);
+      res.json({ ok: true, run });
+    } catch {
+      res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
+    }
+  });
+
+  /* ---------------- POST /api/assistant/runs/:runId/resume ---------------- */
+  /** needs_input 回答后从原步骤继续：把补充内容填进缺失参数，步骤恢复 pending，由 /run 接着执行。 */
+  router.post('/runs/:runId/resume', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const runId = String(req.params.runId ?? '');
+      const run = await runStore.get(user.id, runId);
+      if (!run) {
+        runNotFound(res);
+        return;
+      }
+      if (run.status === 'running') {
+        res.status(409).json({ ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedStepId = typeof body.stepId === 'string' ? body.stepId : '';
+      const target = requestedStepId
+        ? run.steps.find((s) => s.stepId === requestedStepId && s.status === 'needs_input')
+        : run.steps.find((s) => s.status === 'needs_input');
+      if (!target) {
+        res.status(409).json({ ok: false, code: 'NOT_NEEDS_INPUT', message: '这个计划现在不需要补充信息。' });
+        return;
+      }
+      const planStep = run.plan.steps.find((s) => s.id === target.stepId);
+      if (!planStep) {
+        runNotFound(res);
+        return;
+      }
+      const answers =
+        body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)
+          ? (body.answers as Record<string, unknown>)
+          : {};
+      const inputText = typeof body.input === 'string' ? body.input.trim() : '';
+      const missingFields = target.error?.missingFields ?? [];
+      const filled: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(answers)) {
+        if (v !== undefined && v !== null && String(v).trim() !== '') filled[k] = v;
+      }
+      if (inputText) {
+        const candidates = missingFields.filter((f) => filled[f] === undefined);
+        if (candidates.length === 1) {
+          filled[candidates[0]] = inputText;
+        } else if (candidates.length === 0 && missingFields.length === 0) {
+          // 没有声明缺失字段时，优先填 rawText / query
+          filled[Object.prototype.hasOwnProperty.call(planStep.args, 'rawText') ? 'rawText' : 'query'] = inputText;
+        } else if (candidates.length > 1) {
+          res.status(400).json({
+            ok: false,
+            code: 'NEEDS_INPUT_FIELDS',
+            message: `这一步还缺 ${candidates.join('、')}，请分项补充。`,
+            missingFields: candidates
+          });
+          return;
+        }
+      }
+      if (Object.keys(filled).length === 0) {
+        res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '请补充需要的信息后再继续。' });
+        return;
+      }
+      planStep.args = { ...planStep.args, ...filled };
+      target.status = 'pending';
+      delete target.error;
+      delete target.finishedAt;
+      if (run.status !== 'planned') run.status = 'planned';
+      run.updatedAt = new Date().toISOString();
+      await runStore.save(run);
+      res.json({ ok: true, run });
+    } catch {
+      res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
+    }
+  });
+
+  /* ---------------- GET /api/assistant/exports/:exportId ---------------- */
+  /** 导出文档下载：只能下载当前登录账号自己的导出文件。 */
+  router.get('/exports/:exportId', (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const exportId = String(req.params.exportId ?? '');
+      const format = req.query.format === 'txt' ? 'txt' : 'md';
+      let file: string;
+      try {
+        file = exportFilePath(user.id, exportId, format);
+      } catch {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: '找不到这份导出文档。' });
+        return;
+      }
+      if (!fs.existsSync(file)) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: '找不到这份导出文档。' });
+        return;
+      }
+      const fileName = `export-${exportId}.${format}`;
+      res.setHeader('Content-Type', format === 'txt' ? 'text/plain; charset=utf-8' : 'text/markdown; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+      res.send(fs.readFileSync(file));
+    } catch {
+      res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '下载失败，请稍后再试。' });
     }
   });
 

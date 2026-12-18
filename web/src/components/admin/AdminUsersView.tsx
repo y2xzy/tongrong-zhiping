@@ -9,6 +9,18 @@ import {
   type AdminUser,
   type UserRole
 } from '../../lib/authClient';
+import { ModelConfigPanel } from './ModelConfigPanel';
+import { KbAdminPanel } from './KbAdminPanel';
+import { FeedbackAdminPanel } from './FeedbackAdminPanel';
+
+type DevTab = 'accounts' | 'model' | 'kb' | 'feedback';
+
+const DEV_TABS: Array<{ key: DevTab; label: string }> = [
+  { key: 'accounts', label: '账号管理' },
+  { key: 'model', label: '模型配置' },
+  { key: 'kb', label: '知识库管理' },
+  { key: 'feedback', label: '教师反馈' }
+];
 
 interface AdminUsersViewProps {
   sidebarOpen: boolean;
@@ -57,6 +69,7 @@ const inputCls =
 
 export const AdminUsersView: React.FC<AdminUsersViewProps> = ({ sidebarOpen, onOpenSidebar, currentUserId, onToast }) => {
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [tab, setTab] = useState<DevTab>('accounts');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -224,8 +237,11 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({ sidebarOpen, onO
               <PanelLeftOpen className="h-5 w-5" aria-hidden="true" />
             </button>
           )}
-          <h1 className="truncate text-[15px] font-semibold text-[#1C2B25]">开发者后台 · 账号管理</h1>
+          <h1 className="truncate text-[15px] font-semibold text-[#1C2B25]">
+            开发者后台 · {DEV_TABS.find((t) => t.key === tab)?.label}
+          </h1>
         </div>
+        {tab === 'accounts' && (
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
@@ -245,8 +261,51 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({ sidebarOpen, onO
             新建账号
           </button>
         </div>
+        )}
       </header>
 
+      <div className="no-print flex shrink-0 gap-1.5 border-b border-[rgba(28,43,37,0.08)] px-4 py-2.5 sm:px-6" role="tablist" aria-label="开发者后台分区">
+        {DEV_TABS.map((t) => (
+          <button
+            key={t.key}
+            type="button"
+            role="tab"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`min-h-[36px] rounded-lg px-3.5 text-[13.5px] font-semibold transition-colors ${
+              tab === t.key ? 'bg-[#2B6E57] text-white' : 'bg-white text-[#53635C] hover:text-[#1C2B25]'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {tab === 'model' && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto max-w-4xl">
+            <ModelConfigPanel onToast={onToast} />
+          </div>
+        </div>
+      )}
+
+      {tab === 'kb' && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto max-w-5xl">
+            <KbAdminPanel onToast={onToast} />
+          </div>
+        </div>
+      )}
+
+      {tab === 'feedback' && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto max-w-5xl">
+            <FeedbackAdminPanel onToast={onToast} />
+          </div>
+        </div>
+      )}
+
+      {tab === 'accounts' && (
       <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto max-w-6xl space-y-5">
           <div className="grid grid-cols-2 gap-3 sm:max-w-md">
@@ -360,6 +419,7 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({ sidebarOpen, onO
           </p>
         </div>
       </div>
+      )}
 
       {/* 新建账号弹窗 */}
       {createOpen && (

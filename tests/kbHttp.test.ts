@@ -5,8 +5,10 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { writeKbFixture } from './helpers/kbFixture';
+import { closeServerSafely, removeDirSafely, restoreEnv, snapshotEnv } from './helpers/testEnv';
 
 const realFetch = globalThis.fetch.bind(globalThis);
+const envSnapshot = snapshotEnv();
 
 let server: Server;
 let baseUrl = '';
@@ -83,9 +85,10 @@ describe('知识库 HTTP 接口（/api/kb/* 鉴权、权限、契约、限流）
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    delete process.env.KB_REWRITE_DISABLED;
+    vi.unstubAllGlobals();
+    await closeServerSafely(server);
+    removeDirSafely(dataDir);
+    restoreEnv(envSnapshot);
   });
 
   it('未登录访问 /api/kb/* 一律 401 { error: "unauthorized" }（x-user-id 头不顶用）', async () => {

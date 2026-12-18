@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadChatSessions, loadLLMConfig } from '../web/src/lib/storage';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { loadChatSessions, loadLegacyLLMConfig } from '../web/src/lib/storage';
 
 class MemoryStorage {
   private map = new Map<string, string>();
@@ -27,13 +27,17 @@ beforeEach(() => {
   vi.stubGlobal('localStorage', new MemoryStorage());
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('旧版本地存储兼容（纯在线改造后）', () => {
-  it('读取旧配置时丢弃 mode 字段但保留密钥', () => {
+  it('读取旧版全局配置时丢弃 mode 字段（仅用于迁移清理，不再参与模型调用）', () => {
     localStorage.setItem(
       'trzp_llm_config_v2',
       JSON.stringify({ apiKey: 'sk-legacy', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', mode: 'legacy-demo' })
     );
-    const config = loadLLMConfig();
+    const config = loadLegacyLLMConfig();
     expect(config.apiKey).toBe('sk-legacy');
     expect(config).not.toHaveProperty('mode');
   });

@@ -16,7 +16,9 @@ import { parseUploadedKnowledgeFile } from '../../shared/rag/retriever';
 import { getDataDir } from '../auth/paths';
 import { accumulateBm25, buildBm25Index, getDf, type Bm25Index, type RawHit } from './bm25';
 import {
+  KB_APPROVED_FILE,
   KB_DATA_FILE,
+  loadApprovedCorpus,
   loadBuiltinCorpus,
   loadCustomCorpus,
   loadLexicons,
@@ -321,6 +323,8 @@ export class KbService {
   private builtinIndex: Bm25Index;
   private customIndex: Bm25Index;
   private customEntries: KnowledgeChunk[];
+  private approvedIndex: Bm25Index;
+  private approvedEntries: KnowledgeChunk[];
   private termsCount: number;
 
   constructor(options: KbServiceOptions = {}) {
@@ -354,6 +358,9 @@ export class KbService {
     this.customEntries = loadCustomCorpus(this.dataDir);
     this.builtinIndex = buildBm25Index(builtin.entries);
     this.customIndex = buildBm25Index(this.customEntries);
+    // 开发者后台人工确认入库的共享条目（不存在时为空库）
+    this.approvedEntries = loadApprovedCorpus(path.join(this.dataDir, 'admin', KB_APPROVED_FILE));
+    this.approvedIndex = buildBm25Index(this.approvedEntries);
     this.termsCount = this.computeTermsCount();
     this.loadedAt = new Date().toISOString();
 
@@ -381,11 +388,25 @@ export class KbService {
     for (const term of this.customIndex.termToId.keys()) {
       if (!this.builtinIndex.termToId.has(term)) count += 1;
     }
+    for (const term of this.approvedIndex.termToId.keys()) {
+      if (!this.builtinIndex.termToId.has(term)) count += 1;
+    }
     return count;
   }
 
   private dfOf(term: string): number {
-    return getDf(this.builtinIndex, term) + getDf(this.customIndex, term);
+    return getDf(this.builtinIndex, term) + getDf(this.customIndex, term) + getDf(this.approvedIndex, term);
+  }
+
+  /** 开发者后台确认/删除条目后调用：替换已确认共享条目并重建索引。 */
+  setApprovedEntries(entries: KnowledgeChunk[]): void {
+    this.approvedEntries = entries.slice();
+    this.approvedIndex = buildBm25Index(this.approvedEntries);
+    this.termsCount = this.computeTermsCount();
+  }
+
+  getApprovedEntries(): KnowledgeChunk[] {
+    return this.approvedEntries.slice();
   }
 
   stats(): KbStats {
@@ -405,7 +426,10 @@ export class KbService {
     };
   }
 
-  async search(input: SearchInput): Promise<KbSearchResponse> {
+  async search(
+    input: SearchInput,
+    options: { personalEntries?: KnowledgeChunk[] } = {}
+  ): Promise<KbSearchResponse> {
     const entryTime = performance.now();
     const query = normalizeQueryInput(input?.query);
     const topK = normalizeTopK(input.topK);
@@ -472,9 +496,13 @@ export class KbService {
       }
     };
 
+    const personalEntries = Array.isArray(options.personalEntries) ? options.personalEntries : [];
+    const personalIndex = personalEntries.length > 0 ? buildBm25Index(personalEntries) : null;
     const merged = [
       ...collectCandidates(this.builtinIndex, cfg),
-      ...collectCandidates(this.customIndex, cfg)
+      ...collectCandidates(this.customIndex, cfg),
+      ...collectCandidates(this.approvedIndex, cfg),
+      ...(personalIndex ? collectCandidates(personalIndex, cfg) : [])
     ];
     if (merged.length === 0) return finish([], true, 'none');
 

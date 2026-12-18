@@ -1,4 +1,4 @@
-import type { AgeGroup, AgentStageEvent, CanvasArtifact, DomainKey, LLMConfig, PlayZone } from '../../../shared/types';
+import type { AgeGroup, AgentStageEvent, CanvasArtifact, DomainKey, KbSearchResponse, LLMConfig, PlayZone } from '../../../shared/types';
 import type { AssistantStepError } from '../../../shared/assistant/types';
 import {
   AgentUnavailableError,
@@ -6,6 +6,11 @@ import {
   QuotaExceededError,
   toTeacherFacingMessage
 } from '../../../shared/agent/errors';
+
+/** 知识库检索适配器：由路由层用当前登录账号的 Cookie 调用服务端 POST /api/kb/search */
+export type KbToolSearchOutcome =
+  | { ok: true; data: KbSearchResponse }
+  | { ok: false; reason: 'unavailable' | 'unauthorized' | 'error'; status?: number };
 
 export interface AssistantToolContext {
   userId: string;
@@ -15,7 +20,12 @@ export interface AssistantToolContext {
   llmConfig: LLMConfig; // 服务端配置
   onStageEvent: (e: AgentStageEvent) => void; // 执行器会补 stepId 再发 SSE
   onModelCall: () => void;
+  /** searchKnowledge 专用：只允许走服务端 /api/kb/search，不直接读知识库 JSON */
+  kbSearch?: (input: { query: string; category?: string; topK?: number }) => Promise<KbToolSearchOutcome>;
 }
+
+/** 需要教师先确认的写入/导出工具（执行器统一按此判断，避免只靠各工具自觉） */
+export const CONFIRM_REQUIRED_TOOLS: ReadonlySet<string> = new Set(['saveArchive', 'savePlan', 'exportDoc']);
 
 export interface AssistantToolResult {
   ok: boolean;

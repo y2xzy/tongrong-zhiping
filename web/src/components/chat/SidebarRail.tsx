@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import type { AgeGroup, ChatSession, LLMConfig, SessionCategory } from '@shared/types';
+import type { AgeGroup, ChatSession, SessionCategory } from '@shared/types';
 import {
   Blocks,
   BookOpen,
@@ -15,6 +15,7 @@ import {
   Settings,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   Sun,
   Trash2,
   Users,
@@ -23,7 +24,7 @@ import {
 import { BrandMark } from '../common/BrandMark';
 import type { AuthUser } from '../../lib/authClient';
 
-export type ActiveWorkspaceView = 'chat' | 'archive' | 'saved-plans' | 'judge-studio' | 'admin-users';
+export type ActiveWorkspaceView = 'chat' | 'assistant' | 'archive' | 'saved-plans' | 'judge-studio' | 'admin-users';
 
 interface SidebarRailProps {
   open: boolean;
@@ -39,7 +40,6 @@ interface SidebarRailProps {
   onDeleteSession: (sessionId: string) => void;
   onQuickOpen3DLibrary: () => void;
   savedPlansCount: number;
-  llmConfig: LLMConfig;
   hasServerKey: boolean;
   onOpenSettings: () => void;
   user: AuthUser;
@@ -138,14 +138,13 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
   onDeleteSession,
   onQuickOpen3DLibrary,
   savedPlansCount,
-  llmConfig,
   hasServerKey,
   onOpenSettings,
   user,
   onLogout
 }) => {
   const isDeveloper = user.role === 'developer';
-  const aiReady = Boolean(llmConfig.apiKey?.trim() || hasServerKey || user.serverModelReady);
+  const aiReady = Boolean(hasServerKey || user.serverModelReady);
   const [filterCat, setFilterCat] = useState<CategoryFilterId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -311,6 +310,24 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
         >
           <MessageSquarePlus className="h-4 w-4 shrink-0" aria-hidden="true" />
           新建教研记录
+        </button>
+
+        {/* 融合教研助手：复用现有对话工作区 / 计划卡片 / SSE，不新增一级页面 */}
+        <button
+          type="button"
+          aria-current={activeView === 'assistant' ? 'page' : undefined}
+          onClick={() => {
+            onSelectView('assistant');
+            onCloseMobile();
+          }}
+          className={`flex min-h-10 w-full items-center gap-2 rounded-lg border px-3 text-sm font-medium transition-colors ${
+            activeView === 'assistant'
+              ? 'border-[#2B6E57]/30 bg-[#E5F2EC] text-[#1C3A2F]'
+              : 'border-[rgba(28,43,37,0.12)] bg-[#FFFFFF] text-[#1C2B25] hover:border-[#2B6E57]/40 hover:bg-[#F7FBF9]'
+          }`}
+        >
+          <Sparkles className="h-4 w-4 shrink-0 text-[#2B6E57]" aria-hidden="true" />
+          <span className="truncate">融合教研助手</span>
         </button>
 
         <nav className="space-y-1" aria-label="主要工作区">

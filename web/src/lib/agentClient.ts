@@ -1,17 +1,8 @@
-import type {
-  AgentStageEvent,
-  ChatTurnRequest,
-  ChatTurnResponse,
-  CustomPromptMap,
-  KnowledgeEntry,
-  LLMConfig
-} from '@shared/types';
+import type { AgentStageEvent, ChatTurnRequest, ChatTurnResponse } from '@shared/types';
 
+/** 模型配置只在服务端维护（开发者后台）；前端不再传 llmConfig / apiKey / 自定义提示词。 */
 export interface ExecuteChatTurnParams {
   request: ChatTurnRequest;
-  llmConfig: LLMConfig;
-  customPrompts: CustomPromptMap;
-  customKnowledge: KnowledgeEntry[];
   onStageEvent: (event: AgentStageEvent) => void;
   signal?: AbortSignal;
 }
@@ -78,9 +69,6 @@ async function consumeSSEStream<T>(
  */
 export async function executeChatTurn({
   request,
-  llmConfig,
-  customPrompts,
-  customKnowledge,
   onStageEvent,
   signal
 }: ExecuteChatTurnParams): Promise<ChatTurnResponse> {
@@ -94,9 +82,6 @@ export async function executeChatTurn({
       },
       body: JSON.stringify({
         request,
-        llmConfig,
-        customPrompts,
-        customKnowledge,
         stream: true
       }),
       signal

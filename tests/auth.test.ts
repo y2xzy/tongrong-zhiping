@@ -6,8 +6,10 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { DEFAULT_SYSTEM_PROMPTS } from '../shared/agent/prompts';
 import { completionPayload, observationModelJson } from './helpers/mockModel';
+import { closeServerSafely, removeDirSafely, restoreEnv, snapshotEnv } from './helpers/testEnv';
 
 const realFetch = globalThis.fetch.bind(globalThis);
+const envSnapshot = snapshotEnv();
 
 let server: Server;
 let baseUrl: string;
@@ -123,8 +125,10 @@ describe('登录系统与角色权限', () => {
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+    await closeServerSafely(server);
+    removeDirSafely(dataDir);
+    restoreEnv(envSnapshot);
   });
 
   it('A12: /api/health 只返回 ok 与 service', async () => {

@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { closeServerSafely, removeDirSafely, restoreEnv, snapshotEnv } from './helpers/testEnv';
+
+const envSnapshot = snapshotEnv();
 import { DEFAULT_SYSTEM_PROMPTS } from '../shared/agent/prompts';
 import { PLANNER_SYSTEM_PROMPT } from '../server/assistant/planner';
 import type { AssistantRun } from '../shared/assistant/types';
@@ -225,8 +228,10 @@ describe('智能助手接口（/api/assistant/*）', () => {
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    vi.unstubAllGlobals();
+    await closeServerSafely(server);
+    removeDirSafely(dataDir);
+    restoreEnv(envSnapshot);
   });
 
   it('B17 未登录调用 4 个助手接口全部 401 UNAUTHENTICATED', async () => {
@@ -368,7 +373,7 @@ describe('智能助手接口（/api/assistant/*）', () => {
     expect(runGet.json.run.steps[0].artifact).toBeUndefined();
     const summary = sse.events.find((e) => e.event === 'summary');
     expect(summary?.data.replyText).toContain('请把原来的教案内容粘贴或拍照发给我');
-    expect(summary?.data.replyText).toContain('补充后请再发一次这句话。');
+    expect(summary?.data.replyText).toContain('补充后请点「继续完成计划」，会接着原来的步骤往下做，不用重新描述全部任务。');
     expect(calls.length).toBe(1);
   });
 

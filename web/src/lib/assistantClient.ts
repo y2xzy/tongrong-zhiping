@@ -1,4 +1,5 @@
 import type { AgeGroup, CanvasArtifact, ChatTurnResponse, PlayZone } from '@shared/types';
+import type { ClassContext, ClassContextSuggestion } from '@shared/classContext';
 import type {
   AssistantMissingField,
   AssistantPlan,
@@ -17,6 +18,8 @@ export interface PlanTurnInput {
   sceneHint?: PlayZone;
   childAliasHint?: string;
   allowCreateCompanionActivity?: boolean;
+  /** 已由教师确认（或模型高置信度判定）的班型上下文 */
+  classContext?: ClassContext;
 }
 
 export type PlanTurnResult =
@@ -33,6 +36,7 @@ export interface AssistantRunView {
   stageTexts?: Record<string, string>;
   errorText?: string;
   expired?: boolean;
+  classContext?: ClassContext;
 }
 
 export class AssistantApiError extends Error {
@@ -83,7 +87,8 @@ export async function planAssistantTurn(input: PlanTurnInput): Promise<PlanTurnR
         ageGroupHint: input.ageGroupHint,
         sceneHint: input.sceneHint,
         childAliasHint: input.childAliasHint,
-        allowCreateCompanionActivity: input.allowCreateCompanionActivity
+        allowCreateCompanionActivity: input.allowCreateCompanionActivity,
+        classContext: input.classContext
       })
     });
   } catch {
@@ -196,6 +201,39 @@ export async function runAssistantPlan(
   }
 }
 
+/**
+ * 班型识别：模型只提出建议（不直接拍板）。失败或没有班型信息时返回 null，由教师手动选择。
+ * 该类目识别失败不弹错误，不打断老师的正常对话。
+ */
+export async function inferClassContext(
+  message: string,
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>
+): Promise<ClassContextSuggestion | null> {
+  let resp: Response;
+  try {
+    resp = await fetch('/api/assistant/class-context', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ message, history: history?.slice(-6) })
+    });
+  } catch {
+    return null;
+  }
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    return null;
+  }
+  if (!resp.ok) return null;
+  try {
+    const data = (await resp.json()) as { ok?: boolean; suggestion?: ClassContextSuggestion | null };
+    if (!data?.ok || !data.suggestion) return null;
+    return data.suggestion;
+  } catch {
+    return null;
+  }
+}
+
 /** 取运行快照；404 / 越权返回 null。 */
 export async function getAssistantRun(runId: string): Promise<AssistantRun | null> {
   let resp: Response;
@@ -239,4 +277,57 @@ export async function cancelAssistantRun(runId: string): Promise<AssistantRun | 
   const data = (await resp.json()) as { ok?: boolean; run?: AssistantRun; message?: string };
   if (!data?.ok) throw new Error(data?.message || '取消失败，请稍后再试。');
   return data.run ?? null;
+}
+
+/** 确认闸门：approve 才会执行写入/导出；cancel 取消这一步及后面未做步骤。 */
+export async function confirmAssistantStep(
+  runId: string,
+  stepId: string,
+  decision: 'approve' | 'cancel',
+  idempotencyKey?: string
+): Promise<AssistantRun> {
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/assistant/runs/${encodeURIComponent(runId)}/confirm`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stepId, decision, ...(idempotencyKey ? { idempotencyKey } : {}) })
+    });
+  } catch {
+    throw new Error('连不上云端工作台服务，请检查网络后再试。');
+  }
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
+  }
+  if (!resp.ok) throw await readError(resp, `确认失败（HTTP ${resp.status}），请稍后再试。`);
+  const data = (await resp.json()) as { ok?: boolean; run?: AssistantRun; message?: string };
+  if (!data?.ok || !data.run) throw new Error(data?.message || '确认失败，请稍后再试。');
+  return data.run;
+}
+
+/** needs_input 回答后从原步骤继续：把补充内容填进缺失参数。 */
+export async function resumeAssistantStep(
+  runId: string,
+  stepId: string,
+  input: string
+): Promise<AssistantRun> {
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/assistant/runs/${encodeURIComponent(runId)}/resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stepId, input })
+    });
+  } catch {
+    throw new Error('连不上云端工作台服务，请检查网络后再试。');
+  }
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
+  }
+  if (!resp.ok) throw await readError(resp, `继续失败（HTTP ${resp.status}），请稍后再试。`);
+  const data = (await resp.json()) as { ok?: boolean; run?: AssistantRun; message?: string };
+  if (!data?.ok || !data.run) throw new Error(data?.message || '继续失败，请稍后再试。');
+  return data.run;
 }

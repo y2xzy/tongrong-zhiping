@@ -1,5 +1,15 @@
-import React from 'react';
-import { AlertCircle, Ban, CheckCircle2, ExternalLink, Loader2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Ban,
+  BookOpen,
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Loader2,
+  Send,
+  ShieldQuestion
+} from 'lucide-react';
 import type { CanvasArtifact } from '@shared/types';
 import type {
   AssistantPlan,
@@ -7,14 +17,21 @@ import type {
   AssistantStepState,
   AssistantStepStatus
 } from '@shared/assistant/types';
+import { describeClassContext, type ClassContext } from '@shared/classContext';
 
 export interface PlanCardProps {
   runId: string;
   plan: AssistantPlan;
   steps: AssistantStepState[];
   runStatus: AssistantRunStatus;
+  classContext?: ClassContext;
   stageTexts?: Record<string, string>;
   errorText?: string;
+  /** 教师点“确认继续/取消这一步”（写档案、收藏方案、导出文档的确认闸门） */
+  onConfirmStep?: (runId: string, stepId: string, decision: 'approve' | 'cancel') => void;
+  /** needs_input 补充后从原步骤继续 */
+  onResumeStep?: (runId: string, stepId: string, input: string) => void;
+  confirmBusyStepId?: string | null;
   onOpenArtifact: (artifact: CanvasArtifact) => void;
   onCancel: (runId: string) => void;
 }
@@ -22,6 +39,7 @@ export interface PlanCardProps {
 const RUN_STATUS_META: Record<AssistantRunStatus, { label: string; cls: string }> = {
   planned: { label: '准备开始', cls: 'bg-[#F5F1E7] text-[#53635C]' },
   running: { label: '正在处理', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
+  awaiting_confirmation: { label: '等您确认', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
   completed: { label: '全部完成', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
   partially_completed: { label: '部分完成', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
   failed: { label: '没能完成', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
@@ -31,6 +49,7 @@ const RUN_STATUS_META: Record<AssistantRunStatus, { label: string; cls: string }
 const STEP_STATUS_META: Record<AssistantStepStatus, { label: string; cls: string }> = {
   pending: { label: '等待中', cls: 'bg-[#F5F1E7] text-[#72827B]' },
   running: { label: '正在处理…', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
+  awaiting_confirm: { label: '等您确认', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
   completed: { label: '已完成', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
   needs_input: { label: '需要您补充', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
   skipped: { label: '已跳过', cls: 'bg-[#F5F1E7] text-[#72827B]' },
@@ -42,7 +61,24 @@ function translateSkipReason(reason?: string): string {
   if (reason === 'dependency_failed') return '上一步没完成，这一步先跳过';
   if (reason === 'critical_failed') return '前面的关键步骤没完成';
   if (reason === 'cancelled') return '已取消';
+  if (reason === 'kb_unavailable') return '知识库暂时用不了，这一步先跳过';
   return '';
+}
+
+export interface PlanCitation {
+  id: string;
+  title: string;
+  categoryLabel?: string;
+  source?: string;
+  year?: number | null;
+  docNumber?: string | null;
+  snippet?: string;
+}
+
+export interface PlanConfirmSummary {
+  action?: string;
+  title?: string;
+  lines?: string[];
 }
 
 /**
@@ -66,13 +102,19 @@ export const PlanCard: React.FC<PlanCardProps> = ({
   plan,
   steps,
   runStatus,
+  classContext,
   stageTexts,
   errorText,
+  onConfirmStep,
+  onResumeStep,
+  confirmBusyStepId,
   onOpenArtifact,
   onCancel
 }) => {
+  const [resumeInputs, setResumeInputs] = useState<Record<string, string>>({});
   const canCancel = runStatus === 'running' || runStatus === 'planned';
   const runMeta = RUN_STATUS_META[runStatus] ?? RUN_STATUS_META.planned;
+  const classLabel = classContext ? describeClassContext(classContext) : '';
 
   return (
     <section
@@ -86,6 +128,11 @@ export const PlanCard: React.FC<PlanCardProps> = ({
           <span className={`rounded-full px-2 py-0.5 text-[12px] font-semibold ${runMeta.cls}`}>
             {runMeta.label}
           </span>
+          {classLabel && (
+            <span className="rounded-full bg-white px-2 py-0.5 text-[12px] font-semibold text-[#53635C]">
+              班型：{classLabel}
+            </span>
+          )}
         </div>
         {canCancel && (
           <button
@@ -111,12 +158,15 @@ export const PlanCard: React.FC<PlanCardProps> = ({
               : state.status === 'skipped'
                 ? translateSkipReason(state.reason)
                 : '';
+          const data = (state.data ?? {}) as Record<string, unknown>;
+          const citations = Array.isArray(data.citations) ? (data.citations as PlanCitation[]) : [];
+          const noEvidence = state.status === 'completed' && data.noEvidence === true;
+          const confirm = (data.confirm && typeof data.confirm === 'object' ? data.confirm : null) as PlanConfirmSummary | null;
+          const downloadUrl = typeof data.downloadUrl === 'string' ? data.downloadUrl : '';
+          const resumeValue = resumeInputs[step.id] ?? '';
 
           return (
-            <li
-              key={step.id}
-              className="rounded-lg border border-[rgba(28,43,37,0.08)] bg-white p-3"
-            >
+            <li key={step.id} className="rounded-lg border border-[rgba(28,43,37,0.08)] bg-white p-3">
               <div className="flex items-start gap-2">
                 <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#F5F1E7] text-[12px] font-semibold text-[#53635C]">
                   {index + 1}
@@ -129,20 +179,15 @@ export const PlanCard: React.FC<PlanCardProps> = ({
                     <span
                       className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[12px] font-semibold ${meta.cls}`}
                     >
-                      {state.status === 'running' && (
-                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                      )}
-                      {state.status === 'completed' && (
-                        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                      )}
+                      {state.status === 'running' && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                      {state.status === 'completed' && <CheckCircle2 className="h-3 w-3" aria-hidden="true" />}
+                      {state.status === 'awaiting_confirm' && <ShieldQuestion className="h-3 w-3" aria-hidden="true" />}
                       {meta.label}
                     </span>
                   </div>
 
                   {stageText && (
-                    <p className="mt-1 break-words text-[12.5px] leading-relaxed text-[#53635C]">
-                      {stageText}
-                    </p>
+                    <p className="mt-1 break-words text-[12.5px] leading-relaxed text-[#53635C]">{stageText}</p>
                   )}
 
                   {hint && (
@@ -155,6 +200,103 @@ export const PlanCard: React.FC<PlanCardProps> = ({
                     </p>
                   )}
 
+                  {/* 确认闸门：写入档案 / 收藏方案 / 导出文档前必须教师点确认 */}
+                  {state.status === 'awaiting_confirm' && confirm && (
+                    <div
+                      data-testid="confirm-step"
+                      className="mt-2 rounded-lg border border-[#C96432]/25 bg-[#FCF0E8]/70 p-2.5"
+                    >
+                      <p className="text-[13px] font-semibold text-[#1C2B25]">
+                        {confirm.title || '这一步需要您确认后才会执行'}
+                      </p>
+                      {Array.isArray(confirm.lines) && confirm.lines.length > 0 && (
+                        <ul className="mt-1 space-y-0.5 text-[12.5px] leading-relaxed text-[#53635C]">
+                          {confirm.lines.map((line, i) => (
+                            <li key={i} className="break-words">
+                              {line}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          disabled={confirmBusyStepId === step.id}
+                          onClick={() => onConfirmStep?.(runId, step.id, 'approve')}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#2B6E57] px-3 text-[13px] font-semibold text-white hover:bg-[#215744] disabled:opacity-60"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          确认，继续执行
+                        </button>
+                        <button
+                          type="button"
+                          disabled={confirmBusyStepId === step.id}
+                          onClick={() => onConfirmStep?.(runId, step.id, 'cancel')}
+                          className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-[rgba(28,43,37,0.14)] bg-white px-3 text-[13px] font-semibold text-[#53635C] hover:border-[#C96432] hover:text-[#A34A1F] disabled:opacity-60"
+                        >
+                          <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                          不用了，取消这一步
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* needs_input：补充后从原步骤继续，不要求重新描述全部任务 */}
+                  {state.status === 'needs_input' && onResumeStep && (
+                    <div data-testid="resume-step" className="mt-2 space-y-2">
+                      <textarea
+                        value={resumeValue}
+                        onChange={(e) => setResumeInputs((prev) => ({ ...prev, [step.id]: e.target.value }))}
+                        rows={2}
+                        placeholder="把缺少的信息写在这里，然后点“继续完成计划”"
+                        aria-label="补充缺少的信息"
+                        className="w-full rounded-lg border border-[rgba(28,43,37,0.14)] bg-white px-2.5 py-2 text-[13px] text-[#1C2B25] focus:border-[#2B6E57] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={!resumeValue.trim() || confirmBusyStepId === step.id}
+                        onClick={() => onResumeStep(runId, step.id, resumeValue.trim())}
+                        className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#2B6E57] px-3 text-[13px] font-semibold text-white hover:bg-[#215744] disabled:opacity-60"
+                      >
+                        <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                        继续完成计划
+                      </button>
+                    </div>
+                  )}
+
+                  {/* 依据来源：searchKnowledge 返回的知识库依据，无依据也明确说明 */}
+                  {(citations.length > 0 || noEvidence) && (
+                    <div
+                      data-testid="kb-citations"
+                      className="mt-2 rounded-lg border border-[#2B6E57]/20 bg-[#E5F2EC]/40 p-2.5"
+                    >
+                      <p className="flex items-center gap-1 text-[12.5px] font-semibold text-[#1C3A2F]">
+                        <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                        依据来源
+                      </p>
+                      {noEvidence ? (
+                        <p className="mt-1 break-words text-[12.5px] leading-relaxed text-[#53635C]">
+                          知识库没有找到直接依据，内容按老师的观察与经验整理，不敢乱编。
+                        </p>
+                      ) : (
+                        <ul className="mt-1 space-y-1.5">
+                          {citations.map((c) => (
+                            <li key={c.id} className="break-words text-[12.5px] leading-relaxed text-[#1C2B25]">
+                              <span className="font-medium">《{c.title}》</span>
+                              <span className="text-[#53635C]">
+                                {c.categoryLabel ? ` · ${c.categoryLabel}` : ''}
+                                {c.source ? ` · ${c.source}` : ''}
+                                {c.year ? ` · ${c.year}` : ''}
+                                {c.docNumber ? ` · ${c.docNumber}` : ''}
+                              </span>
+                              {c.snippet && <span className="block text-[#53635C]">{c.snippet}</span>}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+
                   {state.status === 'completed' && state.artifact && (
                     <button
                       type="button"
@@ -164,6 +306,18 @@ export const PlanCard: React.FC<PlanCardProps> = ({
                       <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
                       打开画布
                     </button>
+                  )}
+
+                  {state.status === 'completed' && downloadUrl && (
+                    <a
+                      href={downloadUrl}
+                      download
+                      data-testid="export-download"
+                      className="mt-2 inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-[#2B6E57] px-3 text-[13px] font-semibold text-white transition-colors hover:bg-[#215744]"
+                    >
+                      <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                      下载文档
+                    </a>
                   )}
                 </div>
               </div>

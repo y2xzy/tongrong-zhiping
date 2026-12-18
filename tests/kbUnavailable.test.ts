@@ -4,8 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
+import { closeServerSafely, removeDirSafely, restoreEnv, snapshotEnv } from './helpers/testEnv';
 
 const realFetch = globalThis.fetch.bind(globalThis);
+const envSnapshot = snapshotEnv();
 
 let server: Server;
 let baseUrl = '';
@@ -56,9 +58,10 @@ describe('知识库未加载：服务不崩，/api/kb/* 返回 503 kb_not_ready'
   });
 
   afterAll(async () => {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(dataDir, { recursive: true, force: true });
-    delete process.env.KB_REWRITE_DISABLED;
+    vi.unstubAllGlobals();
+    await closeServerSafely(server);
+    removeDirSafely(dataDir);
+    restoreEnv(envSnapshot);
   });
 
   it('服务本身正常启动（health / auth 可用）', async () => {

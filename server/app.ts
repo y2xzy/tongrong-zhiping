@@ -14,6 +14,11 @@ import { runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
 import { createKbRouter } from './kb/router';
 import { initKbService } from './kb/search';
+import { createWorkspaceAdminRouter, createWorkspaceRouter } from './workspace/router';
+import { createModelConfigRouter } from './modelConfig/router';
+import { getEffectiveLLMConfig } from './modelConfig/store';
+import { createMemoryRouter } from './memory/router';
+import { createFeedbackAdminRouter, createFeedbackRouter } from './feedback/router';
 import { NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
 import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
@@ -53,9 +58,18 @@ export function createApp(): express.Express {
   // 知识库检索接口：全部挂 requireAuth（trzp_session Cookie），管理接口再叠 developer 校验
   app.use('/api/kb', createKbRouter());
 
+  // 账号工作区（服务端存储 + 账号隔离）与开发者后台（模型配置、工作区概览）
+  app.use('/api/workspace', createWorkspaceRouter());
+  app.use('/api/memory', createMemoryRouter());
+  app.use('/api/feedback', createFeedbackRouter());
+  app.use('/api/admin/feedback', createFeedbackAdminRouter());
+  app.use('/api/admin/model-config', createModelConfigRouter());
+  app.use('/api/admin/workspace', createWorkspaceAdminRouter());
+
   app.post('/api/test-llm', requireAuth, requireDeveloper, async (req: Request, res: Response) => {
-    const body = (req.body ?? {}) as Partial<LLMConfig>;
-    const { apiKey, baseUrl: endpoint, model } = resolveLLMConfig(body);
+    // 密钥边界：只使用服务端环境变量中的密钥，忽略请求体里的 apiKey
+    const { apiKey, baseUrl: endpoint, model } = getEffectiveLLMConfig();
+    void req;
     const baseUrl = endpoint.replace(/\/+$/, '');
 
     if (!apiKey) {
@@ -200,8 +214,8 @@ export function createApp(): express.Express {
       return;
     }
 
-    // 教师请求里的 llmConfig / customPrompts / customKnowledge 一律丢弃。
-    const effectiveConfig = isDev ? resolveLLMConfig(body.llmConfig) : resolveLLMConfig({});
+    // 模型配置只认服务端生效版本（请求开始时取一次快照）：请求体里的 llmConfig/apiKey 一律忽略。
+    const effectiveConfig = getEffectiveLLMConfig();
     const customPrompts = isDev ? body.customPrompts : undefined;
     const customKnowledge: KnowledgeEntry[] = isDev && Array.isArray(body.customKnowledge) ? body.customKnowledge : [];
 
@@ -285,8 +299,8 @@ export function createApp(): express.Express {
       return;
     }
 
-    // 教师请求里的 llmConfig / customPrompts / customKnowledge 一律丢弃。
-    const effectiveConfig = isDev ? resolveLLMConfig(body.llmConfig) : resolveLLMConfig({});
+    // 模型配置只认服务端生效版本（请求开始时取一次快照）：请求体里的 llmConfig/apiKey 一律忽略。
+    const effectiveConfig = getEffectiveLLMConfig();
     const customPrompts = isDev ? body.customPrompts : undefined;
     const customKnowledge: KnowledgeEntry[] = isDev && Array.isArray(body.customKnowledge) ? body.customKnowledge : [];
 

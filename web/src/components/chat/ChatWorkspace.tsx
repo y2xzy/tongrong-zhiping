@@ -19,6 +19,7 @@ import {
   Copy,
   Download,
   FileText,
+  Flag,
   Loader2,
   PanelLeftOpen,
   PanelRightOpen,
@@ -39,10 +40,30 @@ import { RichMessageBody } from '../common/RichMessageBody';
 import { AssessmentWizard, type WizardSubmitPayload } from './AssessmentWizard';
 import { ChatComposer } from './ChatComposer';
 import { PlanCard } from './PlanCard';
+import { ClassAskCard, type ClassAskAnswer } from './ClassAskCard';
 import type { AssistantRunView } from '../../lib/assistantClient';
+import { Sparkles } from 'lucide-react';
+
+/** 助手模式顶部的语境摘要（仅白话，不暴露技术字段） */
+export interface AssistantContextSummary {
+  classLabel?: string;
+  currentChild?: string;
+  recentResult?: string;
+  pendingItems?: string[];
+}
+
+const ASSISTANT_QUICK_PROMPTS = [
+  '帮我看一个孩子的观察记录，并给出下一步支持建议',
+  '我班原教案不太好用，帮我调整一下活动环节',
+  '想给家长（或祖辈）准备一段沟通话术',
+  '问问我在保教工作中遇到的问题'
+];
 
 interface ChatWorkspaceProps {
   session: ChatSession;
+  assistantMode?: boolean;
+  assistantContext?: AssistantContextSummary;
+  onAnswerClassAsk?: (sessionId: string, messageId: string, answer: ClassAskAnswer) => void;
   sidebarOpen: boolean;
   onOpenSidebar: () => void;
   hasArtifactOpen: boolean;
@@ -70,10 +91,14 @@ interface ChatWorkspaceProps {
   onRetryLastMessage: () => void;
   onStopGeneration: () => void;
   aiConfigured: boolean;
-  onOpenSettings: () => void;
   onSaveToClassPlans: (msg: ChatMessage) => void;
   assistantRuns: Record<string, AssistantRunView>;
   onCancelAssistantRun: (runId: string) => void;
+  onConfirmAssistantStep?: (runId: string, stepId: string, decision: 'approve' | 'cancel') => void;
+  onResumeAssistantStep?: (runId: string, stepId: string, input: string) => void;
+  confirmBusyStepId?: string | null;
+  /** 教师点某条助手回复的“反馈”，由外层弹脱敏预览与提交 */
+  onOpenFeedback?: (sessionId: string, messageId: string) => void;
   onToast: (msg: string) => void;
   onSendMessage: (opts: {
     text: string;
@@ -165,6 +190,9 @@ function getCoreReply(text: string): string {
 
 export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   session,
+  assistantMode = false,
+  assistantContext,
+  onAnswerClassAsk,
   sidebarOpen,
   onOpenSidebar,
   hasArtifactOpen,
@@ -189,10 +217,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onSaveToClassPlans,
   assistantRuns,
   onCancelAssistantRun,
+  onConfirmAssistantStep,
+  onResumeAssistantStep,
+  confirmBusyStepId,
+  onOpenFeedback,
   onToast,
   onSendMessage,
-  aiConfigured,
-  onOpenSettings
+  aiConfigured
 }) => {
   const [inputText, setInputText] = useState('');
   const [intent, setIntent] = useState<ChatIntent>('auto');
@@ -303,12 +334,13 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
             </button>
           )}
           <h1 className="truncate text-[15px] font-semibold text-[#1C2B25]">
-            {isEmpty ? '今日教研案头' : session.title}
+            {assistantMode ? '融合教研助手' : isEmpty ? '今日教研案头' : session.title}
           </h1>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {/* 3-Band Segmented Age Control */}
+          {/* 3-Band Segmented Age Control（助手模式用班型询问卡，不重复显示年龄段） */}
+          {!assistantMode && (
           <div
             role="group"
             aria-label="当前带班年龄段"
@@ -337,6 +369,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               );
             })}
           </div>
+          )}
 
           {session.activeArtifact && !hasArtifactOpen && (
             <button
@@ -354,24 +387,90 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
       {!aiConfigured && (
         <div className="no-print border-b border-[#C96432]/25 bg-[#FCF0E8] px-4 py-2.5 sm:px-6">
-          <div className="mx-auto flex max-w-[800px] flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-[13.5px] text-[#1C2B25]">
-              <AlertCircle className="h-4 w-4 shrink-0 text-[#C96432]" aria-hidden="true" />
-              <span>尚未配置在线模型密钥，观察评估、教案优化和 3D 玩教具暂时无法生成。</span>
-            </div>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="inline-flex min-h-[32px] items-center rounded-lg bg-[#C96432] px-3 text-[13px] font-semibold text-white hover:bg-[#AE4F22]"
-            >
-              去配置
-            </button>
+          <div className="mx-auto flex max-w-[800px] items-center gap-2 text-[13.5px] text-[#1C2B25]">
+            <AlertCircle className="h-4 w-4 shrink-0 text-[#C96432]" aria-hidden="true" />
+            <span>
+              在线模型服务暂时没连上，现在还不能生成内容。请稍后再试；如果一直不行，请联系开发者检查服务端模型配置。
+            </span>
+          </div>
+        </div>
+      )}
+
+      {assistantMode && (assistantContext || assistantMode) && (
+        <div className="no-print border-b border-[rgba(28,43,37,0.08)] bg-[#F5F1E7]/70 px-4 py-2 sm:px-6">
+          <div className="mx-auto flex max-w-[800px] flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-[#53635C]">
+            <span className="inline-flex items-center gap-1 font-semibold text-[#2B6E57]">
+              <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+              助手已知
+            </span>
+            <span>当前班型：{assistantContext?.classLabel || '还没确认'}</span>
+            {assistantContext?.currentChild && <span>当前孩子：{assistantContext.currentChild}</span>}
+            {assistantContext?.recentResult && <span>最近成果：{assistantContext.recentResult}</span>}
+            {assistantContext?.pendingItems && assistantContext.pendingItems.length > 0 && (
+              <span className="text-[#A34A1F]">待确认：{assistantContext.pendingItems.join('、')}</span>
+            )}
           </div>
         </div>
       )}
 
       {/* Empty Desk Home vs Active Dialogue */}
-      {isEmpty ? (
+      {isEmpty && assistantMode ? (
+        <div className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-8">
+          <CoconutLeafCorner className="absolute right-0 top-0 h-36 w-44 max-[420px]:h-20 max-[420px]:w-24" />
+          <div className="relative z-10 mx-auto flex min-h-full max-w-[800px] flex-col justify-center space-y-6 py-2">
+            <div className="space-y-2 text-left sm:px-1">
+              <div className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[#2B6E57]">
+                <Sparkles className="h-4 w-4" aria-hidden="true" />
+                融合教研助手
+              </div>
+              <h2 className="font-editorial text-[22px] font-bold leading-snug text-[#1C2B25] sm:text-[26px]">
+                您说一句话，我来拆步骤、找依据、帮您整理好成果。
+              </h2>
+              <p className="text-[14px] leading-relaxed text-[#53635C]">
+                可以帮您看观察记录、调整教案、准备家长话术，或回答保教工作中的问题。写成长档案、导出和发给家长的话术前，都会先请您确认。
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {ASSISTANT_QUICK_PROMPTS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  disabled={sending}
+                  onClick={() => onSendMessage({ text: p, intent: 'auto', ageGroup: defaultAgeGroup })}
+                  className="rounded-xl border border-[rgba(28,43,37,0.10)] bg-white px-4 py-3 text-left text-[14px] leading-relaxed text-[#1C2B25] transition-colors hover:border-[#2B6E57]/45 disabled:opacity-50"
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+            <ChatComposer
+              value={inputText}
+              onChange={setInputText}
+              intent={intent}
+              onIntentChange={setIntent}
+              ageGroup={defaultAgeGroup}
+              onAgeGroupChange={onChangeDefaultAgeGroup}
+              sending={sending}
+              onToast={onToast}
+              onSubmit={(opts) => {
+                setInputText('');
+                setIntent('auto');
+                onSendMessage({
+                  text: opts.text,
+                  intent,
+                  ageGroup: defaultAgeGroup,
+                  photoDataUrl: opts.photoDataUrl,
+                  attachmentName: opts.attachmentName
+                });
+              }}
+            />
+            <div className="relative flex flex-col items-center gap-1 pb-1">
+              <GentleWaveFooter className="h-6 opacity-80" />
+              <p className="text-center text-[12px] leading-relaxed text-[#72827B]">让每一个孩子，都能在熟悉的班级里被看见。</p>
+            </div>
+          </div>
+        </div>
+      ) : isEmpty ? (
         <div className="relative flex-1 overflow-y-auto px-4 py-6 sm:px-8">
           <CoconutLeafCorner className="absolute right-0 top-0 h-36 w-44 max-[420px]:h-20 max-[420px]:w-24" />
 
@@ -536,8 +635,19 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     <div className="surface-card min-w-0 flex-1 rounded-2xl p-4 sm:p-5 space-y-4">
                       {/* Partner Status Header (no robotic model badge!) */}
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(28,43,37,0.07)] pb-2.5">
-                        <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-[#2B6E57]">
-                          <span>融合教育伙伴</span>
+                        <div className="flex items-center gap-2">
+                          <span>{assistantMode || msg.assistant || msg.classAsk ? '融合教研助手' : '融合教育伙伴'}</span>
+                          {onOpenFeedback && (!msg.classAsk) && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenFeedback(session.id, msg.id)}
+                              aria-label="反馈这条回复"
+                              className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[12px] font-medium text-[#72827B] hover:bg-[#F5F1E7] hover:text-[#2B6E57]"
+                            >
+                              <Flag className="h-3 w-3" aria-hidden="true" />
+                              反馈
+                            </button>
+                          )}
                         </div>
                         {msg.stages && msg.stages.length > 0 && (
                           <button
@@ -557,6 +667,14 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </button>
                         )}
                       </div>
+
+                      {msg.classAsk && (
+                        <ClassAskCard
+                          ask={msg.classAsk}
+                          disabled={sending}
+                          onAnswer={(answer) => onAnswerClassAsk?.(session.id, msg.id, answer)}
+                        />
+                      )}
 
                       {traceOpen && msg.stages && (
                         <div className="rounded-xl bg-[#FBF8F2] p-3 text-[13px] space-y-1.5 border border-[rgba(28,43,37,0.07)]">
@@ -607,8 +725,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                                   plan={runView.plan}
                                   steps={runView.steps}
                                   runStatus={runView.runStatus}
+                                  classContext={runView.classContext}
                                   stageTexts={runView.stageTexts}
                                   errorText={runView.errorText}
+                                  onConfirmStep={onConfirmAssistantStep}
+                                  onResumeStep={onResumeAssistantStep}
+                                  confirmBusyStepId={confirmBusyStepId}
                                   onOpenArtifact={(artifact) => onShowArtifact(artifact, msg.id)}
                                   onCancel={onCancelAssistantRun}
                                 />

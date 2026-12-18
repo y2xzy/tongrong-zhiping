@@ -1,35 +1,28 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
-  CheckCircle2,
   DatabaseBackup,
   Download,
-  Eye,
-  EyeOff,
   KeyRound,
-  Loader2,
   LogOut,
   QrCode,
-  Settings,
+  ShieldCheck,
   Upload,
   UserRound,
-  X,
-  XCircle
+  X
 } from 'lucide-react';
-import type { LLMConfig } from '@shared/types';
 import type { AuthUser } from '../../lib/authClient';
 import { buildWorkspaceBackup, type WorkspaceBackupPayload } from '../../lib/storage';
 import { downloadTextFile } from '../../lib/exporters';
 import { BrandMark } from './BrandMark';
+import { PersonalKnowledgeSection } from './PersonalKnowledgeSection';
+import { MemorySection } from './MemorySection';
 
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
   role: 'teacher' | 'developer';
   user: AuthUser;
-  config: LLMConfig;
-  onSave: (next: LLMConfig) => void;
-  hasServerKey: boolean;
   onRestoreBackup: (payload: WorkspaceBackupPayload) => void;
   onChangePassword: () => void;
   onLogout: () => void;
@@ -41,9 +34,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   role,
   user,
-  config,
-  onSave,
-  hasServerKey,
   onRestoreBackup,
   onChangePassword,
   onLogout,
@@ -54,19 +44,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const backupFileRef = useRef<HTMLInputElement>(null);
   const pressedOutsideRef = useRef(false);
 
-  const [draft, setDraft] = useState<LLMConfig>(config);
-  const [showKey, setShowKey] = useState(false);
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [qrUrlInput, setQrUrlInput] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.href : 'https://tongrong-zhiping.pages.dev'
   );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
-
-  useEffect(() => {
-    setDraft(config);
-    setTestResult(null);
-  }, [config, open]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -113,33 +94,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .then(setQrDataUrl)
       .catch(() => setQrDataUrl(''));
   }, [isDev, open, qrUrlInput]);
-
-  const handleTest = async () => {
-    setTesting(true);
-    setTestResult(null);
-    try {
-      const resp = await fetch('/api/test-llm', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(draft)
-      });
-      const data = (await resp.json()) as { ok: boolean; message: string };
-      setTestResult(data);
-    } catch {
-      setTestResult({
-        ok: false,
-        message: '本地服务未响应，请确认后端已启动或稍后重试。'
-      });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const handleSave = (e: React.FormEvent) => {
-    e.preventDefault();
-    onSave(draft);
-    onClose();
-  };
 
   const handleExportBackup = () => {
     const payload = buildWorkspaceBackup();
@@ -259,7 +213,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const title = isDev ? '系统设置、数据备份与作品二维码' : '设置';
   const subtitle = isDev
     ? '云端在线推理 · 所有观察、教案与玩教具都由在线大模型生成'
-    : '账号、数据导出与退出登录';
+    : '账号、我的知识库、系统记得什么、数据导出与退出登录';
 
   const dataSection = (
     <section className="rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#FBF8F2] p-4 flex flex-wrap items-center justify-between gap-3">
@@ -333,124 +287,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       </div>
 
       {isDev ? (
-        <form onSubmit={handleSave} className="max-h-[82dvh] overflow-y-auto p-6 space-y-5">
+        <div className="max-h-[82dvh] overflow-y-auto p-6 space-y-5">
           <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-            <section className="space-y-4 rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#FBF8F2] p-4 md:col-span-7">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="flex items-center gap-2 text-[15px] font-bold text-[#1C2B25]">
-                  <Settings className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
-                  教研推理引擎
-                </h2>
-                {hasServerKey && (
-                  <span className="rounded-lg bg-[#E5F2EC] px-2.5 py-1 text-[12.5px] font-semibold text-[#2B6E57]">
-                    服务端已自动连通
-                  </span>
-                )}
-              </div>
-
-              <div className="rounded-xl border border-[#2B6E57]/25 bg-[#E5F2EC] p-3.5">
-                <div className="text-[14px] font-bold text-[#1C2B25]">云端在线推理</div>
-                <p className="mt-0.5 text-[12.5px] leading-5 text-[#3F5C51]">
-                  观察评估、教案优化和 3D 玩教具都由在线大模型实时生成，不再提供模板兜底。请确保上方接口地址、模型名称与 API 密钥可用。
-                </p>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label htmlFor="cfg-baseurl" className="mb-1 block text-[13px] font-semibold text-[#53635C]">
-                    API 接口地址（Base URL）
-                  </label>
-                  <input
-                    id="cfg-baseurl"
-                    type="url"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={draft.baseUrl}
-                    onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
-                    className="min-h-[40px] w-full rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13.5px]"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="cfg-model" className="mb-1 block text-[13px] font-semibold text-[#53635C]">
-                    模型名称
-                  </label>
-                  <input
-                    id="cfg-model"
-                    type="text"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    value={draft.model}
-                    onChange={(e) => setDraft({ ...draft, model: e.target.value })}
-                    className="min-h-[40px] w-full rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13.5px]"
-                  />
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label htmlFor="cfg-bed" className="mb-1 block text-[13px] font-semibold text-[#53635C]">
-                      3D 打印机尺寸上限 (mm)
-                    </label>
-                    <input
-                      id="cfg-bed"
-                      type="number"
-                      min={120}
-                      max={350}
-                      value={draft.printerBedMm}
-                      onChange={(e) => setDraft({ ...draft, printerBedMm: Number(e.target.value) || 200 })}
-                      className="tabular-nums min-h-[40px] w-full rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13.5px]"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="cfg-key" className="mb-1 block text-[13px] font-semibold text-[#53635C]">
-                      API 密钥（留空用服务端）
-                    </label>
-                    <div className="relative flex items-center">
-                      <input
-                        id="cfg-key"
-                        type={showKey ? 'text' : 'password'}
-                        autoComplete="off"
-                        value={draft.apiKey}
-                        onChange={(e) => setDraft({ ...draft, apiKey: e.target.value })}
-                        placeholder={hasServerKey ? '服务端已就绪' : '输入 API Key'}
-                        className="min-h-[40px] w-full rounded-xl border border-[rgba(28,43,37,0.12)] bg-white pl-3 pr-10 text-[13.5px]"
-                      />
-                      <button
-                        type="button"
-                        aria-pressed={showKey}
-                        aria-label={showKey ? '隐藏 API 密钥' : '显示 API 密钥'}
-                        onClick={() => setShowKey((v) => !v)}
-                        className="absolute right-1.5 inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#53635C] hover:bg-[#F2EDE2]"
-                      >
-                        {showKey ? <EyeOff className="h-4 w-4" aria-hidden="true" /> : <Eye className="h-4 w-4" aria-hidden="true" />}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={handleTest}
-                  disabled={testing}
-                  className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-[rgba(28,43,37,0.16)] bg-white px-4 text-[13.5px] font-semibold text-[#1C2B25] hover:border-[#2B6E57]"
-                >
-                  {testing && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}
-                  测试连通性
-                </button>
-                {testResult && (
-                  <span
-                    role="status"
-                    className={`inline-flex items-center gap-1.5 text-[13px] font-semibold ${
-                      testResult.ok ? 'text-[#2B6E57]' : 'text-[#B91C1C]'
-                    }`}
-                  >
-                    {testResult.ok ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
-                    {testResult.message}
-                  </span>
-                )}
-              </div>
+            <section className="space-y-3 rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#FBF8F2] p-4 md:col-span-7">
+              <h2 className="flex items-center gap-2 text-[15px] font-bold text-[#1C2B25]">
+                <ShieldCheck className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
+                模型配置
+              </h2>
+              <p className="text-[13px] leading-6 text-[#53635C]">
+                模型密钥、接口地址、模型名称、思考强度等配置已统一收归服务端管理，不再保存在浏览器里。
+                请到左侧「开发者后台 → 模型配置」查看、测试连通性或修改；保存后新请求立即生效，正在运行的计划继续用开始时的旧配置。
+              </p>
+              <p className="text-[12.5px] leading-5 text-[#72827B]">
+                教师端不需要、也无法看到或修改模型配置。
+              </p>
             </section>
 
             <section className="flex flex-col justify-between rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#F5F1E7] p-4 md:col-span-5">
@@ -497,28 +347,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {accountCard}
           {dataSection}
 
-          <div className="flex justify-end gap-3 border-t border-[rgba(28,43,37,0.08)] pt-4">
+          <div className="flex justify-end border-t border-[rgba(28,43,37,0.08)] pt-4">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[42px] rounded-xl px-5 text-[14px] font-semibold text-[#53635C] hover:bg-[#F2EDE2]"
-            >
-              取消
-            </button>
-            <button
-              type="submit"
               className="min-h-[42px] rounded-xl bg-[#2B6E57] px-6 text-[14px] font-semibold text-white hover:bg-[#215744]"
             >
-              保存配置
+              关闭
             </button>
           </div>
-        </form>
+        </div>
       ) : (
         <div className="max-h-[82dvh] space-y-5 overflow-y-auto p-6">
           {accountCard}
+          <PersonalKnowledgeSection onToast={onToast} />
+          <MemorySection onToast={onToast} active={open} />
           {dataSection}
           <p className="text-xs leading-5 text-[#72827B]">
-            您的记录保存在这台童融智评服务器上，只有您登录的账号能查看自己的记录。
+            您的记录保存在童融智评云端服务器上，按账号分开存放，只有您登录的账号能查看自己的记录；换一台设备登录也能继续用。
           </p>
           <div className="flex justify-end border-t border-[rgba(28,43,37,0.08)] pt-4">
             <button

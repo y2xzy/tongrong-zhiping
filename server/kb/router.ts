@@ -1,6 +1,24 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { requireAuth } from '../auth/middleware';
 import { getKbService, KbValidationError, type KbService, type SearchInput } from './search';
+import {
+  KbAdminError,
+  MANAGEMENT_CATEGORIES,
+  addPersonalEntry,
+  confirmPending,
+  deletePersonalEntry,
+  deleteSharedEntry,
+  getKbAudit,
+  getPendingDetail,
+  listPending,
+  listPersonalEntries,
+  listSharedEntries,
+  loadPersonalEntries,
+  rejectPending,
+  uploadKnowledge,
+  type KbActor,
+  type PendingStatus
+} from './adminStore';
 
 /**
  * /api/kb/* 路由（挂在 /api/kb 下）：
@@ -126,7 +144,8 @@ export function createKbRouter(options: KbRouterOptions = {}): Router {
     };
 
     try {
-      const result = await service.search(input);
+      // 共享库（内置 + 园本 + 后台确认入库） + 仅当前登录账号自己的个人库
+      const result = await service.search(input, { personalEntries: loadPersonalEntries(user.id) });
       res.json(result);
     } catch (err) {
       sendKbError(res, err);
@@ -172,5 +191,192 @@ export function createKbRouter(options: KbRouterOptions = {}): Router {
     }
   });
 
+  registerKbAdminRoutes(router, options);
   return router;
+}
+
+// ---------------------------------------------------------------------------
+// 开发者后台「知识库管理」+ 教师个人库（挂到同一 /api/kb 路由下）
+// ---------------------------------------------------------------------------
+
+function actorOf(req: Request): KbActor {
+  const u = req.user;
+  return { id: u?.id ?? '', username: u?.username ?? '', displayName: u?.displayName ?? '' };
+}
+
+function sendAdminError(res: Response, err: unknown): void {
+  if (err instanceof KbAdminError) {
+    const status =
+      err.code === 'NOT_FOUND' ? 404 : err.code === 'ALREADY_REVIEWED' || err.code === 'NEEDS_ACK' ? 409 : err.code === 'FILE_TOO_LARGE' ? 413 : err.code === 'BAD_USER' ? 401 : 400;
+    res.status(status).json({ ok: false, code: err.code, message: err.message });
+    return;
+  }
+  console.warn('[kb-admin] request failed:', err instanceof Error ? err.message : String(err));
+  res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
+}
+
+/** 把后台管理与个人库路由挂到已有 /api/kb 路由上（保持 /api/kb 路径前缀）。 */
+export function registerKbAdminRoutes(router: Router, options: KbRouterOptions = {}): void {
+  const serviceOf = options.getService ?? getKbService;
+
+  router.get('/admin/categories', kbRequireAuth, kbRequireDeveloper, (_req: Request, res: Response) => {
+    res.json({ ok: true, categories: MANAGEMENT_CATEGORIES });
+  });
+
+  router.get('/admin/pending', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const raw = typeof req.query.status === 'string' ? req.query.status : 'pending_review';
+      const status = (['pending_review', 'needs_attention', 'approved', 'rejected', 'all'] as const).includes(
+        raw as PendingStatus | 'all'
+      )
+        ? (raw as PendingStatus | 'all')
+        : 'pending_review';
+      const counts = {
+        pending_review: listPending('pending_review').length,
+        needs_attention: listPending('needs_attention').length,
+        approved: listPending('approved').length,
+        rejected: listPending('rejected').length
+      };
+      res.json({ ok: true, status, items: listPending(status), counts });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.get('/admin/pending/:id', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const item = getPendingDetail(String(req.params.id ?? ''));
+      if (!item) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: '找不到这条待处理内容。' });
+        return;
+      }
+      // 详情返回脱敏后的正文（最多 20000 字），供开发者人工核对
+      res.json({ ok: true, item: { ...item, fullText: (item.fullText ?? '').slice(0, 20000) } });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.post('/admin/upload', kbRequireAuth, kbRequireDeveloper, async (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const item = await uploadKnowledge(
+        {
+          fileName: String(body.fileName ?? ''),
+          contentBase64: typeof body.contentBase64 === 'string' ? body.contentBase64 : undefined,
+          text: typeof body.text === 'string' ? body.text : undefined
+        },
+        actorOf(req)
+      );
+      res.json({ ok: true, item });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.post('/admin/pending/:id/confirm', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = confirmPending(
+        String(req.params.id ?? ''),
+        { category: body.category, title: body.title, acknowledgeFlags: body.acknowledgeFlags },
+        actorOf(req)
+      );
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.post('/admin/pending/:id/reject', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const item = rejectPending(String(req.params.id ?? ''), body.reason, actorOf(req));
+      res.json({ ok: true, item });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.get('/admin/entries', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const page = Number(req.query.page);
+      const pageSize = Number(req.query.pageSize);
+      const result = listSharedEntries({
+        category: typeof req.query.category === 'string' ? req.query.category : undefined,
+        q: typeof req.query.q === 'string' ? req.query.q : undefined,
+        page: Number.isFinite(page) ? page : 1,
+        pageSize: Number.isFinite(pageSize) ? pageSize : 10
+      });
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.delete('/admin/entries/:entryId', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const result = deleteSharedEntry(String(req.params.entryId ?? ''), actorOf(req));
+      res.json({ ok: true, ...result });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.get('/admin/audit', kbRequireAuth, kbRequireDeveloper, (req: Request, res: Response) => {
+    try {
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) ? Math.min(Math.max(Math.round(limitRaw), 1), 200) : 50;
+      res.json({ ok: true, entries: getKbAudit(limit) });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  /* ---------------- 教师个人库（只读写当前登录账号自己的） ---------------- */
+
+  router.get('/personal', kbRequireAuth, (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+      if (!user) {
+        res.status(401).json({ error: 'unauthorized' });
+        return;
+      }
+      res.json({ ok: true, items: listPersonalEntries(user.id) });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.post('/personal', kbRequireAuth, (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+      if (!user) {
+        res.status(401).json({ error: 'unauthorized' });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const result = addPersonalEntry(user.id, { title: body.title, content: body.content });
+      res.json({ ok: true, ...result, items: listPersonalEntries(user.id) });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  router.delete('/personal/:entryId', kbRequireAuth, (req: Request, res: Response) => {
+    try {
+      const user = req.user;
+      if (!user) {
+        res.status(401).json({ error: 'unauthorized' });
+        return;
+      }
+      const result = deletePersonalEntry(user.id, String(req.params.entryId ?? ''));
+      res.json({ ok: true, ...result, items: listPersonalEntries(user.id) });
+    } catch (err) {
+      sendAdminError(res, err);
+    }
+  });
+
+  // 保留给测试清索引用（避免 unused 警告）
+  void serviceOf;
 }

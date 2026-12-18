@@ -5,6 +5,7 @@ import type {
   PlayZone
 } from '../../shared/types';
 import type { AssistantPlan } from '../../shared/assistant/types';
+import { CLASS_TYPE_LABELS, describeClassContext, type ClassContext } from '../../shared/classContext';
 import { PLANNER_MAX_TOKENS, PLANNER_TIMEOUT_MS } from '../../shared/assistant/limits';
 import { validateAssistantPlan } from '../../shared/assistant/planSchema';
 import { repairAndParseJson } from '../../shared/agent/jsonRepair';
@@ -22,6 +23,21 @@ export const PLANNER_SYSTEM_PROMPT = `你是“童融智评”教研总控的计
 3. generateToy — 生成 3D 玩教具方案与图纸。
    args: { sourceModule: 'lesson-optimizer'|'observation-tracker'|'standalone', sourceTitle: string, ageGroup: '3-4'|'4-5'|'5-6', targetDomains: ('language'|'social'|'emotion'|'cognition'|'sensory')[], designGoal: string, constraints?: string }
    targetDomains 至少 1 项。
+4. searchKnowledge — 查知识库（政策法规、评估观察、课程与活动、理论、案例）找依据。
+   args: { query: string, category?: 'policy'|'observation'|'curriculum'|'theory'|'case', topK?: number }
+   老师问“指南/依据/知识库怎么说/为什么/怎么办”且同时还有其他动作时使用。只能查知识库，返回有没有依据。
+5. queryArchive — 查询当前账号里已保存的成长档案。
+   args: { childAlias?: string, limit?: number }
+   只读查询，不需要确认。
+6. saveArchive — 把一段观察或成果存进成长档案（需要教师先确认才会写入）。
+   args: { childAlias: string, ageGroup: '3-4'|'4-5'|'5-6', playZone: string, summary: string }
+   缺孩子化名/班型/场景/摘要时放进 missing。
+7. savePlan — 收藏一份班级方案（需要教师先确认才会写入）。
+   args: { title: string, summary: string, category?: 'daily'|'play'|'lesson'|'toy' }
+   缺标题或摘要时放进 missing。
+8. exportDoc — 把内容导出成可下载的文档（需要教师先确认才会导出）。
+   args: { title: string, content: string, format?: 'md' }
+   缺标题或正文时放进 missing。
 
 【playZone 只能从这些值里选】入园问好、进餐、午睡、盥洗如厕、游戏活动、同伴交往、集体活动、生活过渡环节、建构区、角色区、美工区、户外感统、绘本阅读。
 
@@ -49,10 +65,11 @@ export const PLANNER_SYSTEM_PROMPT = `你是“童融智评”教研总控的计
 1. 最多 4 步，id 依次是 s1、s2、s3、s4；dependsOn 只能引用排在前面的步骤 id。
 2. 只有一个动作、纯提问、打招呼、闲聊、查资料 → intent 填 "single"，steps 为空数组。
 3. 缺少必要信息（原教案正文、孩子化名、班型、观察原文）→ intent 填 "clarify"，steps 必须为空数组，把要问的话写进 missing；每个问题一句话、说人话。能猜到的上下文（历史消息、当前画布成果、提示的班型/化名）要用上，不要重复问老师已经说过的信息。
-4. 老师要求“存进成长档案 / 收藏 / 导出”这类还不能自动完成的动作：不要为它生成步骤，在 reply 里提醒“生成后在右侧画布点对应按钮保存或导出”，其余能做的照常排进计划。
+4. 老师要求“存进成长档案 / 收藏方案 / 导出文档”时，用 saveArchive / savePlan / exportDoc 排进计划（执行前会先请老师确认，确认后才写入或导出）；老师只是问“查一下档案里有没有”时用 queryArchive，不要写 missing。
 5. 老师只有观察原文、没提原教案，却要求“改教案 / 优化教案 / 出配套活动” → 必须把原教案正文放进 missing，不能拿观察原文当教案。
 6. reason 用老师看得懂的大白话，不要出现工具名、参数名、prompt、JSON 这些词。
-7. critical：这一步是不是老师这次要求的主目标。核心成果步骤填 true，辅助步骤填 false。`;
+7. critical：这一步是不是老师这次要求的主目标。核心成果步骤填 true，辅助步骤填 false。
+8. 老师明确说“不要记住 / 别记下来”时，不要把这个偏好转成任何步骤；规划器本身不保存长期记忆。`;
 
 export interface PlanAssistantTurnInput {
   message: string;
@@ -61,6 +78,10 @@ export interface PlanAssistantTurnInput {
   ageGroupHint?: AgeGroup;
   sceneHint?: PlayZone;
   childAliasHint?: string;
+  /** 已由教师确认（或模型高置信度判定）的班型上下文 */
+  classContext?: ClassContext;
+  /** 与本轮相关的长期记忆摘要（已按账号/班级/同学/会话筛选并限长） */
+  memoryContext?: string;
 }
 
 export interface PlanAssistantTurnOptions {
@@ -117,12 +138,31 @@ export function buildPlannerUserPrompt(input: PlanAssistantTurnInput): string {
   lines.push('');
 
   const hints: string[] = [];
-  if (input.ageGroupHint) hints.push(`班型提示：${input.ageGroupHint}`);
+  const nonStandardClass =
+    input.classContext?.status === 'confirmed' &&
+    (input.classContext.classType === 'other' || input.classContext.classType === 'none');
+  if (input.ageGroupHint && !nonStandardClass) hints.push(`班型提示：${input.ageGroupHint}`);
+  if (input.classContext?.classType && input.classContext.status === 'confirmed') {
+    const cc = input.classContext;
+    const label = describeClassContext(cc);
+    const age = cc.classType === 'other' || cc.classType === 'none' ? '' : `（对应年龄段 ${input.ageGroupHint ?? '按班型对应'}）`;
+    const count = cc.classCount ? `；班级数量 ${cc.classCount} 个` : '';
+    const kind = cc.classType === 'other' || cc.classType === 'none' ? '；不属于标准小/中/大班，不要硬套小中大班的年龄和做法' : '';
+    hints.push(`已确认班型：${label}${age}${count}；来源=${cc.source === 'teacher' ? '教师选择' : '系统识别'}${kind}`);
+  } else if (input.classContext?.classType) {
+    hints.push(`待确认班型建议：${CLASS_TYPE_LABELS[input.classContext.classType]}；老师尚未确认，缺班型时请放进 missing 询问`);
+  }
   if (input.sceneHint) hints.push(`场景提示：${input.sceneHint}`);
   if (input.childAliasHint?.trim()) hints.push(`孩子化名提示：${input.childAliasHint.trim()}`);
   if (hints.length > 0) {
     lines.push('【提示信息】');
     lines.push(...hints);
+  }
+  const memory = (input.memoryContext ?? '').trim();
+  if (memory) {
+    lines.push('');
+    lines.push('【相关长期记忆（只作参考，不要逐条复述）】');
+    lines.push(truncate(memory, 600));
   }
   return lines.join('\n');
 }
