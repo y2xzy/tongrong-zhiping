@@ -66,7 +66,7 @@ export function inferDomainsFromObservation(text: string, tags: string[]): Domai
   return domains.length > 0 ? domains : ['social', 'emotion', 'language'];
 }
 
-export function inferDomainsFromLesson(text: string, needsFocus: string[]): DomainKey[] {
+export function inferDomainsFromLesson(text: string, needsFocus: string[] = []): DomainKey[] {
   const combined = `${text} ${needsFocus.join(' ')}`;
   const domains: DomainKey[] = [];
   if (/说|表达|回答|语言|讲述/.test(combined)) domains.push('language');

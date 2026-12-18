@@ -49,6 +49,22 @@ describe('4-Stage Agent Orchestrator（纯在线 + 严格校验）', () => {
     expect(body.messages.at(-1).content).not.toContain('base64');
   });
 
+  it('tolerates legacy payloads that omit optional focus arrays', async () => {
+    mockModelReply(lessonModelJson());
+    const { output } = await runAgentModule(
+      {
+        module: 'lesson-optimizer',
+        input: {
+          title: '小班科学：认识红色和黄色',
+          ageGroup: '3-4',
+          rawText: '活动目标：认识红黄色。活动准备：色卡。活动过程：一、导入：看色卡。二、操作：分类。'
+        } as never
+      },
+      { llmConfig }
+    );
+    expect((output as LessonOutput).module).toBe('lesson-optimizer');
+  });
+
   it('asks follow-up questions on ultra-short observation input without calling the model', async () => {
     const fetchMock = vi.fn(async () => completionPayload('{}'));
     vi.stubGlobal('fetch', fetchMock);

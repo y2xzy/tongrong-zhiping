@@ -613,6 +613,15 @@ export async function runAgentModule(
   const customKnowledge = options.customKnowledge ?? [];
   const bedSizeMm = options.llmConfig.printerBedMm || 200;
 
+  // 前端历史会话可能缺少可选数组字段，统一在此归一，避免下游 join 崩溃。
+  if (payload.module === 'lesson-optimizer') {
+    payload.input.needsFocus = payload.input.needsFocus ?? [];
+  } else if (payload.module === 'observation-tracker') {
+    payload.input.selectedTags = payload.input.selectedTags ?? [];
+  } else {
+    payload.input.targetDomains = payload.input.targetDomains ?? [];
+  }
+
   emit({ stage: 1, name: names[0], status: 'running', summary: '正在解析输入文本与客观要素...' });
 
   let citations: KnowledgeEntry[];
