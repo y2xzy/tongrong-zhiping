@@ -52,10 +52,10 @@ export function loadLLMConfig(): LLMConfig {
   try {
     const raw = localStorage.getItem(KEYS.llmConfig);
     if (!raw) return { ...DEFAULT_LLM_CONFIG };
-    const parsed = { ...(JSON.parse(raw) as Partial<LLMConfig>) };
+    const parsed = { ...(JSON.parse(raw) as Record<string, unknown>) };
     // 旧版本存过引擎模式字段，纯在线推理后直接丢弃，不参与任何判断。
     delete parsed.mode;
-    return { ...DEFAULT_LLM_CONFIG, ...parsed };
+    return { ...DEFAULT_LLM_CONFIG, ...(parsed as Partial<LLMConfig>) };
   } catch {
     return { ...DEFAULT_LLM_CONFIG };
   }

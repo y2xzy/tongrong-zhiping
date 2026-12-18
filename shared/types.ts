@@ -113,10 +113,6 @@ export interface LessonOptimizedSection {
 
 export interface LessonOutput {
   module: 'lesson-optimizer';
-  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
-  modeUsed?: 'live' | 'offline';
-  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
-  fallbackReason?: string;
   needsMoreInfo?: {
     prompt: string;
     questions: string[];
@@ -168,10 +164,6 @@ export interface ObservationIEPPlan {
 
 export interface ObservationOutput {
   module: 'observation-tracker';
-  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
-  modeUsed?: 'live' | 'offline';
-  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
-  fallbackReason?: string;
   needsMoreInfo?: {
     prompt: string;
     questions: string[];
@@ -308,10 +300,6 @@ export interface Toy3DInput {
 
 export interface Toy3DOutput {
   module: 'toy-3d-studio';
-  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
-  modeUsed?: 'live' | 'offline';
-  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
-  fallbackReason?: string;
   moldId: MoldId;
   toyName: string;
   ageGroup?: AgeGroup;
@@ -340,8 +328,6 @@ export type CustomPromptMap = {
 };
 
 export interface LLMConfig {
-  /** @deprecated 仅为兼容历史 localStorage 保留，新配置不再写入。 */
-  mode?: 'live' | 'offline';
   baseUrl: string;
   model: string;
   apiKey: string;
@@ -368,8 +354,6 @@ export interface InteractionLogEntry {
   id: string;
   timestamp: string;
   module: ModuleId;
-  /** @deprecated 仅为兼容历史记录保留，新记录不再写入。 */
-  modeUsed?: 'live' | 'offline';
   inputPreview: string;
   stages: AgentStageEvent[];
   citationIds: string[];
@@ -405,7 +389,6 @@ export interface ChatMessage {
   stages?: AgentStageEvent[];
   artifact?: CanvasArtifact;
   followUps?: string[];
-  modeUsed?: 'live' | 'offline';
   structuredBlocks?: StructuredSupportBlocks;
   savedToFavorites?: boolean;
 }
@@ -442,8 +425,6 @@ export interface ChatTurnResponse {
   artifact?: CanvasArtifact;
   stages: AgentStageEvent[];
   followUps: string[];
-  /** @deprecated 仅为兼容历史会话保留，新回复不再写入。 */
-  modeUsed?: 'live' | 'offline';
   suggestedTitle?: string;
   suggestedCategory?: SessionCategory;
   structuredBlocks?: StructuredSupportBlocks;

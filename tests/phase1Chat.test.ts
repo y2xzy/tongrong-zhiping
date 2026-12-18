@@ -1,32 +1,68 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentUnavailableError } from '../shared/agent/errors';
 import { detectIntent, inferChildAlias, runChatTurn } from '../shared/agent/chatEngine';
-import { runToy3DOffline } from '../shared/agent/offlineEngine';
+import { runAgentModule } from '../shared/agent/orchestrator';
+import type { ObservationOutput, Toy3DOutput } from '../shared/types';
+import { lessonModelJson, mockModelReply, observationModelJson, toyModelJson } from './helpers/mockModel';
 
-const offline = { mode: 'offline' as const, model: 'test', apiKey: '', baseUrl: 'https://example.test/v1', temperature: 0.3, printerBedMm: 200 };
-const live = { ...offline, mode: 'live' as const, apiKey: 'mock' };
-const message = '户外抢玩具时现场两句话怎么安抚？';
+const llmConfig = {
+  baseUrl: 'https://model.test/v1',
+  model: 'test-model',
+  apiKey: 'mock',
+  temperature: 0.3,
+  printerBedMm: 200
+};
 
-async function archivedRequest() {
-  const initial = await runChatTurn({
-    preferredIntent: 'observation-tracker', message: '大班阿强握笔时戳破纸，阿婆要求写数字。', history: []
-  }, { llmConfig: offline });
-  expect(initial.artifact).toMatchObject({ childAlias: '阿强' });
-  return { message, activeArtifact: initial.artifact!, history: [{ role: 'assistant' as const, content: '上次建议使用粗笔。' }] };
+async function buildObservation() {
+  mockModelReply(observationModelJson({ childAlias: '阿强' }));
+  const { output } = await runAgentModule(
+    {
+      module: 'observation-tracker',
+      input: {
+        childAlias: '阿强',
+        ageGroup: '5-6',
+        playZone: '美工区',
+        selectedTags: [],
+        rawText: '大班阿强在美工区握笔时戳破纸，阿婆要求写数字，他急了会推人。'
+      }
+    },
+    { llmConfig }
+  );
+  return output as ObservationOutput;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => vi.unstubAllGlobals());
 
-describe('化名和归档会话保护', () => {
+describe('化名和归档会话保护（纯在线）', () => {
   it('区分教具玩法追问、画布参数修改和配套活动生成', () => {
-    const toy = runToy3DOffline({ sourceModule: 'standalone', sourceTitle: '节奏游戏', ageGroup: '3-4',
-      targetDomains: ['sensory'], designGoal: '安静参与', constraints: '低成本' }).output;
-    expect(detectIntent('这个教具怎么调整玩法？', 'auto', toy).kind).toBe('contextual-follow-up');
-    expect(detectIntent('调整尺寸，宽度改成150毫米', 'auto', toy).kind).toBe('refine-artifact');
-    expect(detectIntent('生成配套活动方案', 'auto', toy).kind).toBe('handoff-companion-lesson');
+    mockModelReply(toyModelJson());
+    return runAgentModule(
+      {
+        module: 'toy-3d-studio',
+        input: {
+          sourceModule: 'standalone',
+          sourceTitle: '节奏游戏',
+          ageGroup: '3-4',
+          targetDomains: ['sensory'],
+          designGoal: '安静参与',
+          constraints: '低成本'
+        }
+      },
+      { llmConfig }
+    ).then(({ output }) => {
+      const toy = output as Toy3DOutput;
+      expect(detectIntent('这个教具怎么调整玩法？', 'auto', toy).kind).toBe('contextual-follow-up');
+      expect(detectIntent('调整尺寸，宽度改成150毫米', 'auto', toy).kind).toBe('refine-artifact');
+      expect(detectIntent('生成配套活动方案', 'auto', toy).kind).toBe('handoff-companion-lesson');
+    });
   });
-  it.each(['叫名字不回头', '老师叫名字不回头', '小班小朋友叫名字不回头', '阿婆叫孩子不回应', '小男孩不回头'])('%s 回退到该幼儿', text => {
-    expect(inferChildAlias(text)).toBe('该幼儿');
-  });
+
+  it.each(['叫名字不回头', '老师叫名字不回头', '小班小朋友叫名字不回头', '阿婆叫孩子不回应', '小男孩不回头'])(
+    '%s 回退到该幼儿',
+    (text) => {
+      expect(inferChildAlias(text)).toBe('该幼儿');
+    }
+  );
 
   it('优先使用显式化名、标签和明确人名', () => {
     expect(inferChildAlias('观察对象：小明，叫安安', '小林')).toBe('小林');
@@ -36,46 +72,76 @@ describe('化名和归档会话保护', () => {
   });
 
   it('带班追问保留原成果，明确修改继续更新', async () => {
-    const request = await archivedRequest();
-    const snapshot = structuredClone(request.activeArtifact);
-    for (const question of [message, '怎么跟阿婆说？', '他不肯上台怎么办？', '这个教具怎么带孩子玩？']) {
-      expect(detectIntent(question, 'auto', request.activeArtifact).kind).toBe('contextual-follow-up');
-      const response = await runChatTurn({ ...request, message: question }, { llmConfig: offline });
+    const obs = await buildObservation();
+    const snapshot = structuredClone(obs);
+    const questions = [
+      '户外抢玩具时现场两句话怎么安抚？',
+      '怎么跟阿婆说？',
+      '他不肯上台怎么办？',
+      '这个教具怎么带孩子玩？'
+    ];
+    for (const question of questions) {
+      expect(detectIntent(question, 'auto', obs).kind).toBe('contextual-follow-up');
+      mockModelReply('我陪着你，咱们先等一等，想玩的时候告诉老师。');
+      const response = await runChatTurn(
+        { message: question, activeArtifact: obs, history: [{ role: 'assistant', content: '上次建议使用粗笔。' }] },
+        { llmConfig }
+      );
       expect(response.artifact).toBeUndefined();
       expect(response.suggestedTitle).toBeUndefined();
       expect(response.suggestedCategory).toBeUndefined();
       expect(response.replyText.length).toBeGreaterThan(0);
-      expect(request.activeArtifact).toEqual(snapshot);
+      expect(obs).toEqual(snapshot);
     }
-    const update = await runChatTurn({ ...request, message: '把阿婆话术改成更简短的版本' }, { llmConfig: offline });
+
+    mockModelReply({ replyText: '已经把阿婆话术改短了。', patch: { grandparentScript: '阿婆您好，阿强今天很努力。' } });
+    const update = await runChatTurn(
+      { message: '把阿婆话术改成更简短的版本', activeArtifact: obs, history: [] },
+      { llmConfig }
+    );
     expect(update.artifact).toMatchObject({ childAlias: '阿强' });
+    if (update.artifact?.module === 'observation-tracker') {
+      expect(update.artifact.grandparentScript).toContain('阿婆您好');
+    }
   });
 
-  it('在线追问在历史后发送成果摘要和当前问题', async () => {
-    const request = await archivedRequest();
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ choices: [{ message: { content: '我陪你等一等。' } }] }));
-    const response = await runChatTurn(request, { llmConfig: live });
-    expect(response.modeUsed).toBe('live');
+  it('在线追问把成果摘要和当前问题放在最后一条 user 消息', async () => {
+    const obs = await buildObservation();
+    const fetchMock = mockModelReply('我陪你等一等。');
+    const message = '户外抢玩具时现场两句话怎么安抚？';
+    const response = await runChatTurn(
+      { message, activeArtifact: obs, history: [{ role: 'assistant', content: '上次建议使用粗笔。' }] },
+      { llmConfig }
+    );
     expect(response.artifact).toBeUndefined();
     const { messages } = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
-    expect(messages.at(-2)).toEqual(request.history[0]);
     expect(messages.at(-1).role).toBe('user');
     expect(messages.at(-1).content).toContain('阿强');
     expect(messages.at(-1).content.endsWith(message)).toBe(true);
   });
 
-  it('在线失败保留原因并给出口语回复', async () => {
-    const request = await archivedRequest();
-    vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('网络中断'));
-    const response = await runChatTurn(request, { llmConfig: live });
-    expect(response.stages.find(stage => stage.status === 'warn')?.summary).toContain('网络中断');
-    expect(response.replyText).toContain('轮到我');
-    expect(response.artifact).toBeUndefined();
+  it('在线失败抛出类型化错误，不再返回固定口语模板', async () => {
+    const obs = await buildObservation();
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error('网络中断');
+    }));
+    await expect(
+      runChatTurn({ message: '户外抢玩具时现场两句话怎么安抚？', activeArtifact: obs, history: [] }, { llmConfig })
+    ).rejects.toBeInstanceOf(AgentUnavailableError);
   });
 
   it('敲打、摔倒和发脾气不增加推打标签，自定义需求保留', async () => {
+    mockModelReply(lessonModelJson());
     const specialNeedsNote = '听觉敏感，请允许他坐在门边';
-    const result = await runChatTurn({ message: '小班《小星星》敲打铃鼓，摔倒后发脾气。', preferredIntent: 'lesson-optimizer', specialNeedsNote, history: [] }, { llmConfig: offline });
+    const result = await runChatTurn(
+      {
+        message: '小班《小星星》敲打铃鼓，摔倒后发脾气。',
+        preferredIntent: 'lesson-optimizer',
+        specialNeedsNote,
+        history: []
+      },
+      { llmConfig }
+    );
     expect(result.artifact?.module).toBe('lesson-optimizer');
     if (result.artifact?.module === 'lesson-optimizer') {
       expect(result.artifact.specialNeedsNote).toContain(specialNeedsNote);
