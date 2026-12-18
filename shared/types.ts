@@ -113,7 +113,9 @@ export interface LessonOptimizedSection {
 
 export interface LessonOutput {
   module: 'lesson-optimizer';
-  modeUsed: 'live' | 'offline';
+  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
+  modeUsed?: 'live' | 'offline';
+  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
   fallbackReason?: string;
   needsMoreInfo?: {
     prompt: string;
@@ -166,7 +168,9 @@ export interface ObservationIEPPlan {
 
 export interface ObservationOutput {
   module: 'observation-tracker';
-  modeUsed: 'live' | 'offline';
+  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
+  modeUsed?: 'live' | 'offline';
+  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
   fallbackReason?: string;
   needsMoreInfo?: {
     prompt: string;
@@ -304,7 +308,9 @@ export interface Toy3DInput {
 
 export interface Toy3DOutput {
   module: 'toy-3d-studio';
-  modeUsed: 'live' | 'offline';
+  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
+  modeUsed?: 'live' | 'offline';
+  /** @deprecated 仅为读取历史 localStorage 保留，新输出不再写入。 */
   fallbackReason?: string;
   moldId: MoldId;
   toyName: string;
@@ -361,7 +367,8 @@ export interface InteractionLogEntry {
   id: string;
   timestamp: string;
   module: ModuleId;
-  modeUsed: 'live' | 'offline';
+  /** @deprecated 仅为兼容历史记录保留，新记录不再写入。 */
+  modeUsed?: 'live' | 'offline';
   inputPreview: string;
   stages: AgentStageEvent[];
   citationIds: string[];
@@ -434,7 +441,8 @@ export interface ChatTurnResponse {
   artifact?: CanvasArtifact;
   stages: AgentStageEvent[];
   followUps: string[];
-  modeUsed: 'live' | 'offline';
+  /** @deprecated 仅为兼容历史会话保留，新回复不再写入。 */
+  modeUsed?: 'live' | 'offline';
   suggestedTitle?: string;
   suggestedCategory?: SessionCategory;
   structuredBlocks?: StructuredSupportBlocks;
