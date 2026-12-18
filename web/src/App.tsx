@@ -477,9 +477,8 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
 
   const handleCancelAssistantRun = async (runId: string) => {
     try {
+      // 只调取消接口，不主动断开 SSE：让服务端把「已取消」的收尾摘要发完，卡片与回复都由服务端快照兜底。
       const run = await cancelAssistantRun(runId);
-      runStreamsRef.current[runId]?.abort();
-      delete runStreamsRef.current[runId];
       if (!run) {
         patchAssistantRun(runId, { expired: true });
         return;

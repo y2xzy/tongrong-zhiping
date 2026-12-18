@@ -126,6 +126,11 @@ export function translateSkipReason(reason?: string): string {
 }
 
 /** 服务端确定性拼接总结，不额外调模型。 */
+/** 去掉步骤说明末尾的标点，避免拼接摘要时出现「。；」「。。」。 */
+function trimReasonPunct(text: string): string {
+  return text.trim().replace(/[。；;，,、\s]+$/u, '');
+}
+
 export function buildSummaryReply(run: AssistantRun): string {
   if (run.status === 'cancelled') {
     return '已取消，后面的步骤没有执行。';
@@ -142,7 +147,7 @@ export function buildSummaryReply(run: AssistantRun): string {
   const notDone = run.steps.filter((state) => state.status === 'failed' || state.status === 'skipped');
 
   if (notDone.length === 0 && completedCount === run.plan.steps.length) {
-    const reasons = run.plan.steps.map((step) => step.reason).join('；');
+    const reasons = run.plan.steps.map((step) => trimReasonPunct(step.reason)).join('；');
     return `都处理好了：${reasons}。结果已经放在上面的步骤里，点「打开画布」就能看。`;
   }
 
@@ -152,7 +157,7 @@ export function buildSummaryReply(run: AssistantRun): string {
 
   const details = notDone
     .map((state) => {
-      const label = reasonsById.get(state.stepId) ?? '这一步';
+      const label = trimReasonPunct(reasonsById.get(state.stepId) ?? '这一步');
       const why = state.status === 'failed' ? state.error?.message || '没有完成' : translateSkipReason(state.reason);
       return `${label}：${why}`;
     })

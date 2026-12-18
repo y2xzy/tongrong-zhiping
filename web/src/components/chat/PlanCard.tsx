@@ -45,6 +45,22 @@ function translateSkipReason(reason?: string): string {
   return '';
 }
 
+/**
+ * 把执行阶段的进度文案换成老师能看懂的白话。
+ * 阶段文案里可能带模型名、字段名、“请求模型修复”等开发层信息，一律不直接展示给一线老师。
+ */
+export function toTeacherStageText(summary?: string): string {
+  const raw = (summary ?? '').trim();
+  if (!raw) return '';
+  if (/修复|模型输出不完整|输出不完整|重新输出/.test(raw)) return '内容有点小问题，正在重新整理…';
+  if (/解析|抽取/.test(raw)) return '正在读您发来的内容…';
+  if (/校验|幻觉/.test(raw)) return '正在做最后检查…';
+  if (/模型|deepseek|gpt|qwen|chat|token|json|字段|rag|hybrid|调用|请求/i.test(raw)) {
+    return '正在结合资料整理内容…';
+  }
+  return raw.length > 60 ? `${raw.slice(0, 60)}…` : raw;
+}
+
 export const PlanCard: React.FC<PlanCardProps> = ({
   runId,
   plan,
@@ -88,7 +104,7 @@ export const PlanCard: React.FC<PlanCardProps> = ({
           const state: AssistantStepState =
             steps.find((item) => item.stepId === step.id) ?? { stepId: step.id, status: 'pending' };
           const meta = STEP_STATUS_META[state.status] ?? STEP_STATUS_META.pending;
-          const stageText = state.status === 'running' ? stageTexts?.[step.id] ?? '' : '';
+          const stageText = state.status === 'running' ? toTeacherStageText(stageTexts?.[step.id]) : '';
           const hint =
             state.status === 'failed' || state.status === 'needs_input'
               ? state.error?.message ?? ''
