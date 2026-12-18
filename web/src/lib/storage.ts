@@ -23,7 +23,6 @@ const KEYS = {
 };
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
-  mode: 'offline',
   baseUrl: 'https://api.deepseek.com/v1',
   model: 'deepseek-chat',
   apiKey: '',
@@ -53,7 +52,10 @@ export function loadLLMConfig(): LLMConfig {
   try {
     const raw = localStorage.getItem(KEYS.llmConfig);
     if (!raw) return { ...DEFAULT_LLM_CONFIG };
-    return { ...DEFAULT_LLM_CONFIG, ...(JSON.parse(raw) as Partial<LLMConfig>) };
+    const parsed = { ...(JSON.parse(raw) as Partial<LLMConfig>) };
+    // 旧版本存过引擎模式字段，纯在线推理后直接丢弃，不参与任何判断。
+    delete parsed.mode;
+    return { ...DEFAULT_LLM_CONFIG, ...parsed };
   } catch {
     return { ...DEFAULT_LLM_CONFIG };
   }
@@ -103,7 +105,10 @@ export function loadChildArchives(): ChildArchiveRecord[] {
     if (!raw) return presets;
     const saved = JSON.parse(raw) as ChildArchiveRecord[];
     if (!Array.isArray(saved)) return presets;
-    return saved;
+    return saved.map((record) => ({
+      ...record,
+      fullOutput: record.fullOutput ? stripLegacyFields(record.fullOutput) : undefined
+    }));
   } catch {
     return presets;
   }
@@ -118,7 +123,7 @@ export function loadInteractionLogs(): InteractionLogEntry[] {
     const raw = localStorage.getItem(KEYS.logs);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as InteractionLogEntry[]) : [];
+    return Array.isArray(parsed) ? (parsed as InteractionLogEntry[]).map((log) => stripLegacyFields(log)) : [];
   } catch {
     return [];
   }
@@ -126,6 +131,26 @@ export function loadInteractionLogs(): InteractionLogEntry[] {
 
 export function saveInteractionLogs(logs: InteractionLogEntry[]): void {
   localStorage.setItem(KEYS.logs, JSON.stringify(logs.slice(0, 30)));
+}
+
+/** 历史数据里可能残留 modeUsed / fallbackReason，读取时静默丢弃，保证旧会话不报错。 */
+function stripLegacyFields<T>(value: T): T {
+  if (!value || typeof value !== 'object') return value;
+  const clone = { ...(value as Record<string, unknown>) };
+  delete clone.modeUsed;
+  delete clone.fallbackReason;
+  return clone as T;
+}
+
+function stripSessionLegacy(session: ChatSession): ChatSession {
+  return {
+    ...session,
+    messages: session.messages.map((m) => ({
+      ...stripLegacyFields(m),
+      artifact: m.artifact ? stripLegacyFields(m.artifact) : undefined
+    })),
+    activeArtifact: session.activeArtifact ? stripLegacyFields(session.activeArtifact) : undefined
+  };
 }
 
 function stripHeavyArtifact<T extends SavedClassPlan['artifact']>(art: T): T {
@@ -164,7 +189,7 @@ export function loadChatSessions(): ChatSession[] {
     const raw = localStorage.getItem(KEYS.sessions);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as ChatSession[]).filter(hasHistory) : [];
+    return Array.isArray(parsed) ? (parsed as ChatSession[]).map(stripSessionLegacy).filter(hasHistory) : [];
   } catch {
     return [];
   }
@@ -196,7 +221,12 @@ export function loadSavedPlans(): SavedClassPlan[] {
     const raw = localStorage.getItem(KEYS.savedPlans);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as SavedClassPlan[]) : [];
+    return Array.isArray(parsed)
+      ? (parsed as SavedClassPlan[]).map((p) => ({
+          ...p,
+          artifact: p.artifact ? stripLegacyFields(p.artifact) : undefined
+        }))
+      : [];
   } catch {
     return [];
   }

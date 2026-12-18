@@ -80,7 +80,7 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
       '# 「童融智评」提示词配置、知识库与交互佐证包',
       '',
       `> 导出时间：${new Date().toLocaleString('zh-CN', { hour12: false })}`,
-      `> 使用方式：${llmConfig.mode === 'live' ? `${llmConfig.model} (${llmConfig.baseUrl})` : '离线园本知识参考'}`,
+      `> 使用方式：${llmConfig.model} (${llmConfig.baseUrl})`,
       `> 知识库条目：权威内置 ${baseCount} 条 + 自定义上传 ${customKnowledge.length} 条`,
       '',
       '---',
@@ -121,7 +121,7 @@ export const AgentStudioView: React.FC<AgentStudioViewProps> = ({
       lines.push('（尚无交互轨迹，可在工作台运行评估后再次导出）');
     } else {
       interactionLogs.forEach((log, idx) => {
-        lines.push(`### 交互 #${idx + 1} · [${log.timestamp}] ${log.module} (${log.modeUsed})`);
+        lines.push(`### 交互 #${idx + 1} · [${log.timestamp}] ${log.module}`);
         lines.push(`- 输入摘要：${log.inputPreview}`);
         lines.push(`- 检索命中：${log.citationIds.join(', ') || '无'}`);
         lines.push(`- 伦理合规拦截：${log.ethicsCount} 项`);

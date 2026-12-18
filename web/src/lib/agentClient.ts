@@ -1,23 +1,11 @@
-import { runChatTurn } from '@shared/agent/chatEngine';
-import { runAgentModule } from '@shared/agent/orchestrator';
 import type {
   AgentStageEvent,
-  AnyModuleOutput,
-  AnyModulePayload,
   ChatTurnRequest,
   ChatTurnResponse,
   CustomPromptMap,
   KnowledgeEntry,
   LLMConfig
 } from '@shared/types';
-
-export interface ExecuteAgentParams {
-  payload: AnyModulePayload;
-  llmConfig: LLMConfig;
-  customPrompts: CustomPromptMap;
-  customKnowledge: KnowledgeEntry[];
-  onStageEvent: (event: AgentStageEvent) => void;
-}
 
 export interface ExecuteChatTurnParams {
   request: ChatTurnRequest;
@@ -28,19 +16,14 @@ export interface ExecuteChatTurnParams {
   signal?: AbortSignal;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-function recordBackendFailure(
-  error: unknown,
-  result: { stages: AgentStageEvent[] },
-  output: AnyModuleOutput | undefined,
-  onStageEvent: (event: AgentStageEvent) => void
-) {
-  const reason = '工作台接口请求失败，已在浏览器继续处理。' + (error instanceof Error ? error.message : '连接异常');
-  const warning: AgentStageEvent = { stage: 1, name: '工作台连接', status: 'warn', summary: reason };
-  result.stages.unshift(warning);
-  if (output?.modeUsed === 'offline') output.fallbackReason = [reason, output.fallbackReason].filter(Boolean).join('。');
-  onStageEvent(warning);
+async function readErrorMessage(resp: Response, fallback: string): Promise<string> {
+  try {
+    const data = (await resp.json()) as { message?: string };
+    if (data?.message) return data.message;
+  } catch {
+    // ignore non-JSON error bodies
+  }
+  return fallback;
 }
 
 async function consumeSSEStream<T>(
@@ -48,7 +31,7 @@ async function consumeSSEStream<T>(
   onStageEvent: (event: AgentStageEvent) => void
 ): Promise<T> {
   if (!resp.body) {
-    throw new Error('Response body unavailable');
+    throw new Error('服务端没有返回可读取的数据流，请稍后点「重试一次」。');
   }
   const reader = resp.body.getReader();
   const decoder = new TextDecoder();
@@ -78,70 +61,21 @@ async function consumeSSEStream<T>(
       } else if (eventName === 'result') {
         finalResult = parsed as T;
       } else if (eventName === 'error') {
-        throw new Error(parsed.message || 'SSE Error');
+        throw new Error(parsed.message || '在线模型这次没能完成，请点「重试一次」。');
       }
     }
   }
 
   if (!finalResult) {
-    throw new Error('SSE stream ended without result');
+    throw new Error('服务端数据流意外中断，请点「重试一次」。');
   }
   return finalResult;
 }
 
-export async function executeAgentPipeline({
-  payload,
-  llmConfig,
-  customPrompts,
-  customKnowledge,
-  onStageEvent
-}: ExecuteAgentParams): Promise<{ output: AnyModuleOutput; stages: AgentStageEvent[] }> {
-  try {
-    const resp = await fetch('/api/run-module', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'text/event-stream'
-      },
-      body: JSON.stringify({
-        payload,
-        llmConfig,
-        customPrompts,
-        customKnowledge,
-        stream: true
-      })
-    });
-
-    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
-    const contentType = resp.headers.get('content-type') || '';
-    if (!contentType.includes('text/event-stream')) {
-      const json = (await resp.json()) as { ok: boolean; output: AnyModuleOutput; stages: AgentStageEvent[] };
-      if (!json.ok) throw new Error('Backend returned failure');
-      for (const s of json.stages ?? []) {
-        onStageEvent(s);
-        await sleep(100);
-      }
-      return { output: json.output, stages: json.stages ?? [] };
-    }
-    return await consumeSSEStream<{ output: AnyModuleOutput; stages: AgentStageEvent[] }>(resp, onStageEvent);
-  } catch (err) {
-    const collected: AgentStageEvent[] = [];
-    const res = await runAgentModule(payload, {
-      llmConfig,
-      customPrompts,
-      customKnowledge,
-      onStageEvent: (ev) => collected.push(ev)
-    });
-
-    recordBackendFailure(err, res, res.output, onStageEvent);
-    for (const ev of collected) {
-      onStageEvent(ev);
-      if (ev.status !== 'running') await sleep(120);
-    }
-    return res;
-  }
-}
-
+/**
+ * 所有推理都交给云端工作台接口完成；接口失败时直接抛出明确错误，
+ * 不在浏览器里偷偷兜底，更不生成任何模板内容。
+ */
 export async function executeChatTurn({
   request,
   llmConfig,
@@ -150,8 +84,9 @@ export async function executeChatTurn({
   onStageEvent,
   signal
 }: ExecuteChatTurnParams): Promise<ChatTurnResponse> {
+  let resp: Response;
   try {
-    const resp = await fetch('/api/chat', {
+    resp = await fetch('/api/chat', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -166,38 +101,27 @@ export async function executeChatTurn({
       }),
       signal
     });
-
-    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`);
-    const contentType = resp.headers.get('content-type') || '';
-    if (!contentType.includes('text/event-stream')) {
-      const json = (await resp.json()) as ChatTurnResponse & { ok: boolean };
-      if (!json.ok) throw new Error('Chat backend failure');
-      for (const s of json.stages ?? []) {
-        onStageEvent(s);
-        await sleep(90);
-      }
-      return json;
-    }
-    return await consumeSSEStream<ChatTurnResponse>(resp, onStageEvent);
-  } catch (err) {
-    if (signal?.aborted) {
-      throw err;
-    }
-    const collected: AgentStageEvent[] = [];
-    const res = await runChatTurn(request, {
-      llmConfig,
-      customPrompts,
-      customKnowledge,
-      onStageEvent: (ev) => collected.push(ev),
-      signal
-    });
-    recordBackendFailure(err, res, res.artifact, onStageEvent);
-    for (const ev of collected) {
-      onStageEvent(ev);
-      if (ev.status !== 'running') await sleep(100);
-    }
-    return res;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error('连不上云端工作台服务，请检查网络后点「重试一次」。');
   }
+
+  if (!resp.ok) {
+    throw new Error(await readErrorMessage(resp, `云端工作台暂时不可用（HTTP ${resp.status}），请点「重试一次」。`));
+  }
+
+  const contentType = resp.headers.get('content-type') || '';
+  if (!contentType.includes('text/event-stream')) {
+    const json = (await resp.json()) as ChatTurnResponse & { ok: boolean; message?: string };
+    if (!json.ok) {
+      throw new Error(json.message || '云端工作台没有返回可用结果，请点「重试一次」。');
+    }
+    for (const s of json.stages ?? []) {
+      onStageEvent(s);
+    }
+    return json;
+  }
+  return consumeSSEStream<ChatTurnResponse>(resp, onStageEvent);
 }
 
 export async function testBackendHealth(): Promise<{

@@ -137,7 +137,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
   hasServerKey,
   onOpenSettings
 }) => {
-  const isLive = llmConfig.mode === 'live' && Boolean(llmConfig.apiKey || hasServerKey);
+  const aiReady = Boolean(llmConfig.apiKey?.trim() || hasServerKey);
   const [filterCat, setFilterCat] = useState<CategoryFilterId>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -439,8 +439,8 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
             className="flex min-w-0 items-center gap-1.5 text-xs font-normal text-[#72827B] transition-colors hover:text-[#1C2B25]"
             aria-label="打开设置"
           >
-            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${isLive ? 'bg-[#2B6E57]' : 'bg-[#C96432]'}`} />
-            <span className="truncate">{isLive ? '在线教研引擎已就绪' : '离线园本知识参考'}</span>
+            <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${aiReady ? 'bg-[#2B6E57]' : 'bg-[#C96432]'}`} />
+            <span className="truncate">{aiReady ? '在线推理已就绪' : '未配置模型密钥'}</span>
             <Settings className="h-3 w-3 shrink-0" aria-hidden="true" />
           </button>
         </div>

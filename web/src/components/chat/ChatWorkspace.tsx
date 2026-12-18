@@ -67,6 +67,8 @@ interface ChatWorkspaceProps {
   onQuickOpen3D: () => void;
   onRetryLastMessage: () => void;
   onStopGeneration: () => void;
+  aiConfigured: boolean;
+  onOpenSettings: () => void;
   onSaveToClassPlans: (msg: ChatMessage) => void;
   onToast: (msg: string) => void;
   onSendMessage: (opts: {
@@ -182,7 +184,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onRetryLastMessage,
   onSaveToClassPlans,
   onToast,
-  onSendMessage
+  onSendMessage,
+  aiConfigured,
+  onOpenSettings
 }) => {
   const [inputText, setInputText] = useState('');
   const [intent, setIntent] = useState<ChatIntent>('auto');
@@ -341,6 +345,24 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
           )}
         </div>
       </header>
+
+      {!aiConfigured && (
+        <div className="no-print border-b border-[#C96432]/25 bg-[#FCF0E8] px-4 py-2.5 sm:px-6">
+          <div className="mx-auto flex max-w-[800px] flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[13.5px] text-[#1C2B25]">
+              <AlertCircle className="h-4 w-4 shrink-0 text-[#C96432]" aria-hidden="true" />
+              <span>尚未配置在线模型密钥，观察评估、教案优化和 3D 玩教具暂时无法生成。</span>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="inline-flex min-h-[32px] items-center rounded-lg bg-[#C96432] px-3 text-[13px] font-semibold text-white hover:bg-[#AE4F22]"
+            >
+              去配置
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Empty Desk Home vs Active Dialogue */}
       {isEmpty ? (
@@ -510,11 +532,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[rgba(28,43,37,0.07)] pb-2.5">
                         <div className="flex flex-wrap items-center gap-2 text-[13.5px] font-semibold text-[#2B6E57]">
                           <span>融合教育伙伴</span>
-                          {msg.modeUsed === 'offline' && !isErrorReply && (
-                            <span className="text-[12px] font-medium text-[#72827B]">
-                              · 离线园本知识参考{msg.artifact?.fallbackReason && '（' + msg.artifact.fallbackReason + '）'}
-                            </span>
-                          )}
                         </div>
                         {msg.stages && msg.stages.length > 0 && (
                           <button
@@ -550,7 +567,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                         <div className="rounded-xl border border-[#C96432]/25 bg-[#FCF0E8] p-3.5 text-[14.5px] text-[#1C2B25] flex flex-wrap items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
                             <AlertCircle className="h-5 w-5 text-[#C96432] shrink-0" aria-hidden="true" />
-                            <span>{msg.content.replace('【网络或服务异常】', '').trim()}</span>
+                            <div>
+                              <span>{msg.content.replace('【网络或服务异常】', '').trim()}</span>
+                              <p className="mt-1 text-[12.5px] text-[#72827B]">
+                                本轮没有使用任何模板内容，右侧也不会出现半截方案。
+                              </p>
+                            </div>
                           </div>
                           <button
                             type="button"

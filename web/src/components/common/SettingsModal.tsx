@@ -115,7 +115,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } catch {
       setTestResult({
         ok: false,
-        message: '本地服务未响应，当前可直接使用离线模式稳定运行。'
+        message: '本地服务未响应，请确认后端已启动或稍后重试。'
       });
     } finally {
       setTesting(false);
@@ -219,7 +219,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <h1 id="settings-modal-title" className="font-editorial text-lg font-bold">
               系统设置、数据备份与作品二维码
             </h1>
-            <p className="text-[13px] text-[#53635C]">支持本地大模型实时推理、乡村断网离线模式及档案换机备份</p>
+            <p className="text-[13px] text-[#53635C]">云端在线推理 · 所有观察、教案与玩教具都由在线大模型生成</p>
           </div>
         </div>
         <button
@@ -247,33 +247,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                aria-pressed={draft.mode === 'live'}
-                onClick={() => setDraft({ ...draft, mode: 'live' })}
-                className={`min-h-[48px] rounded-xl border p-3 text-left transition-all ${
-                  draft.mode === 'live'
-                    ? 'border-[#2B6E57] bg-[#2B6E57] text-white'
-                    : 'border-[rgba(28,43,37,0.1)] bg-white text-[#1C2B25]'
-                }`}
-              >
-                <div className="text-[14px] font-bold">在线大模型模式</div>
-                <div className="mt-0.5 text-[12.5px] opacity-85">真实多轮对话与推理</div>
-              </button>
-              <button
-                type="button"
-                aria-pressed={draft.mode === 'offline'}
-                onClick={() => setDraft({ ...draft, mode: 'offline' })}
-                className={`min-h-[48px] rounded-xl border p-3 text-left transition-all ${
-                  draft.mode === 'offline'
-                    ? 'border-[#1C2B25] bg-[#1C2B25] text-white'
-                    : 'border-[rgba(28,43,37,0.1)] bg-white text-[#1C2B25]'
-                }`}
-              >
-                <div className="text-[14px] font-bold">离线园本知识参考</div>
-                <div className="mt-0.5 text-[12.5px] opacity-85">乡村断网可用 · 秒响应</div>
-              </button>
+            <div className="rounded-xl border border-[#2B6E57]/25 bg-[#E5F2EC] p-3.5">
+              <div className="text-[14px] font-bold text-[#1C2B25]">云端在线推理</div>
+              <p className="mt-0.5 text-[12.5px] leading-5 text-[#3F5C51]">
+                观察评估、教案优化和 3D 玩教具都由在线大模型实时生成，不再提供模板兜底。请确保上方接口地址、模型名称与 API 密钥可用。
+              </p>
             </div>
 
             <div className="space-y-3">

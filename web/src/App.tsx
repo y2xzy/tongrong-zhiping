@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import demoCases from '@shared/data/demo_cases.json';
-import { runToy3DOffline } from '@shared/agent/offlineEngine';
+import { buildToyFromCatalog } from '@shared/agent/toyBuilder';
 import type {
   AgeGroup,
   AgentStageEvent,
@@ -173,12 +173,10 @@ export const App: React.FC = () => {
       if (info.hasServerDeepSeekKey) {
         const savedAlready = hasSavedLLMConfig();
         setLlmConfig((prev) => {
-          const shouldSync =
-            !savedAlready || (!prev.apiKey?.trim() && prev.mode === 'live') || !prev.apiKey?.trim();
+          const shouldSync = !savedAlready || !prev.apiKey?.trim();
           if (!shouldSync) return prev;
           const synced: LLMConfig = {
             ...prev,
-            mode: savedAlready && prev.mode === 'offline' ? 'offline' : 'live',
             baseUrl: info.defaultBaseUrl,
             model: info.defaultModel
           };
@@ -365,7 +363,6 @@ export const App: React.FC = () => {
         stages: resp.stages,
         artifact: resp.artifact,
         followUps: resp.followUps,
-        modeUsed: resp.modeUsed,
         structuredBlocks: resp.structuredBlocks
       };
 
@@ -392,7 +389,6 @@ export const App: React.FC = () => {
           id: `log-${Date.now()}`,
           timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
           module: resp.artifact.module,
-          modeUsed: resp.modeUsed,
           inputPreview: opts.text.slice(0, 48),
           stages: resp.stages,
           citationIds: resp.artifact.ragCitations.map((c) => c.id),
@@ -409,9 +405,8 @@ export const App: React.FC = () => {
         role: 'assistant',
         content: isAbort
           ? '已按您的要求暂停本次整理。您可以修改刚才的问题后重新发送。'
-          : `【网络或服务异常】${err instanceof Error ? err.message : '请求暂时没有回应，请检查网络或点右侧重试一次。'}`,
-        createdAt: Date.now(),
-        modeUsed: 'offline'
+          : `【网络或服务异常】${err instanceof Error ? err.message : '请求暂时没有回应，请检查网络后点「重试一次」。'}`,
+        createdAt: Date.now()
       };
       setSessions((prev) =>
         prev.map((s) =>
@@ -444,7 +439,7 @@ export const App: React.FC = () => {
       return;
     }
     const preset = demoCases.toy3dPresets[0];
-    const offline = runToy3DOffline(
+    const built = buildToyFromCatalog(
       {
         sourceModule: 'standalone',
         sourceTitle: preset.sourceTitle,
@@ -463,10 +458,10 @@ export const App: React.FC = () => {
       id: freshId,
       title: '玩教具小工坊',
       workshopPreview: true,
-      ageGroup: offline.output.ageGroup,
+      ageGroup: built.output.ageGroup,
       category: 'toy',
       updatedAt: Date.now(),
-      activeArtifact: offline.output,
+      activeArtifact: built.output,
       messages: [
         {
           id: `msg-${Date.now()}-a`,
@@ -474,9 +469,8 @@ export const App: React.FC = () => {
           content:
             '欢迎来到「玩教具小工坊」！右侧已为您备好 8 套经过防误吞校验的融合玩教具（含新增的大握柄握勺/握笔套、指尖安静呼吸迷宫、同伴轮流等待盘等），点「查看图纸」「下载打印说明」或「生成配套活动」就能直接用。',
           createdAt: Date.now(),
-          artifact: offline.output,
-          followUps: ['生成配套活动方案', '换成小班防吞加厚大一点的尺寸'],
-          modeUsed: 'offline'
+          artifact: built.output,
+          followUps: ['生成配套活动方案', '换成小班防吞加厚大一点的尺寸']
         }
       ]
     };
@@ -603,8 +597,7 @@ export const App: React.FC = () => {
         content: `已为您从「班级实用方案夹」调出完整档案《${title}》，您可以在右侧继续查看、微调或导出 Word。`,
         createdAt: Date.now(),
         artifact,
-        structuredBlocks: artifact.module !== 'toy-3d-studio' ? artifact.structuredSummary : undefined,
-        modeUsed: artifact.modeUsed
+        structuredBlocks: artifact.module !== 'toy-3d-studio' ? artifact.structuredSummary : undefined
       }
     ];
     fresh.activeMessageId = fresh.messages[0].id;
@@ -823,6 +816,8 @@ export const App: React.FC = () => {
                 onSaveToClassPlans={handleSaveToClassPlans}
                 onToast={(m) => showToast(m)}
                 onSendMessage={handleSendMessage}
+                aiConfigured={Boolean(llmConfig.apiKey?.trim() || hasServerKey)}
+                onOpenSettings={() => setSettingsOpen(true)}
               />
 
               {canvasOpen && activeSession.activeArtifact && (
