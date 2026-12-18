@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
+import { AgentUnavailableError, ModelOutputError, NO_API_KEY_MESSAGE } from '../shared/agent/errors';
 import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,20 +17,29 @@ const PORT = Number(process.env.PORT || 3001);
 app.use(cors());
 app.use(express.json({ limit: '6mb' }));
 
-// Simple per-IP in-memory rate limiter (60 req / hour)
+// Simple per-IP in-memory rate limiter: 300 req / hour for every source.
 const rateMap = new Map<string, { count: number; resetAt: number }>();
-function checkRateLimit(ip: string, maxPerHour = 60): boolean {
+function checkRateLimit(ip: string, maxPerHour = 300): boolean {
   const cleanIp = ip.replace(/^::ffff:/, '');
-  const limit = cleanIp === '127.0.0.1' || cleanIp === '::1' ? Math.max(maxPerHour, 300) : maxPerHour;
   const now = Date.now();
   const rec = rateMap.get(cleanIp);
   if (!rec || now > rec.resetAt) {
     rateMap.set(cleanIp, { count: 1, resetAt: now + 3600_000 });
     return true;
   }
-  if (rec.count >= limit) return false;
+  if (rec.count >= maxPerHour) return false;
   rec.count += 1;
   return true;
+}
+
+function mapAgentError(error: unknown): { status: number; code: string; message: string } {
+  if (error instanceof AgentUnavailableError) {
+    return { status: 503, code: error.code, message: error.message };
+  }
+  if (error instanceof ModelOutputError) {
+    return { status: 502, code: error.code, message: error.message };
+  }
+  return { status: 500, code: 'INTERNAL_ERROR', message: '智能体执行失败，请稍后点「重试一次」。' };
 }
 
 app.get('/api/health', (_req, res) => {
@@ -49,7 +59,7 @@ app.post('/api/test-llm', async (req, res) => {
   const baseUrl = endpoint.replace(/\/+$/, '');
 
   if (!apiKey) {
-    res.status(400).json({ ok: false, message: '未提供 API Key（当前也可直接使用离线高仿真演示模式）' });
+    res.status(400).json({ ok: false, code: 'NO_API_KEY', message: NO_API_KEY_MESSAGE });
     return;
   }
 
@@ -73,11 +83,11 @@ app.post('/api/test-llm', async (req, res) => {
       const isQuota = resp.status === 429 || /insufficient_quota|rate.?limit/i.test(txt);
       const isAuth = resp.status === 401 || resp.status === 403;
       const friendlyMessage = isQuota
-        ? '当前免费体验接口额度暂已用完（HTTP 429），系统会自动切换为「园本离线兜底模式」稳定运行，所有观察评估、改教案与 3D 出图均可正常使用；如需实时推理，可在上方填写自有 API 密钥。'
+        ? '接口额度或频率受限（HTTP 429），请稍后再试或更换密钥。'
         : isAuth
-          ? 'API 密钥验证未通过，请核对密钥或先使用「园本离线兜底模式」。'
-          : `在线模型暂未连通（HTTP ${resp.status}），可先使用「园本离线兜底模式」继续备课。`;
-      res.json({ ok: false, message: friendlyMessage });
+          ? 'API 密钥验证未通过，请核对密钥后重试。'
+          : `在线模型暂未连通（HTTP ${resp.status}），请检查接口地址与模型名后重试。`;
+      res.status(isQuota ? 429 : isAuth ? 401 : 502).json({ ok: false, message: friendlyMessage });
       return;
     }
 
@@ -87,7 +97,7 @@ app.post('/api/test-llm', async (req, res) => {
     const msg = data?.choices?.[0]?.message;
     const reply = msg?.content?.trim() || msg?.reasoning_content?.trim() || '';
     if (!reply) {
-      res.status(502).json({ ok: false, message: '接口连通但模型返回空内容，请检查模型名是否正确' });
+      res.status(502).json({ ok: false, message: '接口连通但模型返回空内容，请检查模型名是否正确。' });
       return;
     }
 
@@ -97,10 +107,10 @@ app.post('/api/test-llm', async (req, res) => {
       model,
       message: `连通测试成功（${model}，耗时 ${Date.now() - startedAt} ms）`
     });
-  } catch (err) {
-    res.status(500).json({
+  } catch {
+    res.status(502).json({
       ok: false,
-      message: err instanceof Error ? err.message : '网络请求失败'
+      message: '连不上在线模型服务，请检查网络或接口地址后重试。'
     });
   }
 });
@@ -179,7 +189,7 @@ app.post('/api/ocr', async (req, res) => {
 app.post('/api/run-module', async (req, res) => {
   const clientIp = req.ip || 'local';
   if (!checkRateLimit(clientIp)) {
-    res.status(429).json({ ok: false, message: '请求过于频繁，请稍后再试或切换离线演示模式。' });
+    res.status(429).json({ ok: false, code: 'RATE_LIMITED', message: '当前使用人数较多，请稍后再试。' });
     return;
   }
 
@@ -192,11 +202,15 @@ app.post('/api/run-module', async (req, res) => {
   };
 
   if (!body.payload) {
-    res.status(400).json({ ok: false, message: '缺少 payload 参数' });
+    res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '缺少 payload 参数' });
     return;
   }
 
   const effectiveConfig = resolveLLMConfig(body.llmConfig);
+  if (!effectiveConfig.apiKey) {
+    res.status(400).json({ ok: false, code: 'NO_API_KEY', message: NO_API_KEY_MESSAGE });
+    return;
+  }
 
   const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
   const reqAbort = new AbortController();
@@ -215,7 +229,8 @@ app.post('/api/run-module', async (req, res) => {
       res.json({ ok: true, ...result });
     } catch (err) {
       if (reqAbort.signal.aborted) return;
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : '智能体执行失败' });
+      const mapped = mapAgentError(err);
+      res.status(mapped.status).json({ ok: false, code: mapped.code, message: mapped.message });
     }
     return;
   }
@@ -241,7 +256,8 @@ app.post('/api/run-module', async (req, res) => {
     sendEvent('result', result);
   } catch (err) {
     if (!reqAbort.signal.aborted) {
-      sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+      const mapped = mapAgentError(err);
+      sendEvent('error', { code: mapped.code, message: mapped.message });
     }
   } finally {
     if (!res.writableEnded) res.end();
@@ -251,7 +267,7 @@ app.post('/api/run-module', async (req, res) => {
 app.post('/api/chat', async (req, res) => {
   const clientIp = req.ip || 'local';
   if (!checkRateLimit(clientIp)) {
-    res.status(429).json({ ok: false, message: '请求过于频繁，请稍后再试或切换离线演示模式。' });
+    res.status(429).json({ ok: false, code: 'RATE_LIMITED', message: '当前使用人数较多，请稍后再试。' });
     return;
   }
 
@@ -264,11 +280,15 @@ app.post('/api/chat', async (req, res) => {
   };
 
   if (!body.request?.message) {
-    res.status(400).json({ ok: false, message: '缺少对话内容' });
+    res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '缺少对话内容' });
     return;
   }
 
   const effectiveConfig = resolveLLMConfig(body.llmConfig);
+  if (!effectiveConfig.apiKey) {
+    res.status(400).json({ ok: false, code: 'NO_API_KEY', message: NO_API_KEY_MESSAGE });
+    return;
+  }
 
   const wantStream = body.stream !== false && req.headers.accept?.includes('text/event-stream');
   const reqAbort = new AbortController();
@@ -287,7 +307,8 @@ app.post('/api/chat', async (req, res) => {
       res.json({ ok: true, ...result });
     } catch (err) {
       if (reqAbort.signal.aborted) return;
-      res.status(500).json({ ok: false, message: err instanceof Error ? err.message : '智能体执行失败' });
+      const mapped = mapAgentError(err);
+      res.status(mapped.status).json({ ok: false, code: mapped.code, message: mapped.message });
     }
     return;
   }
@@ -313,7 +334,8 @@ app.post('/api/chat', async (req, res) => {
     sendEvent('result', result);
   } catch (err) {
     if (!reqAbort.signal.aborted) {
-      sendEvent('error', { message: err instanceof Error ? err.message : '执行失败' });
+      const mapped = mapAgentError(err);
+      sendEvent('error', { code: mapped.code, message: mapped.message });
     }
   } finally {
     if (!res.writableEnded) res.end();

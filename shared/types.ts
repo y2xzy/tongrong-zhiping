@@ -340,7 +340,8 @@ export type CustomPromptMap = {
 };
 
 export interface LLMConfig {
-  mode: 'live' | 'offline';
+  /** @deprecated 仅为兼容历史 localStorage 保留，新配置不再写入。 */
+  mode?: 'live' | 'offline';
   baseUrl: string;
   model: string;
   apiKey: string;
