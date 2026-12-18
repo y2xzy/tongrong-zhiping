@@ -1,0 +1,242 @@
+import type { AgeGroup, CanvasArtifact, ChatTurnResponse, PlayZone } from '@shared/types';
+import type {
+  AssistantMissingField,
+  AssistantPlan,
+  AssistantRun,
+  AssistantRunEvent,
+  AssistantRunStatus,
+  AssistantStepState
+} from '@shared/assistant/types';
+
+export interface PlanTurnInput {
+  message: string;
+  conversationId?: string;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+  activeArtifact?: CanvasArtifact | null;
+  ageGroupHint?: AgeGroup;
+  sceneHint?: PlayZone;
+  childAliasHint?: string;
+  allowCreateCompanionActivity?: boolean;
+}
+
+export type PlanTurnResult =
+  | { mode: 'single'; chat: ChatTurnResponse }
+  | { mode: 'clarify'; reply: string; missing: AssistantMissingField[] }
+  | { mode: 'plan'; runId: string; plan: AssistantPlan; run: AssistantRun };
+
+/** 前端内存中的计划运行视图（由 SSE 事件与服务端快照合成）。 */
+export interface AssistantRunView {
+  runId: string;
+  plan: AssistantPlan | null;
+  steps: AssistantStepState[];
+  runStatus: AssistantRunStatus;
+  stageTexts?: Record<string, string>;
+  errorText?: string;
+  expired?: boolean;
+}
+
+export class AssistantApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.name = 'AssistantApiError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function notifyUnauthorized(): void {
+  try {
+    window.dispatchEvent(new Event('trzp:unauthorized'));
+  } catch {
+    // ignore
+  }
+}
+
+async function readError(resp: Response, fallback: string): Promise<AssistantApiError> {
+  try {
+    const data = (await resp.json()) as { message?: string; code?: string };
+    return new AssistantApiError(
+      data?.message || fallback,
+      resp.status,
+      data?.code || `HTTP_${resp.status}`
+    );
+  } catch {
+    return new AssistantApiError(fallback, resp.status, `HTTP_${resp.status}`);
+  }
+}
+
+/** 多动作请求先问规划器：返回单步 / 追问 / 计划三种结果。 */
+export async function planAssistantTurn(input: PlanTurnInput): Promise<PlanTurnResult> {
+  let resp: Response;
+  try {
+    resp = await fetch('/api/assistant/plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: input.message,
+        conversationId: input.conversationId,
+        history: input.history,
+        activeArtifact: input.activeArtifact ?? null,
+        ageGroupHint: input.ageGroupHint,
+        sceneHint: input.sceneHint,
+        childAliasHint: input.childAliasHint,
+        allowCreateCompanionActivity: input.allowCreateCompanionActivity
+      })
+    });
+  } catch {
+    throw new Error('连不上云端工作台服务，请检查网络后点「重试一次」。');
+  }
+
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
+  }
+  if (!resp.ok) {
+    throw await readError(resp, `云端工作台暂时不可用（HTTP ${resp.status}），请点「重试一次」。`);
+  }
+
+  const data = (await resp.json()) as {
+    ok?: boolean;
+    mode?: string;
+    message?: string;
+    chat?: ChatTurnResponse;
+    reply?: string;
+    missing?: AssistantMissingField[];
+    runId?: string;
+    plan?: AssistantPlan;
+    run?: AssistantRun;
+  };
+  if (!data?.ok) {
+    throw new Error(data?.message || '云端工作台没有返回可用结果，请点「重试一次」。');
+  }
+  if (data.mode === 'single' && data.chat) {
+    return { mode: 'single', chat: data.chat };
+  }
+  if (data.mode === 'clarify') {
+    return {
+      mode: 'clarify',
+      reply: typeof data.reply === 'string' ? data.reply : '',
+      missing: Array.isArray(data.missing) ? data.missing : []
+    };
+  }
+  if (data.mode === 'plan' && data.runId && data.plan && data.run) {
+    return { mode: 'plan', runId: data.runId, plan: data.plan, run: data.run };
+  }
+  throw new Error('云端工作台没有返回可用结果，请点「重试一次」。');
+}
+
+/** 发起执行并读取 SSE（plan / step / stage / summary / error 五种事件）。 */
+export async function runAssistantPlan(
+  runId: string,
+  idempotencyKey: string,
+  onEvent: (event: AssistantRunEvent) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  let resp: Response;
+  try {
+    resp = await fetch('/api/assistant/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify({ runId, idempotencyKey }),
+      signal
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error('连不上云端工作台服务，请检查网络后点「重试一次」。');
+  }
+
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
+  }
+  if (!resp.ok) {
+    throw await readError(resp, `云端工作台暂时不可用（HTTP ${resp.status}）。`);
+  }
+  if (!resp.body) {
+    throw new AssistantApiError('服务端没有返回可读取的数据流，请稍后再试。', 500, 'NO_STREAM');
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() ?? '';
+    for (const block of blocks) {
+      let eventName = '';
+      let dataLine = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+      }
+      if (!eventName || !dataLine) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(dataLine);
+      } catch {
+        continue;
+      }
+      if (
+        eventName === 'plan' ||
+        eventName === 'step' ||
+        eventName === 'stage' ||
+        eventName === 'summary' ||
+        eventName === 'error'
+      ) {
+        onEvent({ event: eventName, data: parsed } as AssistantRunEvent);
+      }
+    }
+  }
+}
+
+/** 取运行快照；404 / 越权返回 null。 */
+export async function getAssistantRun(runId: string): Promise<AssistantRun | null> {
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/assistant/runs/${encodeURIComponent(runId)}`);
+  } catch {
+    throw new Error('连不上云端工作台服务，请检查网络。');
+  }
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
+  }
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    throw await readError(resp, `云端工作台暂时不可用（HTTP ${resp.status}）。`);
+  }
+  const data = (await resp.json()) as { ok?: boolean; run?: AssistantRun };
+  return data?.ok && data.run ? data.run : null;
+}
+
+/** 取消计划；404 返回 null。 */
+export async function cancelAssistantRun(runId: string): Promise<AssistantRun | null> {
+  let resp: Response;
+  try {
+    resp = await fetch(`/api/assistant/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+  } catch {
+    throw new Error('连不上云端工作台服务，请检查网络后再试。');
+  }
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
+  }
+  if (resp.status === 404) return null;
+  if (!resp.ok) {
+    throw await readError(resp, `取消失败（HTTP ${resp.status}），请稍后再试。`);
+  }
+  const data = (await resp.json()) as { ok?: boolean; run?: AssistantRun; message?: string };
+  if (!data?.ok) throw new Error(data?.message || '取消失败，请稍后再试。');
+  return data.run ?? null;
+}

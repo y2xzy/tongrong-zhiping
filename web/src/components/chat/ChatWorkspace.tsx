@@ -38,6 +38,8 @@ import {
 import { RichMessageBody } from '../common/RichMessageBody';
 import { AssessmentWizard, type WizardSubmitPayload } from './AssessmentWizard';
 import { ChatComposer } from './ChatComposer';
+import { PlanCard } from './PlanCard';
+import type { AssistantRunView } from '../../lib/assistantClient';
 
 interface ChatWorkspaceProps {
   session: ChatSession;
@@ -70,6 +72,8 @@ interface ChatWorkspaceProps {
   aiConfigured: boolean;
   onOpenSettings: () => void;
   onSaveToClassPlans: (msg: ChatMessage) => void;
+  assistantRuns: Record<string, AssistantRunView>;
+  onCancelAssistantRun: (runId: string) => void;
   onToast: (msg: string) => void;
   onSendMessage: (opts: {
     text: string;
@@ -183,6 +187,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   onStopGeneration,
   onRetryLastMessage,
   onSaveToClassPlans,
+  assistantRuns,
+  onCancelAssistantRun,
   onToast,
   onSendMessage,
   aiConfigured,
@@ -584,7 +590,40 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           </button>
                         </div>
                       ) : (
-                        <RichMessageBody text={hasArtifactOpen ? getCoreReply(msg.content) : msg.content} />
+                        <>
+                          {msg.assistant && (() => {
+                            const runView = assistantRuns[msg.assistant.runId];
+                            if (runView?.expired) {
+                              return (
+                                <div className="rounded-xl border border-[rgba(28,43,37,0.10)] bg-[#FBF8F2] p-3.5 text-[13.5px] text-[#53635C]">
+                                  这个计划已经过期了，请重新发一次。
+                                </div>
+                              );
+                            }
+                            if (runView?.plan) {
+                              return (
+                                <PlanCard
+                                  runId={msg.assistant.runId}
+                                  plan={runView.plan}
+                                  steps={runView.steps}
+                                  runStatus={runView.runStatus}
+                                  stageTexts={runView.stageTexts}
+                                  errorText={runView.errorText}
+                                  onOpenArtifact={(artifact) => onShowArtifact(artifact, msg.id)}
+                                  onCancel={onCancelAssistantRun}
+                                />
+                              );
+                            }
+                            return (
+                              <div className="rounded-xl border border-[rgba(28,43,37,0.10)] bg-[#FBF8F2] p-3.5 text-[13.5px] text-[#53635C]">
+                                正在恢复计划状态…
+                              </div>
+                            );
+                          })()}
+                          {msg.content.trim() && (
+                            <RichMessageBody text={hasArtifactOpen ? getCoreReply(msg.content) : msg.content} />
+                          )}
+                        </>
                       )}
 
                       {blocks && !hasArtifactOpen && (

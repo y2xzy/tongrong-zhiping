@@ -8,6 +8,7 @@ import type {
   ChatIntent,
   ChatMessage,
   ChatSession,
+  ChatTurnResponse,
   ChildArchiveRecord,
   CustomPromptMap,
   InteractionLogEntry,
@@ -22,6 +23,17 @@ import type {
 } from '@shared/types';
 import { executeChatTurn } from './lib/agentClient';
 import { fetchMe, logout, type AuthUser } from './lib/authClient';
+import { shouldConsiderAssistant } from '@shared/assistant/trigger';
+import { isTerminalRunStatus } from '@shared/assistant/types';
+import type { AssistantRun, AssistantRunEvent, AssistantRunStatus, AssistantStepState } from '@shared/assistant/types';
+import {
+  AssistantApiError,
+  cancelAssistantRun,
+  getAssistantRun,
+  planAssistantTurn,
+  runAssistantPlan,
+  type AssistantRunView
+} from './lib/assistantClient';
 import {
   artifactKey,
   hasHistory,
@@ -245,6 +257,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   const [sending, setSending] = useState(false);
   const [sendingIntent, setSendingIntent] = useState<ChatIntent>('auto');
   const [liveStages, setLiveStages] = useState<AgentStageEvent[]>([]);
+  const [assistantRuns, setAssistantRuns] = useState<Record<string, AssistantRunView>>({});
   const [toast, setToast] = useState<ToastItem | null>(null);
   const [archiveTargetAlias, setArchiveTargetAlias] = useState<string | undefined>();
   const [wizardPrefill, setWizardPrefill] = useState<{
@@ -256,6 +269,17 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
 
   const abortRef = useRef<AbortController | null>(null);
   const lastSendRef = useRef<LastSendOpts | null>(null);
+  const runStreamsRef = useRef<Record<string, AbortController>>({});
+  const runKeysRef = useRef<Record<string, string>>({});
+  const restoringRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      Object.values(runStreamsRef.current).forEach((controller) => controller.abort());
+      runStreamsRef.current = {};
+      restoringRef.current.clear();
+    };
+  }, []);
 
   const showToast = (
     message: string,
@@ -268,6 +292,256 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       undoLabel: opts?.undoLabel,
       onUndo: opts?.onUndo
     });
+  };
+
+  const patchAssistantRun = (
+    runId: string,
+    patch: Partial<AssistantRunView> | ((view: AssistantRunView) => AssistantRunView)
+  ) => {
+    setAssistantRuns((prev) => {
+      const base: AssistantRunView = prev[runId] ?? { runId, plan: null, steps: [], runStatus: 'planned' };
+      const next = typeof patch === 'function' ? patch(base) : { ...base, ...patch };
+      return { ...prev, [runId]: next };
+    });
+  };
+
+  const viewFromRun = (run: AssistantRun, extra?: Partial<AssistantRunView>): AssistantRunView => ({
+    runId: run.runId,
+    plan: run.plan,
+    steps: run.steps,
+    runStatus: run.status,
+    ...extra
+  });
+
+  /** 把计划运行状态同步到对应助手消息（只在摘要/终态同步时写一次会话）。 */
+  const syncAssistantMessageStatus = (
+    runId: string,
+    status: AssistantRunStatus,
+    opts?: { messageId?: string; replyText?: string }
+  ) => {
+    setSessions((prev) => {
+      let changed = false;
+      const next = prev.map((session) => {
+        let sessionChanged = false;
+        const messages = session.messages.map((msg) => {
+          if (msg.assistant?.runId !== runId) return msg;
+          if (opts?.messageId && msg.id !== opts.messageId) return msg;
+          const nextAssistant =
+            opts?.replyText !== undefined
+              ? { runId, status, replyText: opts.replyText }
+              : { ...msg.assistant, status };
+          const nextContent = opts?.replyText !== undefined ? opts.replyText : msg.content;
+          if (
+            msg.assistant.status === status &&
+            msg.content === nextContent &&
+            msg.assistant.replyText === nextAssistant.replyText
+          ) {
+            return msg;
+          }
+          sessionChanged = true;
+          return { ...msg, content: nextContent, assistant: nextAssistant };
+        });
+        if (!sessionChanged) return session;
+        changed = true;
+        return { ...session, updatedAt: Date.now(), messages };
+      });
+      return changed ? next : prev;
+    });
+  };
+
+  const syncAssistantRunView = (run: AssistantRun, messageId?: string) => {
+    patchAssistantRun(run.runId, (view) => ({
+      ...view,
+      plan: run.plan,
+      steps: run.steps,
+      runStatus: run.status,
+      expired: false,
+      ...(isTerminalRunStatus(run.status) ? { stageTexts: {} } : {})
+    }));
+    syncAssistantMessageStatus(run.runId, run.status, messageId ? { messageId } : undefined);
+  };
+
+  const handleAssistantRunEvent = (
+    runId: string,
+    messageId: string | undefined,
+    event: AssistantRunEvent
+  ) => {
+    if (event.event === 'plan') {
+      const run = event.data;
+      patchAssistantRun(runId, { plan: run.plan, steps: run.steps, runStatus: run.status, expired: false });
+      return;
+    }
+    if (event.event === 'step') {
+      const data = event.data;
+      patchAssistantRun(runId, (view) => {
+        const steps = [...view.steps];
+        const index = steps.findIndex((item) => item.stepId === data.stepId);
+        const prevStep: AssistantStepState =
+          index >= 0 ? steps[index] : { stepId: data.stepId, status: data.status };
+        const nextStep: AssistantStepState = { ...prevStep, status: data.status };
+        if (data.reason !== undefined) nextStep.reason = data.reason;
+        if (data.outputRef !== undefined) nextStep.outputRef = data.outputRef;
+        if (data.error !== undefined) nextStep.error = data.error;
+        if (index >= 0) steps[index] = nextStep;
+        else steps.push(nextStep);
+        const stageTexts = { ...(view.stageTexts ?? {}) };
+        if (data.status !== 'running') delete stageTexts[data.stepId];
+        return { ...view, steps, stageTexts };
+      });
+      return;
+    }
+    if (event.event === 'stage') {
+      const data = event.data;
+      patchAssistantRun(runId, (view) => ({
+        ...view,
+        stageTexts: { ...(view.stageTexts ?? {}), [data.stepId]: data.summary }
+      }));
+      return;
+    }
+    if (event.event === 'summary') {
+      const data = event.data;
+      patchAssistantRun(runId, (view) => ({ ...view, runStatus: data.status, stageTexts: {} }));
+      syncAssistantMessageStatus(runId, data.status, {
+        ...(messageId ? { messageId } : {}),
+        replyText: data.replyText
+      });
+      // 摘要后拉一次完整快照，把各步骤的 artifact 挂到计划卡片上。
+      void getAssistantRun(runId)
+        .then((run) => {
+          if (run) syncAssistantRunView(run, messageId);
+        })
+        .catch(() => undefined);
+      return;
+    }
+    if (event.event === 'error') {
+      patchAssistantRun(runId, { errorText: event.data.message });
+    }
+  };
+
+  const pollAssistantRunUntilDone = async (
+    runId: string,
+    signal: AbortSignal,
+    messageId?: string
+  ): Promise<void> => {
+    while (!signal.aborted) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 1500);
+      });
+      if (signal.aborted) return;
+      let run: AssistantRun | null = null;
+      try {
+        run = await getAssistantRun(runId);
+      } catch {
+        return;
+      }
+      if (!run) {
+        patchAssistantRun(runId, { expired: true });
+        return;
+      }
+      syncAssistantRunView(run, messageId);
+      if (isTerminalRunStatus(run.status)) return;
+    }
+  };
+
+  const startAssistantRunStream = async (
+    runId: string,
+    idempotencyKey: string,
+    messageId?: string
+  ): Promise<void> => {
+    runStreamsRef.current[runId]?.abort();
+    const controller = new AbortController();
+    runStreamsRef.current[runId] = controller;
+    try {
+      await runAssistantPlan(
+        runId,
+        idempotencyKey,
+        (event) => handleAssistantRunEvent(runId, messageId, event),
+        controller.signal
+      );
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof AssistantApiError && error.code === 'RUN_ALREADY_RUNNING') {
+        // 服务端还在执行（例如刚刷新过页面）：改为轮询直到终态。
+        await pollAssistantRunUntilDone(runId, controller.signal, messageId);
+        return;
+      }
+      patchAssistantRun(runId, {
+        errorText: error instanceof Error ? error.message : '计划执行暂时没有回应，请稍后再试。'
+      });
+    } finally {
+      if (runStreamsRef.current[runId] === controller) {
+        delete runStreamsRef.current[runId];
+      }
+    }
+  };
+
+  const handleCancelAssistantRun = async (runId: string) => {
+    try {
+      const run = await cancelAssistantRun(runId);
+      runStreamsRef.current[runId]?.abort();
+      delete runStreamsRef.current[runId];
+      if (!run) {
+        patchAssistantRun(runId, { expired: true });
+        return;
+      }
+      patchAssistantRun(runId, (view) => ({
+        ...view,
+        plan: run.plan,
+        steps: run.steps,
+        runStatus: run.status,
+        stageTexts: {}
+      }));
+      syncAssistantMessageStatus(runId, run.status);
+      showToast('已取消这个计划');
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '取消没有成功，请稍后再试。', { tone: 'warn' });
+    }
+  };
+
+  const applyChatResponse = (resp: ChatTurnResponse, targetId: string, sourceText: string) => {
+    const assistantMsg: ChatMessage = {
+      id: `msg-${Date.now()}-a`,
+      role: 'assistant',
+      content: resp.replyText,
+      createdAt: Date.now(),
+      stages: resp.stages,
+      artifact: resp.artifact,
+      followUps: resp.followUps,
+      structuredBlocks: resp.structuredBlocks
+    };
+
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === targetId
+          ? {
+              ...s,
+              title: resp.suggestedTitle || s.title,
+              category: resp.suggestedCategory ?? s.category,
+              updatedAt: Date.now(),
+              messages: [...s.messages, assistantMsg],
+              activeMessageId: resp.artifact ? assistantMsg.id : s.activeMessageId,
+              ageGroup: resp.artifact?.ageGroup ?? s.ageGroup,
+              activeArtifact: resp.artifact ?? s.activeArtifact
+            }
+          : s
+      )
+    );
+
+    if (resp.artifact) {
+      openCanvasSafely();
+      const nextLog: InteractionLogEntry = {
+        id: `log-${Date.now()}`,
+        timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        module: resp.artifact.module,
+        inputPreview: sourceText.slice(0, 48),
+        stages: resp.stages,
+        citationIds: resp.artifact.ragCitations.map((c) => c.id),
+        ethicsCount: resp.artifact.ethicsLog.length
+      };
+      const updatedLogs = [nextLog, ...interactionLogs].slice(0, 30);
+      setInteractionLogs(updatedLogs);
+      saveInteractionLogs(updatedLogs);
+    }
   };
 
   useEffect(() => {
@@ -311,6 +585,35 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     narrow.addEventListener('change', collapse);
     return () => narrow.removeEventListener('change', collapse);
   }, [activeView, canvasOpen, activeSession.id, activeSession.activeMessageId, canvasAge]);
+
+  // 刷新/换设备后恢复计划卡片：扫描当前会话里带 assistant.runId 的消息，按 runId 拉取快照。
+  useEffect(() => {
+    if (activeView !== 'chat') return;
+    for (const msg of activeSession.messages ?? []) {
+      const runId = msg.assistant?.runId;
+      if (!runId) continue;
+      if (assistantRuns[runId] || restoringRef.current.has(runId)) continue;
+      restoringRef.current.add(runId);
+      void getAssistantRun(runId)
+        .then((run) => {
+          if (!run) {
+            patchAssistantRun(runId, { expired: true });
+            return;
+          }
+          syncAssistantRunView(run, msg.id);
+          if (run.status === 'running') {
+            const key = runKeysRef.current[runId] ?? crypto.randomUUID();
+            runKeysRef.current[runId] = key;
+            void startAssistantRunStream(runId, key, msg.id);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          restoringRef.current.delete(runId);
+        });
+    }
+    // 依赖里带上 assistantRuns，确保快照写入后不会重复拉取。
+  }, [activeView, activeSession.id, activeSession.messages, assistantRuns]);
 
   const handleNewChat = () => {
     const fresh = createEmptySession();
@@ -415,6 +718,78 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     setLiveStages([]);
 
     try {
+      if (shouldConsiderAssistant(opts.text)) {
+        const historyForPlan = (currentSession?.messages ?? [])
+          .filter((m) => m.content.trim().length > 0)
+          .slice(-10)
+          .map((m) => ({ role: m.role, content: m.content }));
+
+        const planResult = await planAssistantTurn({
+          message: opts.text,
+          conversationId: targetId,
+          history: historyForPlan,
+          activeArtifact: currentSession?.activeArtifact ?? null,
+          ageGroupHint: opts.ageGroup,
+          sceneHint: opts.sceneHint,
+          childAliasHint: opts.childAliasHint,
+          allowCreateCompanionActivity: opts.allowCreateCompanionActivity
+        });
+
+        if (planResult.mode === 'single') {
+          applyChatResponse(planResult.chat, targetId, opts.text);
+          return;
+        }
+
+        if (planResult.mode === 'clarify') {
+          const clarifyText =
+            planResult.reply || planResult.missing[0]?.question || '我还需要您补充一点信息，才能继续安排。';
+          const clarifyMsg: ChatMessage = {
+            id: `msg-${Date.now()}-a`,
+            role: 'assistant',
+            content: clarifyText,
+            createdAt: Date.now(),
+            followUps: planResult.missing
+              .map((item) => item.question)
+              .filter((q) => q && q !== clarifyText)
+              .slice(0, 3)
+          };
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === targetId
+                ? { ...s, updatedAt: Date.now(), messages: [...s.messages, clarifyMsg] }
+                : s
+            )
+          );
+          return;
+        }
+
+        const { runId, run } = planResult;
+        if (!run.plan) {
+          throw new Error('计划内容缺失，请重新发一次。');
+        }
+        const planMsgId = `msg-${Date.now()}-a`;
+        const planMsg: ChatMessage = {
+          id: planMsgId,
+          role: 'assistant',
+          content: '',
+          createdAt: Date.now(),
+          assistant: { runId, status: run.status }
+        };
+        const idempotencyKey = crypto.randomUUID();
+        runKeysRef.current[runId] = idempotencyKey;
+        patchAssistantRun(runId, viewFromRun(run));
+        setSessions((prev) =>
+          prev.map((s) =>
+            s.id === targetId
+              ? { ...s, updatedAt: Date.now(), messages: [...s.messages, planMsg] }
+              : s
+          )
+        );
+        // 不 await：输入框立刻恢复可用，计划进度由计划卡片实时显示。
+        void startAssistantRunStream(runId, idempotencyKey, planMsgId);
+        return;
+      }
+
       const resp = await executeChatTurn({
         request: {
           message: opts.text,
@@ -445,57 +820,19 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           })
       });
 
-      const assistantMsg: ChatMessage = {
-        id: `msg-${Date.now()}-a`,
-        role: 'assistant',
-        content: resp.replyText,
-        createdAt: Date.now(),
-        stages: resp.stages,
-        artifact: resp.artifact,
-        followUps: resp.followUps,
-        structuredBlocks: resp.structuredBlocks
-      };
-
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === targetId
-            ? {
-                ...s,
-                title: resp.suggestedTitle || s.title,
-                category: resp.suggestedCategory ?? s.category,
-                updatedAt: Date.now(),
-                messages: [...s.messages, assistantMsg],
-                activeMessageId: resp.artifact ? assistantMsg.id : s.activeMessageId,
-                ageGroup: resp.artifact?.ageGroup ?? s.ageGroup,
-                activeArtifact: resp.artifact ?? s.activeArtifact
-              }
-            : s
-        )
-      );
-
-      if (resp.artifact) {
-        openCanvasSafely();
-        const nextLog: InteractionLogEntry = {
-          id: `log-${Date.now()}`,
-          timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-          module: resp.artifact.module,
-          inputPreview: opts.text.slice(0, 48),
-          stages: resp.stages,
-          citationIds: resp.artifact.ragCitations.map((c) => c.id),
-          ethicsCount: resp.artifact.ethicsLog.length
-        };
-        const updatedLogs = [nextLog, ...interactionLogs].slice(0, 30);
-        setInteractionLogs(updatedLogs);
-        saveInteractionLogs(updatedLogs);
-      }
+      applyChatResponse(resp, targetId, opts.text);
     } catch (err) {
       const isAbort = controller.signal.aborted;
+      const detail =
+        err instanceof Error ? err.message : '请求暂时没有回应，请检查网络后点「重试一次」。';
       const errMsg: ChatMessage = {
         id: `msg-${Date.now()}-err`,
         role: 'assistant',
         content: isAbort
           ? '已按您的要求暂停本次整理。您可以修改刚才的问题后重新发送。'
-          : `【网络或服务异常】${err instanceof Error ? err.message : '请求暂时没有回应，请检查网络后点「重试一次」。'}`,
+          : err instanceof AssistantApiError
+            ? `【暂时没能处理】${detail}`
+            : `【网络或服务异常】${detail}`,
         createdAt: Date.now()
       };
       setSessions((prev) =>
@@ -910,6 +1247,10 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
                 onStopGeneration={handleStopGeneration}
                 onRetryLastMessage={handleRetryLastMessage}
                 onSaveToClassPlans={handleSaveToClassPlans}
+                assistantRuns={assistantRuns}
+                onCancelAssistantRun={(runId) => {
+                  void handleCancelAssistantRun(runId);
+                }}
                 onToast={(m) => showToast(m)}
                 onSendMessage={handleSendMessage}
                 aiConfigured={Boolean(llmConfig.apiKey?.trim() || hasServerKey)}
