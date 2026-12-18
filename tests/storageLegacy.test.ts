@@ -31,7 +31,7 @@ describe('旧版本地存储兼容（纯在线改造后）', () => {
   it('读取旧配置时丢弃 mode 字段但保留密钥', () => {
     localStorage.setItem(
       'trzp_llm_config_v2',
-      JSON.stringify({ apiKey: 'sk-legacy', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', mode: 'offline' })
+      JSON.stringify({ apiKey: 'sk-legacy', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', mode: 'legacy-demo' })
     );
     const config = loadLLMConfig();
     expect(config.apiKey).toBe('sk-legacy');
@@ -48,16 +48,16 @@ describe('旧版本地存储兼容（纯在线改造后）', () => {
           createdAt: 1,
           updatedAt: 1,
           messages: [
-            { id: 'm1', role: 'user', content: '帮我改一份小班教案', modeUsed: 'offline' },
+            { id: 'm1', role: 'user', content: '帮我改一份小班教案', modeUsed: 'legacy-demo' },
             {
               id: 'm2',
               role: 'assistant',
               content: '旧成果',
-              modeUsed: 'offline',
-              artifact: { module: 'lesson-optimizer', lessonTitle: '旧教案', modeUsed: 'offline', fallbackReason: 'NO_KEY' }
+              modeUsed: 'legacy-demo',
+              artifact: { module: 'lesson-optimizer', lessonTitle: '旧教案', modeUsed: 'legacy-demo', fallbackReason: 'NO_KEY' }
             }
           ],
-          activeArtifact: { module: 'lesson-optimizer', lessonTitle: '旧教案', modeUsed: 'offline', fallbackReason: 'NO_KEY' }
+          activeArtifact: { module: 'lesson-optimizer', lessonTitle: '旧教案', modeUsed: 'legacy-demo', fallbackReason: 'NO_KEY' }
         }
       ])
     );
