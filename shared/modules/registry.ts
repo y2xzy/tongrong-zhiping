@@ -64,7 +64,7 @@ export const MODULE_REGISTRY: ModuleRegistryItem[] = [
   {
     id: 'printer-direct-link',
     title: '3D 打印机硬件直连下发',
-    subtitle: 'V2 扩展预留 · 局域网切片直打（暂用离线 STL 打印）',
+    subtitle: 'V2 扩展预留 · 局域网切片直打（暂用线下切片打印）',
     stageTag: '后续扩展',
     status: 'planned',
     iconName: 'Printer',
