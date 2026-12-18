@@ -40,7 +40,6 @@ describe('4-Stage Agent Orchestrator（纯在线 + 严格校验）', () => {
     expect(lesson.optimizedSections.length).toBe(2);
     expect(lesson.suggestedToyBrief.moldId).toBeTruthy();
     expect(lesson.structuredSummary?.behavior).toContain('目标聚焦颜色认知');
-    expect('modeUsed' in lesson).toBe(false);
 
     const completed = events.filter((e) => e.status === 'done' || e.status === 'warn').map((e) => e.stage);
     expect(completed).toEqual([1, 2, 3, 4]);

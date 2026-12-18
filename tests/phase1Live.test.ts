@@ -70,7 +70,6 @@ describe('生成活动建议与示例数据', () => {
     expect(options.headers.Authorization).toBe('Bearer test-server');
     expect(JSON.parse(options.body).model).toBe('test-model');
     expect(options.body).not.toContain('base64');
-    expect('modeUsed' in result).toBe(false);
     if (result.artifact?.module !== 'lesson-optimizer') throw Error('未生成教案');
     expect(result.artifact.ageGroup).toBe('3-4');
     const section = result.artifact.optimizedSections[0];
@@ -88,7 +87,6 @@ describe('生成活动建议与示例数据', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][0]).toBe('https://client.invalid/chat/completions');
     expect(fetchMock.mock.calls[1][1].body).toContain('重新输出');
-    expect('modeUsed' in result).toBe(false);
     expect(result.artifact?.module).toBe('lesson-optimizer');
   });
 

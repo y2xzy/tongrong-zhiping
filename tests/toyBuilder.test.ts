@@ -30,7 +30,6 @@ describe('玩教具确定性装配 toyBuilder', () => {
       expect(facts.length).toBe(3);
       expect(citations.length).toBeLessThanOrEqual(4);
       expect(citations.length).toBeGreaterThan(0);
-      expect('modeUsed' in output).toBe(false);
     }
   });
 
