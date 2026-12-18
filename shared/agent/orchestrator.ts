@@ -22,6 +22,7 @@ import {
   AgentUnavailableError,
   ModelOutputError,
   NO_API_KEY_MESSAGE,
+  QuotaExceededError,
   TIMEOUT_MESSAGE,
   toTeacherFacingMessage
 } from './errors';
@@ -50,6 +51,8 @@ export interface RunAgentOptions {
   customKnowledge?: KnowledgeEntry[];
   onStageEvent?: (event: AgentStageEvent) => void;
   signal?: AbortSignal;
+  /** 每次真实模型请求前调用（用于按账号计配额）；抛错会中止本次请求并原样上抛。 */
+  onModelCall?: () => void;
 }
 
 const VALID_MOLDS: MoldId[] = [
@@ -95,6 +98,10 @@ export interface CallChatOptions {
   maxTokens?: number;
   signal?: AbortSignal;
   allowReasoningFallback?: boolean;
+  /** 每次真实模型请求前调用（用于按账号计配额）；抛错会中止本次请求并原样上抛。 */
+  onModelCall?: () => void;
+  /** 单次模型请求超时毫秒数，默认 65000。 */
+  timeoutMs?: number;
 }
 
 export function assertLLMReady(config: LLMConfig): void {
@@ -112,9 +119,13 @@ export async function callChatCompletions(
     typeof maxTokensOrOptions === 'number' ? { maxTokens: maxTokensOrOptions } : maxTokensOrOptions;
   const maxTokens = opts.maxTokens ?? 6144;
   const allowReasoningFallback = opts.allowReasoningFallback ?? false;
+  const timeoutMs = opts.timeoutMs ?? 65000;
+
+  // 配额钩子放在最前面：超限时不发起网络请求。
+  opts.onModelCall?.();
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 65000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   const onParentAbort = () => controller.abort();
   if (opts.signal) {
     if (opts.signal.aborted) controller.abort();
@@ -172,6 +183,7 @@ export async function callChatCompletions(
 
     throw new ModelOutputError('在线模型没有返回可用内容，请点「重试一次」。');
   } catch (error) {
+    if (error instanceof QuotaExceededError) throw error;
     if (error instanceof AgentUnavailableError || error instanceof ModelOutputError) throw error;
     if (opts.signal?.aborted) throw error;
     if (controller.signal.aborted) throw new AgentUnavailableError(TIMEOUT_MESSAGE);
@@ -187,7 +199,8 @@ export async function callOpenAICompatible(
   config: LLMConfig,
   systemPrompt: string,
   userPrompt: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onModelCall?: () => void
 ): Promise<string> {
   return callChatCompletions(
     config,
@@ -195,7 +208,7 @@ export async function callOpenAICompatible(
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ],
-    { maxTokens: 6144, signal, allowReasoningFallback: true }
+    { maxTokens: 6144, signal, allowReasoningFallback: true, onModelCall }
   );
 }
 
@@ -546,7 +559,7 @@ async function generateModuleOutput<T>(
 ): Promise<T> {
   let retryPrompt = prompt;
   for (let attempt = 0; ; attempt++) {
-    const raw = await callOpenAICompatible(options.llmConfig, system, retryPrompt, options.signal);
+    const raw = await callOpenAICompatible(options.llmConfig, system, retryPrompt, options.signal, options.onModelCall);
     const parsed = repairAndParseJson(raw);
     let reason: string;
     if (!parsed) {

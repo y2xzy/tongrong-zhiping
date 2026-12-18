@@ -11,7 +11,14 @@ import type {
   SavedClassPlan
 } from '@shared/types';
 
-const KEYS = {
+/**
+ * 本地只保留两类数据：
+ *   1. 非敏感的界面偏好（默认年龄段）；
+ *   2. 当前登录账号的“按账号分片”临时缓存（trzp_user_<userId>_*），仅作容错缓存，服务端工作区才是数据真相。
+ * 禁止把 API Key / Base URL / 模型配置写入 localStorage —— 旧的全局键（含密钥）提供一次性清理与迁移读取。
+ */
+
+const LEGACY_KEYS = {
   llmConfig: 'trzp_llm_config_v2',
   prompts: 'trzp_custom_prompts_v1',
   knowledge: 'trzp_custom_knowledge_v1',
@@ -20,7 +27,10 @@ const KEYS = {
   sessions: 'trzp_chat_sessions_v1',
   savedPlans: 'trzp_saved_class_plans_v1',
   defaultAge: 'trzp_default_age_group_v1'
-};
+} as const;
+
+const USER_CACHE_PREFIX = 'trzp_user_';
+const DEFAULT_AGE_KEY = LEGACY_KEYS.defaultAge;
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
   baseUrl: 'https://api.deepseek.com/v1',
@@ -30,9 +40,49 @@ export const DEFAULT_LLM_CONFIG: LLMConfig = {
   printerBedMm: 200
 };
 
+let scopeUserId: string | null = null;
+
+function validUserId(userId: string | null | undefined): string | null {
+  return userId && /^[A-Za-z0-9_-]{2,80}$/.test(userId) ? userId : null;
+}
+
+/** 登录 / 切换账号时由 App 设置；为空时所有账号数据缓存都不写 localStorage。 */
+export function setStorageUserScope(userId: string | null): void {
+  scopeUserId = validUserId(userId);
+}
+
+export function getStorageUserScope(): string | null {
+  return scopeUserId;
+}
+
+function scopedCacheKey(name: string): string | null {
+  return scopeUserId ? `${USER_CACHE_PREFIX}${scopeUserId}_${name}` : null;
+}
+
+function writeUserCache(name: string, value: unknown): void {
+  const key = scopedCacheKey(name);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // 缓存写满忽略：服务端工作区仍是真相
+  }
+}
+
+function readUserCache<T>(name: string): T | null {
+  const key = scopedCacheKey(name);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function loadDefaultAgeGroup(): AgeGroup {
   try {
-    const val = localStorage.getItem(KEYS.defaultAge);
+    const val = localStorage.getItem(DEFAULT_AGE_KEY);
     if (val === '3-4' || val === '4-5' || val === '5-6') return val;
   } catch {
     // ignore
@@ -42,18 +92,43 @@ export function loadDefaultAgeGroup(): AgeGroup {
 
 export function saveDefaultAgeGroup(age: AgeGroup): void {
   try {
-    localStorage.setItem(KEYS.defaultAge, age);
+    localStorage.setItem(DEFAULT_AGE_KEY, age);
   } catch {
     // ignore
   }
 }
 
-export function loadLLMConfig(): LLMConfig {
+/** 清掉历史遗留在浏览器里的密钥/模型配置（一次性迁移清理）。绝不把模型配置再写回 localStorage。 */
+export function clearSensitiveLocalCache(): void {
   try {
-    const raw = localStorage.getItem(KEYS.llmConfig);
+    localStorage.removeItem(LEGACY_KEYS.llmConfig);
+  } catch {
+    // ignore
+  }
+}
+
+/** 登出 / 登录失效时清空当前浏览器里所有账号分片缓存与敏感缓存。 */
+export function clearAllUserLocalCaches(): void {
+  clearSensitiveLocalCache();
+  try {
+    const doomed: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(USER_CACHE_PREFIX)) doomed.push(key);
+    }
+    doomed.forEach((key) => localStorage.removeItem(key));
+  } catch {
+    // ignore
+  }
+  scopeUserId = null;
+}
+
+/** 旧版（全局 localStorage）里的密钥配置：只用于迁移清理判断，不再参与任何模型调用。 */
+export function loadLegacyLLMConfig(): LLMConfig {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEYS.llmConfig);
     if (!raw) return { ...DEFAULT_LLM_CONFIG };
     const parsed = { ...(JSON.parse(raw) as Record<string, unknown>) };
-    // 旧版本存过引擎模式字段，纯在线推理后直接丢弃，不参与任何判断。
     delete parsed.mode;
     return { ...DEFAULT_LLM_CONFIG, ...(parsed as Partial<LLMConfig>) };
   } catch {
@@ -61,31 +136,26 @@ export function loadLLMConfig(): LLMConfig {
   }
 }
 
-export function saveLLMConfig(config: LLMConfig): void {
-  localStorage.setItem(KEYS.llmConfig, JSON.stringify(config));
-}
-
-export function hasSavedLLMConfig(): boolean {
-  return Boolean(localStorage.getItem(KEYS.llmConfig));
-}
-
+/** 旧版全局自定义提示词（仅在迁移读取时使用；新数据按账号分片缓存）。 */
 export function loadCustomPrompts(): CustomPromptMap {
-  try {
-    const raw = localStorage.getItem(KEYS.prompts);
-    if (!raw) return { ...DEFAULT_SYSTEM_PROMPTS };
-    return { ...DEFAULT_SYSTEM_PROMPTS, ...(JSON.parse(raw) as Partial<CustomPromptMap>) };
-  } catch {
-    return { ...DEFAULT_SYSTEM_PROMPTS };
-  }
+  const cached = readUserCache<Partial<CustomPromptMap>>('prompts');
+  if (cached) return { ...DEFAULT_SYSTEM_PROMPTS, ...cached };
+  return { ...DEFAULT_SYSTEM_PROMPTS };
 }
 
 export function saveCustomPrompts(prompts: CustomPromptMap): void {
-  localStorage.setItem(KEYS.prompts, JSON.stringify(prompts));
+  writeUserCache('prompts', prompts);
 }
 
 export function loadCustomKnowledge(): KnowledgeEntry[] {
+  const cached = readUserCache<KnowledgeEntry[]>('knowledge');
+  if (cached === null) return loadLegacyCustomKnowledge();
+  return Array.isArray(cached) ? cached : [];
+}
+
+function loadLegacyCustomKnowledge(): KnowledgeEntry[] {
   try {
-    const raw = localStorage.getItem(KEYS.knowledge);
+    const raw = localStorage.getItem(LEGACY_KEYS.knowledge);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as KnowledgeEntry[]) : [];
@@ -95,42 +165,7 @@ export function loadCustomKnowledge(): KnowledgeEntry[] {
 }
 
 export function saveCustomKnowledge(entries: KnowledgeEntry[]): void {
-  localStorage.setItem(KEYS.knowledge, JSON.stringify(entries));
-}
-
-export function loadChildArchives(): ChildArchiveRecord[] {
-  const presets = demoCases.archivePresets as ChildArchiveRecord[];
-  try {
-    const raw = localStorage.getItem(KEYS.archives);
-    if (!raw) return presets;
-    const saved = JSON.parse(raw) as ChildArchiveRecord[];
-    if (!Array.isArray(saved)) return presets;
-    return saved.map((record) => ({
-      ...record,
-      fullOutput: record.fullOutput ? stripLegacyFields(record.fullOutput) : undefined
-    }));
-  } catch {
-    return presets;
-  }
-}
-
-export function saveChildArchives(records: ChildArchiveRecord[]): void {
-  localStorage.setItem(KEYS.archives, JSON.stringify(records));
-}
-
-export function loadInteractionLogs(): InteractionLogEntry[] {
-  try {
-    const raw = localStorage.getItem(KEYS.logs);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as InteractionLogEntry[]).map((log) => stripLegacyFields(log)) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function saveInteractionLogs(logs: InteractionLogEntry[]): void {
-  localStorage.setItem(KEYS.logs, JSON.stringify(logs.slice(0, 30)));
+  writeUserCache('knowledge', entries);
 }
 
 /** 历史数据里可能残留 modeUsed / fallbackReason，读取时静默丢弃，保证旧会话不报错。 */
@@ -170,9 +205,9 @@ function stripHeavyArtifact<T extends SavedClassPlan['artifact']>(art: T): T {
 
 export function hasHistory(session: ChatSession): boolean {
   if (!session || !Array.isArray(session.messages)) return false;
-  if (session.messages.some(m => m.role === 'user' && Boolean(m.content?.trim() || m.attachmentName || m.photoDataUrl))) return true;
+  if (session.messages.some((m) => m.role === 'user' && Boolean(m.content?.trim() || m.attachmentName || m.photoDataUrl))) return true;
   if (session.workshopPreview) return false;
-  return Boolean(session.activeArtifact || session.messages.some(m => m.artifact || m.structuredBlocks));
+  return Boolean(session.activeArtifact || session.messages.some((m) => m.artifact || m.structuredBlocks));
 }
 
 // 收藏夹和会话分别序列化，比较时忽略可再生成的网格与 STL。
@@ -184,9 +219,13 @@ export function artifactKey(artifact: NonNullable<SavedClassPlan['artifact']>): 
   return JSON.stringify(artifact);
 }
 
-export function loadChatSessions(): ChatSession[] {
+// ---------------------------------------------------------------------------
+// 旧版全局键读取（只用于“旧数据一次性导入我的账号”）
+// ---------------------------------------------------------------------------
+
+export function loadLegacyChatSessions(): ChatSession[] {
   try {
-    const raw = localStorage.getItem(KEYS.sessions);
+    const raw = localStorage.getItem(LEGACY_KEYS.sessions);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? (parsed as ChatSession[]).map(stripSessionLegacy).filter(hasHistory) : [];
@@ -195,30 +234,35 @@ export function loadChatSessions(): ChatSession[] {
   }
 }
 
-/**
- * Persists recent chat sessions while stripping large inline photo data URLs
- * and raw STL text blobs to stay safely under browser localStorage quotas.
- */
-export function saveChatSessions(sessions: ChatSession[]): void {
+export function loadLegacyChildArchives(): ChildArchiveRecord[] {
   try {
-    const trimmed = sessions.filter(hasHistory).slice(0, 15).map((s) => ({
-      ...s,
-      messages: s.messages.map((m) => ({
-        ...m,
-        photoDataUrl: undefined,
-        artifact: m.artifact ? stripHeavyArtifact(m.artifact) : undefined
-      })),
-      activeArtifact: s.activeArtifact ? stripHeavyArtifact(s.activeArtifact) : undefined
+    const raw = localStorage.getItem(LEGACY_KEYS.archives);
+    if (!raw) return [];
+    const saved = JSON.parse(raw) as ChildArchiveRecord[];
+    if (!Array.isArray(saved)) return [];
+    return saved.map((record) => ({
+      ...record,
+      fullOutput: record.fullOutput ? stripLegacyFields(record.fullOutput) : undefined
     }));
-    localStorage.setItem(KEYS.sessions, JSON.stringify(trimmed));
   } catch {
-    // Ignore quota overflow silently
+    return [];
   }
 }
 
-export function loadSavedPlans(): SavedClassPlan[] {
+export function loadLegacyInteractionLogs(): InteractionLogEntry[] {
   try {
-    const raw = localStorage.getItem(KEYS.savedPlans);
+    const raw = localStorage.getItem(LEGACY_KEYS.logs);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as InteractionLogEntry[]).map((log) => stripLegacyFields(log)) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function loadLegacySavedPlans(): SavedClassPlan[] {
+  try {
+    const raw = localStorage.getItem(LEGACY_KEYS.savedPlans);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed)
@@ -232,15 +276,105 @@ export function loadSavedPlans(): SavedClassPlan[] {
   }
 }
 
+export interface LegacyWorkspaceCounts {
+  sessions: number;
+  archives: number;
+  savedPlans: number;
+  interactionLogs: number;
+  total: number;
+  hasLegacyLlmConfig: boolean;
+}
+
+export function readLegacyCounts(): LegacyWorkspaceCounts {
+  const counts = {
+    sessions: loadLegacyChatSessions().length,
+    archives: loadLegacyChildArchives().length,
+    savedPlans: loadLegacySavedPlans().length,
+    interactionLogs: loadLegacyInteractionLogs().length,
+    total: 0,
+    hasLegacyLlmConfig: false
+  };
+  counts.total = counts.sessions + counts.archives + counts.savedPlans + counts.interactionLogs;
+  try {
+    counts.hasLegacyLlmConfig = Boolean(localStorage.getItem(LEGACY_KEYS.llmConfig));
+  } catch {
+    counts.hasLegacyLlmConfig = false;
+  }
+  return counts;
+}
+
+export interface LegacyImportPayload {
+  sessions: ChatSession[];
+  archives: ChildArchiveRecord[];
+  savedPlans: SavedClassPlan[];
+  interactionLogs: InteractionLogEntry[];
+}
+
+/** 读取旧版本地数据（不删除原数据；导入成功后由 App 记标记，旧数据仍保留作备份）。 */
+export function readLegacyImportPayload(): LegacyImportPayload {
+  return {
+    sessions: loadLegacyChatSessions(),
+    archives: loadLegacyChildArchives(),
+    savedPlans: loadLegacySavedPlans(),
+    interactionLogs: loadLegacyInteractionLogs()
+  };
+}
+
+// 兼容旧导出名（读取的都来自旧全局键，仅用于迁移/备份）
+export const loadChatSessions = loadLegacyChatSessions;
+export const loadChildArchives = loadLegacyChildArchives;
+export const loadInteractionLogs = loadLegacyInteractionLogs;
+export const loadSavedPlans = loadLegacySavedPlans;
+
+// ---------------------------------------------------------------------------
+// 按账号分片的本地缓存（只写当前登录账号分片；未登录不写）
+// ---------------------------------------------------------------------------
+
+export function saveChatSessions(sessions: ChatSession[]): void {
+  try {
+    const trimmed = sessions
+      .filter(hasHistory)
+      .slice(0, 30)
+      .map((s) => ({
+        ...s,
+        messages: s.messages.map((m) => ({
+          ...m,
+          photoDataUrl: undefined,
+          artifact: m.artifact ? stripHeavyArtifact(m.artifact) : undefined
+        })),
+        activeArtifact: s.activeArtifact ? stripHeavyArtifact(s.activeArtifact) : undefined
+      }));
+    writeUserCache('sessions', trimmed);
+  } catch {
+    // ignore
+  }
+}
+
+export function saveChildArchives(records: ChildArchiveRecord[]): void {
+  try {
+    writeUserCache('archives', records);
+  } catch {
+    // ignore
+  }
+}
+
+export function saveInteractionLogs(logs: InteractionLogEntry[]): void {
+  try {
+    writeUserCache('logs', logs.slice(0, 100));
+  } catch {
+    // ignore
+  }
+}
+
 export function saveSavedPlans(plans: SavedClassPlan[]): void {
   try {
-    const compact = plans.slice(0, 40).map((p) => ({
+    const compact = plans.slice(0, 80).map((p) => ({
       ...p,
       artifact: p.artifact ? stripHeavyArtifact(p.artifact) : undefined
     }));
-    localStorage.setItem(KEYS.savedPlans, JSON.stringify(compact));
+    writeUserCache('savedPlans', compact);
   } catch {
-    // Ignore quota overflow silently
+    // ignore
   }
 }
 
@@ -259,9 +393,9 @@ export function buildWorkspaceBackup(): WorkspaceBackupPayload {
     version: 'tongrong-zhiping-v5',
     exportedAt: new Date().toISOString(),
     defaultAgeGroup: loadDefaultAgeGroup(),
-    archives: loadChildArchives(),
-    savedPlans: loadSavedPlans(),
-    customKnowledge: loadCustomKnowledge(),
+    archives: loadLegacyChildArchives(),
+    savedPlans: loadLegacySavedPlans(),
+    customKnowledge: loadLegacyCustomKnowledge(),
     customPrompts: loadCustomPrompts()
   };
 }

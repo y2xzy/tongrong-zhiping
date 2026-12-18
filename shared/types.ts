@@ -1,3 +1,5 @@
+import type { AssistantRunStatus } from './assistant/types';
+
 export type ModuleId =
   | 'lesson-optimizer'
   | 'observation-tracker'
@@ -391,6 +393,29 @@ export interface ChatMessage {
   followUps?: string[];
   structuredBlocks?: StructuredSupportBlocks;
   savedToFavorites?: boolean;
+  assistant?: { runId: string; status: AssistantRunStatus; replyText?: string };
+  /** 助手入口的班型追问卡片（教师选择/确认后 answered=true） */
+  classAsk?: ClassAskState;
+}
+
+export interface ClassAskState {
+  askId: string;
+  answered: boolean;
+  /** 已选结果的白话标签，例如“中班”“其他班（K1班）”“没有固定班级” */
+  answerLabel?: string;
+  /** 等待超过 10 分钟无回复 → true（卡片保留，回答后继续原任务） */
+  paused?: boolean;
+}
+
+/** 班型未确认时暂存的原始请求；教师回答后从原步骤继续。 */
+export interface PendingAssistantTurn {
+  text: string;
+  intent?: ChatIntent;
+  ageGroup?: AgeGroup;
+  sceneHint?: PlayZone;
+  childAliasHint?: string;
+  specialNeedsNote?: string;
+  createdAt: number;
 }
 
 export interface ChatSession {
@@ -403,6 +428,10 @@ export interface ChatSession {
   updatedAt: number;
   messages: ChatMessage[];
   activeArtifact?: CanvasArtifact;
+  /** 本会话的班型确认状态（小班/中班/大班/其他班/没有），按会话隔离 */
+  classContext?: import('./classContext').ClassContext;
+  /** 等待教师回答班型期间暂存的原任务 */
+  pendingAssistantTurn?: PendingAssistantTurn;
 }
 
 export interface ChatTurnRequest {
@@ -428,4 +457,88 @@ export interface ChatTurnResponse {
   suggestedTitle?: string;
   suggestedCategory?: SessionCategory;
   structuredBlocks?: StructuredSupportBlocks;
+}
+
+// ============================================================================
+// 服务端知识库（依据层）类型契约
+// 与上面的 KnowledgeEntry（判据层/旧对话层）分开定义：KnowledgeChunk 是服务端
+// BM25 检索库里的条目，category 使用清洗后的五类 + 'custom'（园本补充库专用）。
+// 需要交给旧对话/模块层时，必须走 toKnowledgeEntry() 显式转换，禁止 as 强转。
+// ============================================================================
+
+/** 内置清洗数据的五类 + 开发者维护的园本补充库 'custom' */
+export type KnowledgeCategory = 'policy' | 'observation' | 'curriculum' | 'theory' | 'case' | 'custom';
+
+export interface KnowledgeChunk {
+  id: string;
+  source: string;
+  category: KnowledgeCategory;
+  title: string;
+  ageGroups: AgeGroup[];
+  domains: DomainKey[];
+  keywords: string[];
+  content: string;
+  docId: string;
+  docTitle: string;
+  docType?: string;
+  sensitive?: boolean;
+  year?: number | null;
+  docNumber?: string | null;
+  privacyChecked?: boolean;
+  contentHash?: string;
+  mergedFrom?: string[];
+  /** 开发者后台确认入库 / 教师个人库条目的入库时间 */
+  createdAt?: string;
+}
+
+/** POST /api/kb/search 的命中条目（KnowledgeHit 接口契约） */
+export interface KnowledgeHit {
+  id: string;
+  docId: string;
+  docTitle: string;
+  source: string;
+  category: KnowledgeCategory;
+  ageGroups: AgeGroup[];
+  domains: DomainKey[];
+  title: string;
+  content: string;
+  score: number;
+  matchedTerms: string[];
+  sensitive: boolean;
+  year: number | null;
+  docNumber: string | null;
+}
+
+export interface KbSearchRequest {
+  query: string;
+  topK?: number;
+  categories?: KnowledgeCategory[];
+  ageGroup?: AgeGroup;
+  domains?: DomainKey[];
+  allowSensitive?: boolean;
+}
+
+export type KbConfidence = 'high' | 'low' | 'none';
+
+export interface KbSearchResponse {
+  hits: KnowledgeHit[];
+  noEvidence: boolean;
+  confidence: KbConfidence;
+  /** 最终检索词（空格拼接的字符串），不是数组 */
+  rewritten: string;
+  /** 可选：仅调试用，保留扩展过程 */
+  rewrittenTerms?: string[];
+  /** 本次检索耗时（ms，不含 LLM 改写等待） */
+  took: number;
+}
+
+export interface KbStats {
+  builtin: number;
+  custom: number;
+  sensitive: number;
+  /** 0–1 的小数 */
+  policyYearCoverage: number;
+  terms: number;
+  memoryMB: number;
+  loadedAt: string;
 }
