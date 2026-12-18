@@ -21,6 +21,15 @@ export class ModelOutputError extends Error {
   }
 }
 
+export class QuotaExceededError extends Error {
+  readonly code = 'QUOTA_EXCEEDED';
+
+  constructor(message = '今天用得太多了，明天再来。') {
+    super(message);
+    this.name = 'QuotaExceededError';
+  }
+}
+
 export const NO_API_KEY_MESSAGE =
   '还没有配置在线模型密钥，请点右上角「设置」填写 API Key 后再试。';
 
@@ -32,6 +41,7 @@ export function isAgentFailure(error: unknown): error is AgentUnavailableError |
 
 /** 面向老师的大白话错误文案；未知异常也不暴露底层堆栈。 */
 export function toTeacherFacingMessage(error: unknown): string {
+  if (error instanceof QuotaExceededError) return error.message;
   if (isAgentFailure(error)) return error.message;
   if (error instanceof Error && /abort/i.test(error.name)) {
     return '本次生成已停止。';

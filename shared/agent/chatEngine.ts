@@ -41,6 +41,8 @@ export interface RunChatTurnOptions {
   customKnowledge?: KnowledgeEntry[];
   onStageEvent?: (event: AgentStageEvent) => void;
   signal?: AbortSignal;
+  /** 每次真实模型请求前调用（用于按账号计配额）；抛错会中止本次请求并原样上抛。 */
+  onModelCall?: () => void;
 }
 
 const NAME_STOPWORDS = new Set([
@@ -455,7 +457,7 @@ async function runRefinementTurn(
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
       ],
-      { maxTokens: 4096, signal: options.signal, allowReasoningFallback: true }
+      { maxTokens: 4096, signal: options.signal, allowReasoningFallback: true, onModelCall: options.onModelCall }
     );
     parsed = repairAndParseJson(raw);
     if (!parsed?.replyText) {
@@ -568,7 +570,7 @@ async function runContextualFollowUp(
         { role: 'system', content: '你是童融智评的一线融合教育伙伴。只需直接回答老师当前的现场带班追问，给出简短、自然、可当场说出口的话。参考当前成果和最近对话，不要修改或重写成果，不要输出医学诊断。' },
         ...history,
         { role: 'user', content: `【当前成果摘要】\n${JSON.stringify(compactArtifact)}\n【循证参考】\n${rag.map((item) => `${item.title}：${item.content}`).join('\n')}\n【老师当前追问】\n${msg}` }
-      ], { maxTokens: 1200, signal: options.signal, allowReasoningFallback: false });
+      ], { maxTokens: 1200, signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall });
       const done: AgentStageEvent = { ...running, status: 'done', summary: `已结合当前成果与 ${history.length} 条近期对话作答` };
       stages[0] = done;
       options.onStageEvent?.(done);
@@ -634,7 +636,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
           ...req.history.slice(-8).map((m) => ({ role: m.role, content: m.content })),
           { role: 'user', content: msg }
         ],
-        { maxTokens: 4096, signal: options.signal, allowReasoningFallback: false }
+        { maxTokens: 4096, signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall }
       );
 
       const cleanReply = sanitizeTextAndLog(rawReply).sanitized;
@@ -688,7 +690,8 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
         onStageEvent: options.onStageEvent,
-        signal: options.signal
+        signal: options.signal,
+        onModelCall: options.onModelCall
       }
     );
     return {
@@ -724,7 +727,8 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
         onStageEvent: options.onStageEvent,
-        signal: options.signal
+        signal: options.signal,
+        onModelCall: options.onModelCall
       }
     );
     const summary = summarizeFreshReply(output);
@@ -766,7 +770,8 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
         onStageEvent: options.onStageEvent,
-        signal: options.signal
+        signal: options.signal,
+        onModelCall: options.onModelCall
       }
     );
     const summary = summarizeFreshReply(output);
@@ -801,7 +806,8 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
         customPrompts: options.customPrompts,
         customKnowledge: options.customKnowledge,
         onStageEvent: options.onStageEvent,
-        signal: options.signal
+        signal: options.signal,
+        onModelCall: options.onModelCall
       }
     );
     const summary = summarizeFreshReply(output);
@@ -837,7 +843,8 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
       customPrompts: options.customPrompts,
       customKnowledge: options.customKnowledge,
       onStageEvent: options.onStageEvent,
-      signal: options.signal
+      signal: options.signal,
+      onModelCall: options.onModelCall
     }
   );
   const summary = summarizeFreshReply(output);
