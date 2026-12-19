@@ -24,7 +24,7 @@ import {
 import { BrandMark } from '../common/BrandMark';
 import type { AuthUser } from '../../lib/authClient';
 
-export type ActiveWorkspaceView = 'chat' | 'assistant' | 'archive' | 'saved-plans' | 'judge-studio' | 'admin-users';
+export type ActiveWorkspaceView = 'chat' | 'assistant' | 'archive' | 'saved-plans' | 'admin-users';
 
 interface SidebarRailProps {
   open: boolean;
@@ -85,6 +85,7 @@ function resolveSessionCategory(session: ChatSession): SessionCategory {
   return 'play';
 }
 
+/** 只读旧数据展示兼容（侧边栏小/中/大角标），不作为运行时输入；新任务班型只看当前会话 classContext */
 function resolveAgeGroup(session: ChatSession): AgeGroup {
   const fromSession = (session as ChatSession & { ageGroup?: AgeGroup }).ageGroup;
   if (fromSession) return fromSession;
@@ -442,20 +443,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
 
       <div className="border-t border-[rgba(28,43,37,0.10)] px-4 py-2">
         {isDeveloper && (
-          <div className="mb-1.5 flex min-h-8 items-center justify-between gap-2">
-            <button
-              type="button"
-              aria-current={activeView === 'judge-studio' ? 'page' : undefined}
-              onClick={() => {
-                onSelectView('judge-studio');
-                onCloseMobile();
-              }}
-              className={`truncate text-xs font-normal transition-colors hover:text-[#1C2B25] ${
-                activeView === 'judge-studio' ? 'text-[#1C2B25]' : 'text-[#72827B]'
-              }`}
-            >
-              教研后台与评委佐证
-            </button>
+          <div className="mb-1.5 flex min-h-8 items-center justify-end gap-2">
             <button
               type="button"
               aria-current={activeView === 'admin-users' ? 'page' : undefined}

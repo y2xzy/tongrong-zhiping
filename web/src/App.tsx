@@ -10,7 +10,6 @@ import type {
   ChatSession,
   ChatTurnResponse,
   ChildArchiveRecord,
-  CustomPromptMap,
   InteractionLogEntry,
   KnowledgeEntry,
   ObservationOutput,
@@ -42,15 +41,11 @@ import {
   DEFAULT_LLM_CONFIG,
   hasHistory,
   loadCustomKnowledge,
-  loadCustomPrompts,
-  loadDefaultAgeGroup,
   readLegacyCounts,
   readLegacyImportPayload,
   saveChatSessions,
   saveChildArchives,
   saveCustomKnowledge,
-  saveCustomPrompts,
-  saveDefaultAgeGroup,
   saveInteractionLogs,
   saveSavedPlans,
   setStorageUserScope,
@@ -71,14 +66,17 @@ import { FeedbackDialog } from './components/common/FeedbackDialog';
 import {
   applyClassSuggestion,
   applyTeacherClassChoice,
-  classTypeToAgeGroup,
+  classContextToAgeGroup,
   createUnknownClassContext,
   describeClassContext,
   isClassContextConfirmed,
+  sessionNeedsClassAsk,
   shouldPauseClassWait,
+  withTeacherClassConfirmed,
   type ClassContext,
   type ClassType
 } from '@shared/classContext';
+import { isAssistantWorkspaceSession, isVisibleChatSession } from '@shared/session';
 import { inferClassContext } from './lib/assistantClient';
 import type { PendingAssistantTurn } from '@shared/types';
 import { ArtifactCanvas } from './components/canvas/ArtifactCanvas';
@@ -95,9 +93,6 @@ const ChildArchiveView = lazy(() =>
 );
 const SavedPlansView = lazy(() =>
   import('./components/archive/SavedPlansView').then((m) => ({ default: m.SavedPlansView }))
-);
-const JudgeStudioView = lazy(() =>
-  import('./components/studio/JudgeStudioView').then((m) => ({ default: m.JudgeStudioView }))
 );
 const AdminUsersView = lazy(() =>
   import('./components/admin/AdminUsersView').then((m) => ({ default: m.AdminUsersView }))
@@ -123,7 +118,18 @@ function WorkspaceSkeleton({ title }: { title: string }) {
 function createEmptySession(): ChatSession {
   return {
     id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'chat',
     title: '新教研记录',
+    updatedAt: Date.now(),
+    messages: []
+  };
+}
+
+function createAssistantSession(): ChatSession {
+  return {
+    id: `assistant-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'assistant',
+    title: '融合教研助手',
     updatedAt: Date.now(),
     messages: []
   };
@@ -132,7 +138,8 @@ function createEmptySession(): ChatSession {
 interface LastSendOpts {
   text: string;
   intent: ChatIntent;
-  ageGroup: AgeGroup;
+  /** 仅向导里老师本次明确选择的班型；会写入当前会话 classContext，不写入全局默认班型 */
+  classChoice?: ClassType;
   sceneHint?: PlayZone;
   childAliasHint?: string;
   specialNeedsNote?: string;
@@ -259,14 +266,10 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   } | null>(null);
   const [legacyImporting, setLegacyImporting] = useState(false);
   const [composerVersion, setComposerVersion] = useState(0);
-  const historySessions = useMemo(() => sessions.filter(hasHistory), [sessions]);
-
-  useEffect(() => {
-    if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
-      setActiveSessionId(sessions[0]?.id ?? '');
-    }
-  }, [activeSessionId, sessions]);
-
+  const historySessions = useMemo(
+    () => sessions.filter((s) => hasHistory(s) && isVisibleChatSession(s)),
+    [sessions]
+  );
   const [activeView, setActiveView] = useState<ActiveWorkspaceView>('chat');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true
@@ -282,9 +285,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   const [canvasOpen, setCanvasOpen] = useState<boolean>(false);
   const [canvasFullscreen, setCanvasFullscreen] = useState<boolean>(false);
 
-  const [defaultAgeGroup, setDefaultAgeGroup] = useState<AgeGroup>(() => loadDefaultAgeGroup());
-  // 模型配置只保存在服务端（开发者后台维护）；教师端不保存、不读取任何 API Key / 模型参数。
-  const [customPrompts, setCustomPrompts] = useState<CustomPromptMap>(() => loadCustomPrompts());
+  // 模型配置与系统提示词都由服务端统一管理；教师端不保存、不读取任何 API Key / 模型参数 / 系统提示词。
   const [customKnowledge, setCustomKnowledge] = useState<KnowledgeEntry[]>(() => loadCustomKnowledge());
   const [archives, setArchives] = useState<ChildArchiveRecord[]>([]);
   const [savedPlans, setSavedPlans] = useState<SavedClassPlan[]>([]);
@@ -633,7 +634,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
               updatedAt: Date.now(),
               messages: [...s.messages, assistantMsg],
               activeMessageId: resp.artifact ? assistantMsg.id : s.activeMessageId,
-              ageGroup: resp.artifact?.ageGroup ?? s.ageGroup,
               activeArtifact: resp.artifact ?? s.activeArtifact
             }
           : s
@@ -972,15 +972,29 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     setLegacyPrompt(null);
   };
 
-  const handleChangeDefaultAgeGroup = (nextAge: AgeGroup) => {
-    setDefaultAgeGroup(nextAge);
-    saveDefaultAgeGroup(nextAge);
-  };
-
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0] ?? createEmptySession(),
     [sessions, activeSessionId]
   );
+  const assistantEmptySession = useMemo<ChatSession>(
+    () => ({ id: 'assistant-workspace-empty', kind: 'assistant', title: '融合教研助手', updatedAt: Date.now(), messages: [] }),
+    []
+  );
+  const workspaceSession = useMemo<ChatSession>(() => {
+    if (activeView === 'assistant') {
+      return activeSession.kind === 'assistant' ? activeSession : assistantEmptySession;
+    }
+    if (activeSession.kind === 'assistant') {
+      return sessions.find((s) => s.kind !== 'assistant' && isVisibleChatSession(s)) ?? activeSession;
+    }
+    return activeSession;
+  }, [activeView, activeSession, assistantEmptySession, sessions]);
+
+  useEffect(() => {
+    if (activeSessionId && sessions.some((s) => s.id === activeSessionId)) return;
+    const firstChat = sessions.find((s) => isVisibleChatSession(s) && s.kind !== 'assistant');
+    setActiveSessionId(firstChat?.id ?? sessions[0]?.id ?? '');
+  }, [activeSessionId, sessions]);
 
   const archiveChildCount = useMemo(
     () => new Set(archives.map((a) => a.childAlias)).size,
@@ -992,21 +1006,20 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     if (window.innerWidth < 1536) setSidebarOpen(false);
   };
 
-  const canvasAge = activeSession.activeArtifact?.ageGroup;
+  const canvasAge = workspaceSession.activeArtifact?.ageGroup;
   useEffect(() => {
-    if ((activeView !== 'chat' && activeView !== 'assistant') || !canvasOpen || !activeSession.activeArtifact) return;
-    if (canvasAge) handleChangeDefaultAgeGroup(canvasAge);
+    if ((activeView !== 'chat' && activeView !== 'assistant') || !canvasOpen || !workspaceSession.activeArtifact) return;
     const narrow = window.matchMedia('(width < 1536px)');
     const collapse = () => { if (narrow.matches) setSidebarOpen(false); };
     collapse();
     narrow.addEventListener('change', collapse);
     return () => narrow.removeEventListener('change', collapse);
-  }, [activeView, canvasOpen, activeSession.id, activeSession.activeMessageId, canvasAge]);
+  }, [activeView, canvasOpen, workspaceSession.id, workspaceSession.activeMessageId, canvasAge]);
 
   // 刷新/换设备后恢复计划卡片：扫描当前会话里带 assistant.runId 的消息，按 runId 拉取快照。
   useEffect(() => {
     if (activeView !== 'chat' && activeView !== 'assistant') return;
-    for (const msg of activeSession.messages ?? []) {
+    for (const msg of workspaceSession.messages ?? []) {
       const runId = msg.assistant?.runId;
       if (!runId) continue;
       if (assistantRuns[runId] || restoringRef.current.has(runId)) continue;
@@ -1030,13 +1043,13 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         });
     }
     // 依赖里带上 assistantRuns，确保快照写入后不会重复拉取。
-  }, [activeView, activeSession.id, activeSession.messages, assistantRuns]);
+  }, [activeView, workspaceSession.id, workspaceSession.messages, assistantRuns]);
 
   const handleNewChat = () => {
     const fresh = createEmptySession();
     setComposerVersion((version) => version + 1);
     setWizardPrefill(null);
-    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
+    setSessions((prev) => [fresh, ...prev.filter((s) => s.kind === 'assistant' || hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setActiveView('chat');
     setCanvasOpen(false);
@@ -1044,11 +1057,12 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   };
 
   const handleSelectSession = (sessionId: string) => {
+    const target = sessions.find((s) => s.id === sessionId);
+    if (!target || isAssistantWorkspaceSession(target)) return;
     setWizardPrefill(null);
     setActiveSessionId(sessionId);
     setActiveView('chat');
-    const target = sessions.find((s) => s.id === sessionId);
-    if (target?.activeArtifact) {
+    if (target.activeArtifact) {
       openCanvasSafely();
     } else {
       setCanvasOpen(false);
@@ -1099,6 +1113,8 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     classContext: ClassContext | undefined,
     forceAssistant = false
   ) => {
+    // 新任务的班型只从当前会话已确认的 classContext 推导，绝不使用旧 session.ageGroup / 全局默认班型
+    const confirmedAgeGroup = classContextToAgeGroup(classContext) ?? undefined;
     const historyForTurn = (sessionSnapshot?.messages ?? [])
       .filter((m) => m.content.trim().length > 0 && !m.classAsk)
       .slice(-6)
@@ -1124,7 +1140,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           conversationId: targetId,
           history: historyForPlan,
           activeArtifact: sessionSnapshot?.activeArtifact ?? null,
-          ageGroupHint: opts.ageGroup,
+          ageGroupHint: confirmedAgeGroup,
           sceneHint: opts.sceneHint,
           childAliasHint: opts.childAliasHint,
           allowCreateCompanionActivity: opts.allowCreateCompanionActivity,
@@ -1192,7 +1208,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         request: {
           message: opts.text,
           preferredIntent: opts.intent,
-          ageGroupHint: opts.ageGroup,
+          ageGroupHint: confirmedAgeGroup,
           sceneHint: opts.sceneHint,
           childAliasHint: opts.childAliasHint,
           specialNeedsNote: opts.specialNeedsNote,
@@ -1249,9 +1265,39 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
    */
   const handleSendMessage = async (opts: LastSendOpts) => {
     lastSendRef.current = opts;
-    const targetId = opts.overrideSessionId ?? activeSession.id;
-    const currentSession = sessions.find((s) => s.id === targetId);
-    const forceAssistant = activeView === 'assistant';
+    const isAssistantView = activeView === 'assistant';
+    const existingAssistant = isAssistantView ? sessions.find((s) => s.kind === 'assistant') : undefined;
+    let targetId: string;
+    let currentSession: ChatSession | undefined;
+    let freshAssistant: ChatSession | undefined;
+    if (isAssistantView) {
+      if (existingAssistant) {
+        targetId = existingAssistant.id;
+        currentSession = existingAssistant;
+      } else {
+        // 融合教研助手使用独立工作区，不新建、不占用任何聊天会话
+        freshAssistant = createAssistantSession();
+        targetId = freshAssistant.id;
+        currentSession = freshAssistant;
+        setActiveSessionId(freshAssistant.id);
+      }
+    } else {
+      const fallbackChat =
+        sessions.find((s) => isVisibleChatSession(s) && s.kind !== 'assistant') ?? createEmptySession();
+      targetId =
+        opts.overrideSessionId ??
+        (activeSession.kind === 'assistant' ? fallbackChat.id : activeSession.id);
+      currentSession =
+        sessions.find((s) => s.id === targetId) ??
+        (opts.overrideSessionId
+          ? { ...createEmptySession(), id: targetId }
+          : activeSession.kind === 'assistant'
+            ? fallbackChat
+            : activeSession);
+    }
+    const forceAssistant = isAssistantView || currentSession?.kind === 'assistant';
+    // 向导里老师本次明确选择的班型：作为当前会话的 classContext 写入，不写全局默认班型
+    const chosenClass = opts.classChoice ? applyTeacherClassChoice({ classType: opts.classChoice }) : undefined;
 
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}-u`,
@@ -1263,20 +1309,26 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       attachmentName: opts.attachmentName
     };
 
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === targetId
-          ? {
-              ...s,
-              ageGroup: opts.ageGroup,
-              workshopPreview: false,
-              title: s.messages.length === 0 || s.workshopPreview ? opts.text.slice(0, 16) : s.title,
-              updatedAt: Date.now(),
-              messages: [...s.messages, userMsg]
-            }
-          : s
-      )
-    );
+    setSessions((prev) => {
+      const existing = prev.find((s) => s.id === targetId);
+      const base = existing ?? currentSession;
+      if (!base) return prev;
+      const updated: ChatSession = {
+        ...base,
+        kind: forceAssistant ? 'assistant' : base.kind ?? 'chat',
+        // 只读旧数据兼容字段 ageGroup 不再写入；新任务班型只看 classContext
+        ...(chosenClass ? { classContext: chosenClass, pendingAssistantTurn: undefined } : {}),
+        workshopPreview: false,
+        title: forceAssistant
+          ? '融合教研助手'
+          : base.messages.length === 0 || base.workshopPreview
+            ? opts.text.slice(0, 16)
+            : base.title,
+        updatedAt: Date.now(),
+        messages: [...base.messages, userMsg]
+      };
+      return existing ? prev.map((s) => (s.id === targetId ? updated : s)) : [updated, ...prev];
+    });
 
     const historyForClass = (currentSession?.messages ?? [])
       .filter((m) => m.content.trim().length > 0 && !m.classAsk)
@@ -1285,13 +1337,12 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
 
     // 情形 1：会话正在等老师回答班型（等待中或已超时暂停），这条消息可能是老师用文字回复了班型
     const pending = currentSession?.pendingAssistantTurn;
-    const ctx = currentSession?.classContext;
+    const ctx = chosenClass ?? currentSession?.classContext;
     if (
       currentSession &&
       pending &&
       ctx &&
       (ctx.status === 'waiting_for_teacher' || ctx.status === 'paused') &&
-      !forceAssistant &&
       !shouldConsiderAssistant(opts.text)
     ) {
       const suggestion = await inferClassContext(opts.text, historyForClass);
@@ -1302,49 +1353,22 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           classCount: suggestion.classCount
         });
         const label = describeClassContext(confirmed);
-        const mappedAge = classTypeToAgeGroup(confirmed.classType);
-        const patchedMessages = [...currentSession.messages, userMsg].map((m) =>
-          m.classAsk && !m.classAsk.answered
-            ? { ...m, classAsk: { ...m.classAsk, answered: true, answerLabel: label, paused: false } }
-            : m
-        );
-        const snapshot: ChatSession = {
-          ...currentSession,
-          classContext: confirmed,
-          pendingAssistantTurn: undefined,
-          ageGroup: mappedAge ?? currentSession.ageGroup,
-          messages: patchedMessages
-        };
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === targetId
-              ? {
-                  ...s,
-                  classContext: confirmed,
-                  pendingAssistantTurn: undefined,
-                  ageGroup: mappedAge ?? s.ageGroup,
-                  updatedAt: Date.now(),
-                  messages: s.messages.map((m) =>
-                    m.classAsk && !m.classAsk.answered
-                      ? { ...m, classAsk: { ...m.classAsk, answered: true, answerLabel: label, paused: false } }
-                      : m
-                  )
-                }
-              : s
-          )
-        );
-        if (mappedAge) handleChangeDefaultAgeGroup(mappedAge);
+        const snapshot = withTeacherClassConfirmed(
+          [{ ...currentSession, messages: [...currentSession.messages, userMsg] }],
+          targetId,
+          confirmed
+        )[0];
+        setSessions((prev) => withTeacherClassConfirmed(prev, targetId, confirmed));
         const pendingOpts: LastSendOpts = {
           text: pending.text,
           intent: pending.intent ?? 'auto',
-          ageGroup: mappedAge ?? pending.ageGroup ?? opts.ageGroup,
           sceneHint: pending.sceneHint,
           childAliasHint: pending.childAliasHint,
           specialNeedsNote: pending.specialNeedsNote,
           overrideSessionId: targetId
         };
         lastSendRef.current = pendingOpts;
-        await dispatchTurn(pendingOpts, targetId, snapshot, confirmed);
+        await dispatchTurn(pendingOpts, targetId, snapshot, confirmed, forceAssistant);
         return;
       }
       const tipMsg: ChatMessage = {
@@ -1359,10 +1383,15 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       return;
     }
 
-    // 情形 2：需要走助手/计划，但班型还没确认 → 先识别；仍不确定就发班型确认卡片并暂存任务
-    const wantsAssistant = forceAssistant || shouldConsiderAssistant(opts.text);
+    // 情形 2：只有当前任务确实需要年龄段信息、且本会话还没确认班型时，才先识别并追问一次
+    // 只看当前会话 classContext（向导明确选班型会先写成当前会话 classContext）；不读取旧 ageGroup / defaultAgeGroup
+    const needsClassType = sessionNeedsClassAsk(ctx ? { classContext: ctx } : currentSession, {
+      text: opts.text,
+      intent: opts.intent,
+      forceAssistant
+    });
     let ctxNext: ClassContext | undefined = ctx;
-    if (currentSession && wantsAssistant && !isClassContextConfirmed(ctxNext)) {
+    if (currentSession && needsClassType && !isClassContextConfirmed(ctxNext)) {
       const suggestion = await inferClassContext(opts.text, historyForClass);
       if (suggestion) ctxNext = applyClassSuggestion(ctxNext, suggestion);
       if (!isClassContextConfirmed(ctxNext)) {
@@ -1384,7 +1413,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         const pendingTurn: PendingAssistantTurn = {
           text: opts.text,
           intent: opts.intent,
-          ageGroup: opts.ageGroup,
           sceneHint: opts.sceneHint,
           childAliasHint: opts.childAliasHint,
           specialNeedsNote: opts.specialNeedsNote,
@@ -1405,15 +1433,9 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         );
         return;
       }
-      // 模型高置信度判定（或此前已确认）：写回会话，同步年龄段
-      const mappedAge = classTypeToAgeGroup(ctxNext?.classType);
-      if (mappedAge) handleChangeDefaultAgeGroup(mappedAge);
+      // 模型高置信度判定（或此前已确认）：只写回当前会话 classContext，不污染其他会话，也不写旧 ageGroup
       setSessions((prev) =>
-        prev.map((s) =>
-          s.id === targetId
-            ? { ...s, classContext: ctxNext, ...(mappedAge ? { ageGroup: mappedAge } : {}) }
-            : s
-        )
+        prev.map((s) => (s.id === targetId ? { ...s, classContext: ctxNext } : s))
       );
     }
 
@@ -1433,36 +1455,29 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     if (!session) return;
     const confirmed = applyTeacherClassChoice(answer);
     const label = describeClassContext(confirmed);
-    const mappedAge = classTypeToAgeGroup(confirmed.classType);
     const pending = session.pendingAssistantTurn;
-    const patchedMessages = session.messages.map((m) =>
-      m.classAsk && !m.classAsk.answered
-        ? { ...m, classAsk: { ...m.classAsk, answered: true, answerLabel: label, paused: false } }
-        : m
-    );
+    // 只写当前会话的 classContext 并收起该会话的追问卡；不触碰其他会话，不写旧 ageGroup
+    const updatedSessions = withTeacherClassConfirmed(sessions, sessionId, confirmed);
     const snapshot: ChatSession = {
-      ...session,
-      classContext: confirmed,
-      pendingAssistantTurn: undefined,
-      ageGroup: mappedAge ?? session.ageGroup,
-      messages: patchedMessages
+      ...updatedSessions.find((s) => s.id === sessionId)!,
+      updatedAt: Date.now()
     };
     setSessions((prev) =>
-      prev.map((s) => (s.id === sessionId ? { ...s, ...snapshot, updatedAt: Date.now() } : s))
+      withTeacherClassConfirmed(prev, sessionId, confirmed).map((s) =>
+        s.id === sessionId ? { ...s, updatedAt: Date.now() } : s
+      )
     );
-    if (mappedAge) handleChangeDefaultAgeGroup(mappedAge);
     if (pending) {
       const pendingOpts: LastSendOpts = {
         text: pending.text,
         intent: pending.intent ?? 'auto',
-        ageGroup: mappedAge ?? pending.ageGroup ?? defaultAgeGroup,
         sceneHint: pending.sceneHint,
         childAliasHint: pending.childAliasHint,
         specialNeedsNote: pending.specialNeedsNote,
         overrideSessionId: sessionId
       };
       lastSendRef.current = pendingOpts;
-      void dispatchTurn(pendingOpts, sessionId, snapshot, confirmed);
+      void dispatchTurn(pendingOpts, sessionId, snapshot, confirmed, isAssistantWorkspaceSession(session));
     } else {
       showToast(`班型已确认：${label}`);
     }
@@ -1506,7 +1521,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       id: freshId,
       title: '玩教具小工坊',
       workshopPreview: true,
-      ageGroup: built.output.ageGroup,
       category: 'toy',
       updatedAt: Date.now(),
       activeArtifact: built.output,
@@ -1514,15 +1528,17 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         {
           id: `msg-${Date.now()}-a`,
           role: 'assistant',
-          content:
-            '欢迎来到「玩教具小工坊」！右侧已为您备好 8 套经过防误吞校验的融合玩教具（含新增的大握柄握勺/握笔套、指尖安静呼吸迷宫、同伴轮流等待盘等），点「查看图纸」「下载打印说明」或「生成配套活动」就能直接用。',
+          content: `欢迎来到「玩教具小工坊」！已为 ${built.output.ageGroup === '3-4' ? '小班' : built.output.ageGroup === '5-6' ? '大班' : '中班'}备好融合玩教具《${built.output.toyName}》：${built.output.educationalValue}（${built.output.cadResult.safety.badgeText}）。点右侧「查看图纸」「下载打印说明」或「生成配套活动」就能直接用。`,
           createdAt: Date.now(),
           artifact: built.output,
-          followUps: ['生成配套活动方案', '换成小班防吞加厚大一点的尺寸']
+          followUps: [
+            `生成《${built.output.toyName}》配套活动方案`,
+            `换成${built.output.ageGroup === '3-4' ? '小班防吞加厚大一点' : built.output.ageGroup === '5-6' ? '大班合作探索用' : '中班轮流分享用'}的尺寸`
+          ]
         }
       ]
     };
-    setSessions((prev) => [freshSession, ...prev.filter(hasHistory)]);
+    setSessions((prev) => [freshSession, ...prev.filter((s) => s.kind === 'assistant' || hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(freshId);
     setActiveView('chat');
     openCanvasSafely();
@@ -1531,8 +1547,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   const handleCreateToyFromBrief = (brief: Toy3DInput) => {
     void handleSendMessage({
       text: `请帮我根据《${brief.sourceTitle}》生成配套 3D 玩教具图纸：${brief.designGoal}`,
-      intent: 'toy-3d-studio',
-      ageGroup: brief.ageGroup
+      intent: 'toy-3d-studio'
     });
   };
 
@@ -1540,7 +1555,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     void handleSendMessage({
       text: `请结合玩教具《${toy.toyName}》为我生成一节可以直接进班开展的融合配套活动方案`,
       intent: 'lesson-optimizer',
-      ageGroup: toy.ageGroup ?? defaultAgeGroup,
       allowCreateCompanionActivity: true
     });
   };
@@ -1555,8 +1569,8 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     if (isMessageSaved(msg)) return;
     const plan: SavedClassPlan = {
       id: `plan-${Date.now()}`,
-      title: activeSession.title || '班级融合方案',
-      category: activeSession.category ?? 'play',
+      title: workspaceSession.title || '班级融合方案',
+      category: workspaceSession.category ?? 'play',
       createdAt: new Date().toLocaleDateString('zh-CN'),
       summary: msg.content,
       blocks: msg.structuredBlocks,
@@ -1649,24 +1663,23 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       }
     ];
     fresh.activeMessageId = fresh.messages[0].id;
-    fresh.ageGroup = artifact.ageGroup;
-    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
+    // 不从旧成果回写会话旧 ageGroup；若当前会话还没有 classContext，后续任务会按需追问班型
+    setSessions((prev) => [fresh, ...prev.filter((s) => s.kind === 'assistant' || hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setActiveView('chat');
     openCanvasSafely();
   };
 
   const handleShowArtifact = (artifact: CanvasArtifact, messageId?: string) => {
-    setSessions(prev => prev.map(s => s.id !== activeSession.id ? s : {
-      ...s, activeArtifact: artifact, activeMessageId: messageId ?? s.activeMessageId,
-      ageGroup: artifact.ageGroup ?? s.ageGroup
+    setSessions(prev => prev.map(s => s.id !== workspaceSession.id ? s : {
+      ...s, activeArtifact: artifact, activeMessageId: messageId ?? s.activeMessageId
     }));
     openCanvasSafely();
   };
 
   const handleUpdateArtifact = (nextArtifact: CanvasArtifact) => {
     setSessions(prev => prev.map(s => {
-      if (s.id !== activeSession.id || !s.activeArtifact) return s;
+      if (s.id !== workspaceSession.id || !s.activeArtifact) return s;
       const currentKey = artifactKey(s.activeArtifact);
       const target = s.activeMessageId ?? [...s.messages].reverse().find(m =>
         m.artifact && artifactKey(m.artifact) === currentKey
@@ -1748,36 +1761,22 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     const fresh = createEmptySession();
     fresh.title = `观察：${alias}`;
     fresh.category = 'daily';
-    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
+    setSessions((prev) => [fresh, ...prev.filter((s) => s.kind === 'assistant' || hasHistory(s) || s.workshopPreview)]);
     setActiveSessionId(fresh.id);
     setWizardPrefill({
       mode: 'observation',
       childAlias: alias,
-      ageGroup: childAge ?? defaultAgeGroup,
+      // 旧成长档案里明确记录的年龄仅用于预填向导；没有就不预选，由老师自己选并写入当前会话 classContext
+      ...(childAge ? { ageGroup: childAge } : {}),
       scene: '入园问好'
     });
     setActiveView('chat');
     setCanvasOpen(false);
   };
 
-  const handleRunSampleInWorkspace = (prompt: string, ageGroup: AgeGroup) => {
-    handleChangeDefaultAgeGroup(ageGroup);
-    const fresh = createEmptySession();
-    setSessions((prev) => [fresh, ...prev.filter(s => hasHistory(s) || s.workshopPreview)]);
-    setActiveSessionId(fresh.id);
-    setActiveView('chat');
-    setCanvasOpen(false);
-    void handleSendMessage({
-      text: prompt,
-      intent: 'auto',
-      ageGroup,
-      overrideSessionId: fresh.id
-    });
-  };
-
   const assistantContextSummary = useMemo(() => {
-    const ctx = activeSession.classContext;
-    const art = activeSession.activeArtifact;
+    const ctx = workspaceSession.classContext;
+    const art = workspaceSession.activeArtifact;
     let recentResult: string | undefined;
     if (art) {
       if (art.module === 'lesson-optimizer') recentResult = `活动方案《${art.lessonTitle}》`;
@@ -1794,7 +1793,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       recentResult,
       pendingItems
     };
-  }, [activeSession.classContext, activeSession.activeArtifact, archives]);
+  }, [workspaceSession.classContext, workspaceSession.activeArtifact, archives]);
 
   // 工作区数据还没拉回来 / 正在重试 / 仍失败时的全屏提示（避免用空数据误覆盖云端）
   if (!workspaceReady && workspacePhase === 'loading') {
@@ -1848,13 +1847,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       setCustomKnowledge(payload.customKnowledge);
       saveCustomKnowledge(payload.customKnowledge);
     }
-    if (payload.customPrompts) {
-      setCustomPrompts(payload.customPrompts);
-      saveCustomPrompts(payload.customPrompts);
-    }
-    if (payload.defaultAgeGroup) {
-      handleChangeDefaultAgeGroup(payload.defaultAgeGroup);
-    }
     setSettingsOpen(false);
     showToast('已成功从备份恢复成长档案与收藏方案');
   };
@@ -1871,15 +1863,22 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         onToggleCollapse={() => setSidebarOpen((v) => !v)}
         activeView={activeView}
         onSelectView={(v) => {
-          if (user.role !== 'developer' && (v === 'judge-studio' || v === 'admin-users')) {
+          if (user.role !== 'developer' && v === 'admin-users') {
             setActiveView('chat');
+            return;
+          }
+          if (v === 'assistant') {
+            const existingAssistant = sessions.find((s) => s.kind === 'assistant');
+            if (existingAssistant) setActiveSessionId(existingAssistant.id);
+            setActiveView('assistant');
+            setCanvasFullscreen(false);
             return;
           }
           setActiveView(v);
           setCanvasFullscreen(false);
         }}
         sessions={historySessions}
-        activeSessionId={activeSession.id}
+        activeSessionId={activeView === 'chat' ? workspaceSession.id : ''}
         onNewChat={handleNewChat}
         onSelectSession={handleSelectSession}
         onRenameSession={handleRenameSession}
@@ -1897,14 +1896,14 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           {(activeView === 'chat' || activeView === 'assistant') && (
             <>
               <ChatWorkspace
-                key={activeView + '-' + activeSession.id + '-' + composerVersion}
-                session={activeSession}
+                key={activeView + '-' + workspaceSession.id + '-' + composerVersion}
+                session={workspaceSession}
                 assistantMode={activeView === 'assistant'}
                 assistantContext={assistantContextSummary}
                 onAnswerClassAsk={handleAnswerClassAsk}
                 sidebarOpen={sidebarOpen}
                 onOpenSidebar={() => setSidebarOpen(true)}
-                hasArtifactOpen={canvasOpen && Boolean(activeSession.activeArtifact)}
+                hasArtifactOpen={canvasOpen && Boolean(workspaceSession.activeArtifact)}
                 onShowArtifact={handleShowArtifact}
                 isMessageSaved={isMessageSaved}
                 isObservationSaved={isObservationSaved}
@@ -1912,8 +1911,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
                 sending={sending}
                 sendingIntent={sendingIntent}
                 liveStages={liveStages}
-                defaultAgeGroup={defaultAgeGroup}
-                onChangeDefaultAgeGroup={handleChangeDefaultAgeGroup}
                 archiveChildCount={archiveChildCount}
                 savedPlansCount={savedPlans.length}
                 wizardPrefill={wizardPrefill}
@@ -1947,9 +1944,9 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
                 aiConfigured={Boolean(hasServerKey)}
               />
 
-              {canvasOpen && activeSession.activeArtifact && (
+              {canvasOpen && workspaceSession.activeArtifact && (
                 <ArtifactCanvas
-                  artifact={activeSession.activeArtifact}
+                  artifact={workspaceSession.activeArtifact}
                   fullscreen={canvasFullscreen}
                   onToggleFullscreen={() => setCanvasFullscreen((f) => !f)}
                   onClose={() => {
@@ -1957,7 +1954,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
                     setCanvasFullscreen(false);
                   }}
                   printerBedMm={DEFAULT_LLM_CONFIG.printerBedMm}
-                  defaultAgeGroup={defaultAgeGroup}
                   isPlanSaved={isPlanSaved}
                   isObservationSaved={isObservationSaved}
                   onUpdateArtifact={handleUpdateArtifact}
@@ -2005,32 +2001,6 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
                 onDeletePlan={handleDeleteSavedPlan}
                 onUpdatePlanNote={handleUpdatePlanNote}
                 onOpenArtifactFromPlan={handleOpenArtifactFromPlan}
-                onToast={(m) => showToast(m)}
-              />
-            </Suspense>
-          )}
-
-          {activeView === 'judge-studio' && user.role === 'developer' && (
-            <Suspense
-              fallback={<WorkspaceSkeleton title="教研后台" />}
-            >
-              <JudgeStudioView
-                sidebarOpen={sidebarOpen}
-                onOpenSidebar={() => setSidebarOpen(true)}
-                llmConfig={DEFAULT_LLM_CONFIG}
-                customPrompts={customPrompts}
-                onUpdatePrompts={(next) => {
-                  setCustomPrompts(next);
-                  saveCustomPrompts(next);
-                }}
-                customKnowledge={customKnowledge}
-                onUpdateKnowledge={(next) => {
-                  setCustomKnowledge(next);
-                  saveCustomKnowledge(next);
-                }}
-                interactionLogs={interactionLogs}
-                onOpenSettings={() => setSettingsOpen(true)}
-                onRunSampleInWorkspace={handleRunSampleInWorkspace}
                 onToast={(m) => showToast(m)}
               />
             </Suspense>

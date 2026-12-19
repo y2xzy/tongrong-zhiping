@@ -1,6 +1,6 @@
 import type { LLMConfig } from './types';
 
-/** 开发者后台可调的模型配置（密钥只从服务端环境变量读取，任何响应都不下发给前端）。 */
+/** 开发者后台可调的模型配置（API Key 可按需在后台填写，仅服务端加密保存，任何响应都不下发明文） */
 export const THINKING_LEVELS = ['low', 'medium', 'high'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
@@ -32,13 +32,20 @@ export interface ModelConfigPublic {
   updatedBy: { id: string; username: string; displayName: string } | null;
   model: string;
   baseUrl: string;
-  /** 密钥是否已由服务端环境变量提供（只给布尔值，绝不返回密钥内容或片段） */
+  /** 服务端环境变量中是否配置了密钥（只给布尔值，绝不返回密钥内容或片段） */
   apiKeyFromEnv: boolean;
+  /** 当前实际生效的密钥是否已配置（后台加密保存优先，环境变量兜底） */
+  apiKeyConfigured: boolean;
+  /** 当前生效密钥来源：store＝后台加密保存；env＝服务端环境变量；none＝未配置 */
+  apiKeySource: 'store' | 'env' | 'none';
+  /** 后台保存密钥的最后更新时间（仅状态，不含密钥内容） */
+  apiKeyUpdatedAt: string | null;
   temperature: number;
   timeoutMs: number;
   maxTokens: number;
   thinkingLevel: ThinkingLevel;
   contextLength: number;
+  /** 非密钥配置来源：store＝后台保存过配置；env＝环境变量默认值 */
   source: 'store' | 'env';
 }
 
@@ -57,10 +64,22 @@ export interface ModelConfigAuditEntry {
     model: string;
     latencyMs: number;
     message: string;
+    supportedThinkingLevels?: ThinkingLevel[];
+    supportedContextLengths?: number[];
+    capabilitySource?: 'provider_metadata' | 'unverified';
   };
 }
 
-export interface ModelConfigProbeResult {
+export interface ModelProbeCapabilities {
+  /** 供应商元数据明确返回、且属于后台可选档位的思考强度；无法确认时为空数组，绝不凭空声称 */
+  supportedThinkingLevels: ThinkingLevel[];
+  /** 供应商元数据明确返回的上下文长度档位；无法确认时为空数组 */
+  supportedContextLengths: number[];
+  source: 'provider_metadata' | 'unverified';
+  note: string;
+}
+
+export interface ModelConfigProbeResult extends ModelProbeCapabilities {
   ok: boolean;
   connectivity: 'ok' | 'failed';
   auth: 'ok' | 'failed' | 'unknown';

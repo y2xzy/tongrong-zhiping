@@ -1,6 +1,5 @@
 import React, { useEffect, useRef } from 'react';
 import type {
-  AgeGroup,
   CanvasArtifact,
   LessonOutput,
   ObservationOutput,
@@ -19,7 +18,6 @@ interface ArtifactCanvasProps {
   onToggleFullscreen: () => void;
   onClose: () => void;
   printerBedMm: number;
-  defaultAgeGroup: AgeGroup;
   isObservationSaved?: (obs: ObservationOutput) => boolean;
   isPlanSaved?: (artifact: CanvasArtifact) => boolean;
   onUpdateArtifact: (next: CanvasArtifact) => void;
@@ -43,7 +41,6 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   onToggleFullscreen,
   onClose,
   printerBedMm,
-  defaultAgeGroup,
   isObservationSaved,
   isPlanSaved,
   onUpdateArtifact,
@@ -136,7 +133,6 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
               <Toy3DCanvas
                 toy={artifact as Toy3DOutput}
                 printerBedMm={printerBedMm}
-                defaultAgeGroup={defaultAgeGroup}
                 onUpdateToy={(next) => onUpdateArtifact(next)}
                 onGenerateCompanionActivity={onGenerateCompanionActivity}
                 onToast={onToast}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, PlugZap, RefreshCw, Save, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, KeyRound, Loader2, PlugZap, RefreshCw, Save, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import {
   CONTEXT_LENGTH_OPTIONS,
   THINKING_LEVELS,
@@ -34,6 +34,7 @@ function formatTime(iso: string | null): string {
 }
 
 const FIELD_LABELS: Record<string, string> = {
+  apiKey: 'API Key',
   model: '模型名称',
   baseUrl: '接口地址',
   temperature: '温度',
@@ -51,6 +52,7 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [baseUrl, setBaseUrl] = useState('');
+  const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('');
   const [temperature, setTemperature] = useState('0.3');
   const [timeoutMs, setTimeoutMs] = useState('60000');
@@ -94,8 +96,10 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
   }, [refresh]);
 
   const buildDraft = (): ModelConfigDraft => {
+    const trimmedKey = apiKey.trim();
     return {
       baseUrl: baseUrl.trim(),
+      ...(trimmedKey ? { apiKey: trimmedKey } : {}),
       model: model.trim(),
       temperature: Number(temperature),
       timeoutMs: Math.round(Number(timeoutMs)),
@@ -129,6 +133,7 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
     try {
       const next = await saveModelConfig(buildDraft());
       setConfig(next);
+      setApiKey('');
       fillForm(next);
       setProbe(null);
       const entries = await getModelConfigAudit(12).catch(() => []);
@@ -136,6 +141,26 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
       onToast(`模型配置已保存（版本 v${next.version}），新请求立即生效`);
     } catch (err) {
       setError(err instanceof ModelConfigApiError ? err.message : '保存失败，请稍后再试。');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearKey = async () => {
+    if (saving || probing) return;
+    if (typeof window !== 'undefined' && !window.confirm('确定清除后台保存的 API Key 吗？清除后会按优先级回退到服务端环境变量；如果环境变量也没有配置，将变为未配置。')) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const next = await saveModelConfig({ clearApiKey: true });
+      setConfig(next);
+      setApiKey('');
+      fillForm(next);
+      const entries = await getModelConfigAudit(12).catch(() => []);
+      setAudit(entries);
+      onToast(next.apiKeySource === 'env' ? '已清除后台密钥，当前使用服务端环境变量' : '已清除后台密钥，当前尚未配置可用密钥');
+    } catch (err) {
+      setError(err instanceof ModelConfigApiError ? err.message : '清除密钥失败，请稍后再试。');
     } finally {
       setSaving(false);
     }
@@ -174,9 +199,19 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
           <div>
             <p className="font-semibold">模型配置只在服务端保存，教师端看不到、也改不了。</p>
             <p>
-              模型密钥<strong>只从服务端环境变量读取</strong>，页面不展示、不保存、也不能修改；这里只调整模型名称、接口地址和调优参数。
+              <strong>接口地址、模型名称、调优参数和 API Key 可在此修改</strong>。API Key 只提交给开发者接口
+              <code>/api/admin/model-config</code> 和 <code>/api/admin/model-config/probe</code>，由服务端使用
+              <strong>AES-256-GCM 加密保存</strong>；<strong>页面不回显密钥</strong>，不写入浏览器 localStorage，
+              不进入日志、审计、反馈或 Git。响应只返回脱敏后的配置状态。
+            </p>
+            <p className="mt-1">
+              <strong>密钥来源优先级：后台加密密钥 &gt; 服务端环境变量 &gt; 未配置。</strong>
+              后台未保存密钥时，才会使用服务端环境变量 <code>DEEPSEEK_API_KEY</code> 兜底。
               保存生成新版本后，<strong>新请求立即使用新配置</strong>，已经开始运行的计划继续使用开始时的旧版本。
-              每次保存和测试都会写入操作记录（不记录任何密钥内容）。
+            </p>
+            <p className="mt-1 rounded-lg border border-[#C96432]/25 bg-[#FCF0E8]/70 px-2.5 py-1.5 text-[12.5px] leading-5 text-[#7A3F1D]">
+              注意：加密密钥由服务端环境变量 <code>SESSION_SECRET</code> 派生。<strong>SESSION_SECRET 丢失或变更会导致已保存的 API Key 无法解密</strong>，
+              此时会按优先级回退到服务端环境变量（或变为未配置），需要重新在后台填写 API Key。
             </p>
           </div>
         </div>
@@ -192,14 +227,18 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
             更新人：{config.updatedBy ? `${config.updatedBy.displayName || config.updatedBy.username}` : '—'}
           </span>
           <span>
-            密钥来源：
-            {config.apiKeyFromEnv ? (
+            当前密钥来源（优先级：后台加密密钥 &gt; 服务端环境变量 &gt; 未配置）：
+            {config.apiKeySource === 'store' ? (
+              <span className="font-medium text-[#2B6E57]">
+                后台加密保存（已配置，不回显）{config.apiKeyUpdatedAt ? ` · ${formatTime(config.apiKeyUpdatedAt)} 更新` : ''}
+              </span>
+            ) : config.apiKeySource === 'env' ? (
               <span className="font-medium text-[#2B6E57]">服务端环境变量（已配置，不展示）</span>
             ) : (
-              <span className="font-medium text-[#C96432]">服务端环境变量未配置</span>
+              <span className="font-medium text-[#C96432]">未配置（可在上方填写 API Key，或配置服务端环境变量）</span>
             )}
           </span>
-          <span>来源：{config.source === 'store' ? '后台保存的配置' : '环境变量默认值'}</span>
+          <span>非密钥配置来源：{config.source === 'store' ? '后台保存的配置' : '环境变量默认值'}</span>
         </div>
       )}
 
@@ -208,6 +247,44 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
           <span className={labelCls}>接口地址（Base URL）</span>
           <input type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="https://api.deepseek.com/v1" />
         </label>
+        <div className="block sm:col-span-2">
+          <label htmlFor="model-api-key" className={`${labelCls} flex flex-wrap items-center gap-1.5`}>
+            <KeyRound className="h-3.5 w-3.5 text-[#2B6E57]" aria-hidden="true" />
+            API Key（可选，留空表示保持当前密钥不变）
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              id="model-api-key"
+              type="password"
+              autoComplete="new-password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              className={`${inputCls} min-w-[220px] flex-1`}
+              placeholder={
+                config?.apiKeySource === 'store'
+                  ? '已加密保存，不回显；如需更换请重新输入'
+                  : config?.apiKeySource === 'env'
+                    ? '当前使用环境变量密钥；如需覆盖请在这里填写'
+                    : '请填写模型服务的 API Key'
+              }
+            />
+            {config?.apiKeySource === 'store' && (
+              <button
+                type="button"
+                disabled={saving || probing}
+                onClick={() => void handleClearKey()}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-[#C96432]/30 bg-white px-3.5 text-[13px] font-semibold text-[#A34A1F] hover:bg-[#FCF0E8] disabled:opacity-60"
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                清除后台密钥
+              </button>
+            )}
+          </div>
+          <p className="mt-1 text-[12px] leading-5 text-[#72827B]">
+            仅提交给开发者接口（测试连通性 / 保存配置）；服务端用 AES-256-GCM 加密保存，页面不回显，不写入 localStorage、日志、审计、反馈或 Git。
+            留空表示保持当前密钥不变；清除后台密钥后会按优先级回退到服务端环境变量或未配置。
+          </p>
+        </div>
         <label className="block">
           <span className={labelCls}>模型名称</span>
           <input type="text" value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="deepseek-chat" />
@@ -273,6 +350,23 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
               {probe.latencyMs > 0 ? ` · 耗时 ${probe.latencyMs} ms` : ''}
             </p>
             {!probe.ok && <p className="mt-0.5 text-[12.5px] text-[#53635C]">探查结果不会改动已保存的配置。</p>}
+            <div className="mt-2 space-y-1 rounded-lg bg-white/70 p-2.5 text-[12.5px] leading-5 text-[#53635C]">
+              <div>
+                <span className="font-semibold text-[#1C2B25]">实际支持的思考强度：</span>
+                {probe.source === 'provider_metadata' && probe.supportedThinkingLevels.length > 0
+                  ? probe.supportedThinkingLevels.map((lv) => `${lv}（${thinkingLevelLabel(lv)}）`).join('、')
+                  : '未确认（供应商未返回能力元数据，不凭空声称支持档位）'}
+              </div>
+              <div>
+                <span className="font-semibold text-[#1C2B25]">实际支持的上下文长度：</span>
+                {probe.source === 'provider_metadata' && probe.supportedContextLengths.length > 0
+                  ? probe.supportedContextLengths.map((len) => `${len / 1000}K`).join('、')
+                  : '未确认（供应商未返回能力元数据，不凭空声称支持档位）'}
+              </div>
+              {probe.source === 'unverified' && probe.note !== undefined && (
+                <div className="text-[#72827B]">{probe.note}</div>
+              )}
+            </div>
           </div>
         </div>
       )}

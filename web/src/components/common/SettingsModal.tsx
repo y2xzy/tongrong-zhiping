@@ -1,11 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
+import React, { useEffect, useRef } from 'react';
 import {
   DatabaseBackup,
   Download,
   KeyRound,
   LogOut,
-  QrCode,
   ShieldCheck,
   Upload,
   UserRound,
@@ -44,11 +42,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const backupFileRef = useRef<HTMLInputElement>(null);
   const pressedOutsideRef = useRef(false);
 
-  const [qrUrlInput, setQrUrlInput] = useState<string>(() =>
-    typeof window !== 'undefined' ? window.location.href : 'https://tongrong-zhiping.pages.dev'
-  );
-  const [qrDataUrl, setQrDataUrl] = useState<string>('');
-
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
@@ -84,17 +77,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (!isDev || !open || !qrUrlInput.trim()) return;
-    QRCode.toDataURL(qrUrlInput.trim(), {
-      width: 240,
-      margin: 2,
-      color: { dark: '#1C2B25', light: '#FFFFFF' }
-    })
-      .then(setQrDataUrl)
-      .catch(() => setQrDataUrl(''));
-  }, [isDev, open, qrUrlInput]);
-
   const handleExportBackup = () => {
     const payload = buildWorkspaceBackup();
     downloadTextFile(
@@ -119,56 +101,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } catch {
       onToast('备份文件解析失败，请确认是本工具导出的 .json 备份');
     }
-  };
-
-  const downloadBrandedQr = async () => {
-    if (!qrDataUrl) return;
-    const card = document.createElement('canvas');
-    card.width = 480;
-    card.height = 580;
-    const ctx = card.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#FBF8F2';
-    ctx.fillRect(0, 0, card.width, card.height);
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.strokeStyle = 'rgba(28, 43, 37, 0.1)';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.roundRect(28, 28, 424, 524, 24);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#1C2B25';
-    ctx.font = 'bold 26px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText('童融智评', 240, 86);
-
-    ctx.fillStyle = '#53635C';
-    ctx.font = '14px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('海南乡村普惠幼儿园融合教育伙伴', 240, 116);
-
-    const img = new Image();
-    img.src = qrDataUrl;
-    await new Promise((res) => {
-      img.onload = res;
-    });
-    ctx.drawImage(img, 100, 148, 280, 280);
-
-    ctx.fillStyle = '#2B6E57';
-    ctx.font = 'bold 14px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('微信扫码体验 · 观幼儿 / 调教案 / 做教具', 240, 474);
-
-    ctx.fillStyle = '#72827B';
-    ctx.font = '12px "PingFang SC", "Microsoft YaHei", sans-serif';
-    ctx.fillText('琼台师范学院 · 学前与信息跨学科创新团队', 240, 506);
-
-    const a = document.createElement('a');
-    a.href = card.toDataURL('image/png');
-    a.download = '童融智评-作品体验二维码名片.png';
-    a.click();
-    onToast('已下载品牌体验二维码名片 PNG');
   };
 
   const accountCard = (
@@ -210,7 +142,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     </section>
   );
 
-  const title = isDev ? '系统设置、数据备份与作品二维码' : '设置';
+  const title = isDev ? '系统设置与数据备份' : '设置';
   const subtitle = isDev
     ? '云端在线推理 · 所有观察、教案与玩教具都由在线大模型生成'
     : '账号、我的知识库、系统记得什么、数据导出与退出登录';
@@ -288,61 +220,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
       {isDev ? (
         <div className="max-h-[82dvh] overflow-y-auto p-6 space-y-5">
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-            <section className="space-y-3 rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#FBF8F2] p-4 md:col-span-7">
-              <h2 className="flex items-center gap-2 text-[15px] font-bold text-[#1C2B25]">
-                <ShieldCheck className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
-                模型配置
-              </h2>
-              <p className="text-[13px] leading-6 text-[#53635C]">
-                模型密钥、接口地址、模型名称、思考强度等配置已统一收归服务端管理，不再保存在浏览器里。
-                请到左侧「开发者后台 → 模型配置」查看、测试连通性或修改；保存后新请求立即生效，正在运行的计划继续用开始时的旧配置。
-              </p>
-              <p className="text-[12.5px] leading-5 text-[#72827B]">
-                教师端不需要、也无法看到或修改模型配置。
-              </p>
-            </section>
-
-            <section className="flex flex-col justify-between rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#F5F1E7] p-4 md:col-span-5">
-              <div>
-                <h2 className="flex items-center gap-1.5 text-[15px] font-bold text-[#1C2B25]">
-                  <QrCode className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
-                  作品体验二维码名片
-                </h2>
-                <p className="mt-1 text-[13px] text-[#53635C]">可下载高清名片直接贴入申报表</p>
-
-                <div className="mt-3 flex justify-center rounded-2xl border border-[rgba(28,43,37,0.08)] bg-white p-3">
-                  {qrDataUrl && (
-                    <img
-                      src={qrDataUrl}
-                      alt="童融智评体验二维码"
-                      className="h-36 w-36 rounded-lg"
-                    />
-                  )}
-                </div>
-
-                <label htmlFor="cfg-qrurl" className="mt-3 mb-1 block text-[13px] font-semibold text-[#53635C]">
-                  二维码指向网址
-                </label>
-                <input
-                  id="cfg-qrurl"
-                  type="url"
-                  value={qrUrlInput}
-                  onChange={(e) => setQrUrlInput(e.target.value)}
-                  className="min-h-[38px] w-full rounded-xl border border-[rgba(28,43,37,0.12)] bg-white px-3 text-[13px]"
-                />
-              </div>
-
-              <button
-                type="button"
-                onClick={() => void downloadBrandedQr()}
-                className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-[#1C2B25] px-4 text-[13.5px] font-semibold text-white hover:bg-[#2A4037]"
-              >
-                <Download className="h-4 w-4" aria-hidden="true" />
-                下载品牌二维码名片 PNG
-              </button>
-            </section>
-          </div>
+          <section className="space-y-3 rounded-2xl border border-[rgba(28,43,37,0.09)] bg-[#FBF8F2] p-4">
+            <h2 className="flex items-center gap-2 text-[15px] font-bold text-[#1C2B25]">
+              <ShieldCheck className="h-4 w-4 text-[#2B6E57]" aria-hidden="true" />
+              模型配置
+            </h2>
+            <p className="text-[13px] leading-6 text-[#53635C]">
+              接口地址、模型名称、思考强度等配置已统一收归服务端管理，不再保存在浏览器里。
+              请到左侧「开发者后台 → 模型配置」查看、测试连通性或修改；保存后新请求立即生效，正在运行的计划继续用开始时的旧配置。
+            </p>
+            <p className="text-[12.5px] leading-5 text-[#72827B]">
+              API Key 可在开发者后台填写，只提交给开发者接口并由服务端使用 AES-256-GCM 加密保存，页面不回显。密钥来源优先级：后台加密密钥 &gt; 服务端环境变量 &gt; 未配置；SESSION_SECRET 丢失或变更会导致已保存的密钥无法解密，需要重新填写。教师端不需要、也无法看到或修改模型配置。
+            </p>
+          </section>
 
           {accountCard}
           {dataSection}

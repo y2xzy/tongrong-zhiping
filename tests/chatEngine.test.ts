@@ -40,7 +40,8 @@ describe('多轮对话与在线推理', () => {
     expect(res.resolvedModule).toBe('clarify');
     expect(res.artifact).toBeUndefined();
     expect(res.replyText).toContain('童融智评');
-    expect(res.followUps.length).toBeGreaterThanOrEqual(2);
+    // 第三批：不再塞固定 follow-up 示例按钮；回复建议由模型/结构化结果驱动
+    expect(res.followUps).toEqual([]);
   });
 
   it('routes lesson input, builds a model artifact, then hands off to 3D toy', async () => {

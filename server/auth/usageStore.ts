@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDataDir, getUsageFilePath } from './paths';
+import { writeFileAtomicSync } from '../fs/atomicWrite';
 
 type DayUsage = Record<string, number>;
 type UsageFile = Record<string, DayUsage>;
@@ -26,9 +27,8 @@ function readUsage(): UsageFile {
 function writeUsage(dayKey: string, dayUsage: DayUsage): void {
   const file = getUsageFilePath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ [dayKey]: dayUsage }), 'utf8');
-  fs.renameSync(tmp, file);
+  // 保留临时文件 + rename 语义；Windows 瞬时占用由统一助手重试
+  writeFileAtomicSync(file, JSON.stringify({ [dayKey]: dayUsage }), { encoding: 'utf8' });
 }
 
 export function getUsedToday(userId: string, now: Date = new Date()): number {

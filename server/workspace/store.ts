@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getWorkspaceDir } from '../auth/paths';
+import { writeFileAtomicSync } from '../fs/atomicWrite';
 
 /**
  * 服务端账号工作区：每个账号一个 JSON 文件（server/data/workspace/<userId>.json）。
@@ -143,9 +144,8 @@ function writeFileAtomic(userId: string, data: WorkspaceData): void {
   const dir = getWorkspaceDir();
   fs.mkdirSync(dir, { recursive: true });
   const file = workspaceFilePath(userId);
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
+  // 保留临时文件 + rename 原子替换；Windows 下由 writeFileAtomicSync 对 EPERM/EACCES/EBUSY 做有限重试
+  writeFileAtomicSync(file, JSON.stringify(data, null, 2), { encoding: 'utf8' });
 }
 
 export function getWorkspace(userId: string): WorkspaceData {

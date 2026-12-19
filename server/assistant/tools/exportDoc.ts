@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDataDir } from '../../auth/paths';
+import { writeFileAtomicSync } from '../../fs/atomicWrite';
 import type { AssistantTool } from './shared';
 import { needsInput } from './shared';
 import { stableStepKey } from './queryArchive';
@@ -36,10 +37,9 @@ export const exportDoc: AssistantTool = async (args, ctx) => {
   const exportId = `exp_${stableStepKey(ctx.userId, ctx.runId, ctx.stepId)}`;
   const file = exportFilePath(ctx.userId, exportId, format);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   const body = format === 'md' ? `# ${title}\n\n${content}\n` : `${title}\n\n${content}\n`;
-  fs.writeFileSync(tmp, body, 'utf8');
-  fs.renameSync(tmp, file);
+  // 保留临时文件 + rename 原子替换；Windows 文件占用时有限重试，避免导出半截文件
+  writeFileAtomicSync(file, body, { encoding: 'utf8' });
 
   const safeName = `${title.replace(/[\\/:*?"<>|]/g, '_')}.${format}`;
   return {

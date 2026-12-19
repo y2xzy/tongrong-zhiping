@@ -26,6 +26,7 @@ const LEGACY_KEYS = {
   logs: 'trzp_interaction_logs_v1',
   sessions: 'trzp_chat_sessions_v1',
   savedPlans: 'trzp_saved_class_plans_v1',
+  /** 旧全局班型键：只读旧数据兼容，不作为运行时输入 */
   defaultAge: 'trzp_default_age_group_v1'
 } as const;
 
@@ -80,6 +81,10 @@ function readUserCache<T>(name: string): T | null {
   }
 }
 
+/**
+ * 只读旧数据兼容，不作为运行时输入。
+ * 仅用于导出旧工作区备份时保留历史字段（展示/迁移用途）；新消息、规划器和工具参数只读当前会话 classContext，不再调用本函数。
+ */
 export function loadDefaultAgeGroup(): AgeGroup {
   try {
     const val = localStorage.getItem(DEFAULT_AGE_KEY);
@@ -88,14 +93,6 @@ export function loadDefaultAgeGroup(): AgeGroup {
     // ignore
   }
   return '4-5';
-}
-
-export function saveDefaultAgeGroup(age: AgeGroup): void {
-  try {
-    localStorage.setItem(DEFAULT_AGE_KEY, age);
-  } catch {
-    // ignore
-  }
 }
 
 /** 清掉历史遗留在浏览器里的密钥/模型配置（一次性迁移清理）。绝不把模型配置再写回 localStorage。 */
@@ -381,6 +378,7 @@ export function saveSavedPlans(plans: SavedClassPlan[]): void {
 export interface WorkspaceBackupPayload {
   version: string;
   exportedAt: string;
+  /** 只读旧数据兼容，不作为运行时输入：仅用于旧备份导出/展示迁移 */
   defaultAgeGroup: AgeGroup;
   archives: ChildArchiveRecord[];
   savedPlans: SavedClassPlan[];

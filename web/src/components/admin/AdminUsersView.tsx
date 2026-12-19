@@ -12,13 +12,15 @@ import {
 import { ModelConfigPanel } from './ModelConfigPanel';
 import { KbAdminPanel } from './KbAdminPanel';
 import { FeedbackAdminPanel } from './FeedbackAdminPanel';
+import { SystemPromptsPanel } from './SystemPromptsPanel';
 
-type DevTab = 'accounts' | 'model' | 'kb' | 'feedback';
+type DevTab = 'accounts' | 'model' | 'kb' | 'prompts' | 'feedback';
 
 const DEV_TABS: Array<{ key: DevTab; label: string }> = [
   { key: 'accounts', label: '账号管理' },
   { key: 'model', label: '模型配置' },
   { key: 'kb', label: '知识库管理' },
+  { key: 'prompts', label: '系统提示词' },
   { key: 'feedback', label: '教师反馈' }
 ];
 
@@ -293,6 +295,14 @@ export const AdminUsersView: React.FC<AdminUsersViewProps> = ({ sidebarOpen, onO
         <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
           <div className="mx-auto max-w-5xl">
             <KbAdminPanel onToast={onToast} />
+          </div>
+        </div>
+      )}
+
+      {tab === 'prompts' && (
+        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
+          <div className="mx-auto max-w-5xl">
+            <SystemPromptsPanel onToast={onToast} />
           </div>
         </div>
       )}

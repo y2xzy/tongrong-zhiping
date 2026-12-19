@@ -107,7 +107,7 @@ const LESSON_SAMPLE_TEXT = `活动名称：小班科学活动《认识红色和�
 export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
   mode,
   sending,
-  initialAgeGroup = '4-5',
+  initialAgeGroup,
   initialChildAlias = '',
   initialScene = '入园问好',
   initialText = '',
@@ -119,7 +119,7 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
   const [showMoreScenes, setShowMoreScenes] = useState(
     MORE_SCENE_OPTIONS.some((option) => option.value === initialScene)
   );
-  const [ageGroup, setAgeGroup] = useState<AgeGroup>(initialAgeGroup);
+  const [ageGroup, setAgeGroup] = useState<AgeGroup | null>(initialAgeGroup ?? null);
   const [childAlias, setChildAlias] = useState(initialChildAlias);
   const [text, setText] = useState(initialText);
   const [selectedNeeds, setSelectedNeeds] = useState<string[]>([]);
@@ -142,7 +142,8 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
   const errorId = useId();
 
   useEffect(() => {
-    setAgeGroup(initialAgeGroup);
+    // 只预填当前会话已确认的 classContext（或旧档案明确带出的年龄）；没有就不默认选中，由老师自己选
+    setAgeGroup(initialAgeGroup ?? null);
     if (initialChildAlias) setChildAlias(initialChildAlias);
     if (initialScene) setScene(initialScene);
     if (initialText) setText(initialText);
@@ -222,6 +223,10 @@ export const AssessmentWizard: React.FC<AssessmentWizardProps> = ({
 
   const handleFinalSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (!ageGroup) {
+      setFormWarning('请先选择班型（小班 / 中班 / 大班），这样给的建议才会贴合班里的孩子。');
+      return;
+    }
     if (!text.trim() && !photoDataUrl) {
       setFormWarning(
         mode === 'observation'

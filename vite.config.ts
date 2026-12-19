@@ -31,7 +31,7 @@ export default defineConfig({
         manualChunks: {
           'vendor-three': ['three'],
           'vendor-charts': ['recharts'],
-          'vendor-docs': ['mammoth', 'qrcode']
+          'vendor-docs': ['mammoth']
         }
       }
     }

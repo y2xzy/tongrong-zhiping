@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getRunsDir } from '../auth/paths';
+import { writeFileAtomic } from '../fs/atomicWrite';
 import type { AssistantRun } from '../../shared/assistant/types';
 
 const RUN_ID_PATTERN = /^run_[0-9a-f]{12}$/;
@@ -49,9 +50,8 @@ function isAssistantRunShape(value: unknown): value is AssistantRun {
 
 async function writeAtomic(file: string, run: AssistantRun): Promise<void> {
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  await fs.promises.writeFile(tmp, JSON.stringify(run, null, 2), 'utf-8');
-  await fs.promises.rename(tmp, file);
+  // 统一走原子写入助手：保留临时文件 + rename 语义，Windows 下 EPERM/EACCES/EBUSY 有限重试并换新临时文件名
+  await writeFileAtomic(file, JSON.stringify(run, null, 2), { encoding: 'utf8' });
 }
 
 export async function create(run: AssistantRun): Promise<void> {

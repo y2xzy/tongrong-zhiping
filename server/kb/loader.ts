@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeFileAtomicSync } from '../fs/atomicWrite';
 import type { AgeGroup, DomainKey, KnowledgeCategory, KnowledgeChunk } from '../../shared/types';
 
 /**
@@ -210,10 +211,9 @@ export function loadCustomCorpus(dataDir: string): KnowledgeChunk[] {
 export function saveCustomCorpus(dataDir: string, entries: KnowledgeChunk[]): void {
   fs.mkdirSync(dataDir, { recursive: true });
   const filePath = path.join(dataDir, KB_CUSTOM_FILE);
-  const tmpPath = `${filePath}.${process.pid}.tmp`;
   const payload = { entries };
-  fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 1), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+  // 保留“先写临时文件再 rename”的语义；Windows 下由助手做有限重试并每次换新临时文件名
+  writeFileAtomicSync(filePath, JSON.stringify(payload, null, 1), { encoding: 'utf8' });
 }
 
 /**

@@ -411,6 +411,7 @@ export interface ClassAskState {
 export interface PendingAssistantTurn {
   text: string;
   intent?: ChatIntent;
+  /** 只读旧数据兼容，不作为运行时输入；待续任务的班型只取当前会话 classContext */
   ageGroup?: AgeGroup;
   sceneHint?: PlayZone;
   childAliasHint?: string;
@@ -420,6 +421,9 @@ export interface PendingAssistantTurn {
 
 export interface ChatSession {
   id: string;
+  /** chat＝普通聊天教研记录；assistant＝融合教研助手独立工作区（不进聊天会话列表） */
+  kind?: 'chat' | 'assistant';
+  /** 只读旧数据兼容，不作为运行时输入：新任务班型只看 classContext，不再写入此字段 */
   ageGroup?: AgeGroup;
   workshopPreview?: boolean;
   activeMessageId?: string;

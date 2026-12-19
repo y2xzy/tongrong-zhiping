@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import mammoth from 'mammoth';
-import type { AgeGroup, ChatIntent } from '@shared/types';
+import type { ChatIntent } from '@shared/types';
 import {
   BookOpen,
   Camera,
@@ -21,8 +21,6 @@ interface ChatComposerProps {
   onChange: (next: string) => void;
   intent: ChatIntent;
   onIntentChange: (next: ChatIntent) => void;
-  ageGroup: AgeGroup;
-  onAgeGroupChange: (next: AgeGroup) => void;
   sending: boolean;
   compact?: boolean;
   onToast?: (msg: string) => void;
@@ -44,8 +42,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onChange,
   intent,
   onIntentChange,
-  ageGroup,
-  onAgeGroupChange,
   sending,
   compact = false,
   onToast,
@@ -167,19 +163,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setPhotoDataUrl(sample.dataUrl);
       setAttachmentName(sample.filename);
       onIntentChange('lesson-optimizer');
-      onAgeGroupChange('3-4');
       onChange(sample.sampleText);
       setOcrStatus({ text: '已填入原教案示例文字，点击右侧发送即可看改法。' });
     } else if (kind === 'meal') {
       onIntentChange('observation-tracker');
-      onAgeGroupChange('3-4');
       onChange(
         '午餐时3岁的糖糖只肯吃白米饭，一看到碗里有带汤汁的青菜就捂住嘴躲开哭闹，自己用普通小勺经常撒饭，急了就把勺子推掉。'
       );
       setOcrStatus({ text: '已填入一条进餐日常观察记录，点发送即可生成支持建议。' });
     } else {
       onIntentChange('observation-tracker');
-      onAgeGroupChange('4-5');
       onChange(
         '早上入园问好时，4岁的陈晨总是低头不敢直视老师的眼睛，叫他名字偶尔轻声回应一下，随后站在门口不动；进建构区能安静把积木排成一长排，同伴靠近拿积木时容易急哭并推人。'
       );
@@ -211,8 +204,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       triggerSend();
     }
   };
-
-  const ageLabel = ageGroup === '3-4' ? '小班' : ageGroup === '5-6' ? '大班' : '中班';
 
   return (
     <div
@@ -287,7 +278,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         aria-label="输入观察记录、原教案或带班疑问"
         placeholder={
           compact
-            ? '继续提问或补充细节，例如：跟爷爷奶奶怎么口头沟通？把材料换成椰壳和瓶盖…'
+            ? '继续提问或补充细节，例如：跟爷爷奶奶怎么口头沟通？把材料换成瓶盖和纸箱…'
             : '不知道从哪里开始？可以粘贴一段今天的游戏观察记录。'
         }
         className="w-full resize-none border-0 bg-transparent px-1 py-1 text-[16px] leading-relaxed text-[#1C2B25] placeholder:text-[#72827B] focus:outline-none"

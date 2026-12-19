@@ -1,4 +1,4 @@
-import type { AgeGroup } from './types';
+import type { AgeGroup, ChatIntent, ChatSession } from './types';
 
 /** 班型确认状态机（小班/中班/大班/其他班/没有），挂在每个会话上，按会话隔离。 */
 export type ClassType = 'small' | 'middle' | 'large' | 'other' | 'none';
@@ -81,6 +81,15 @@ export function isClassContextConfirmed(ctx: ClassContext | null | undefined): b
   return Boolean(ctx && ctx.status === 'confirmed' && ctx.classType);
 }
 
+/**
+ * 新任务唯一允许的年龄段推导入口：只认当前会话已经确认的 classContext。
+ * 未确认、其他班、没有固定班级都返回 null；绝不读取旧 localStorage 的 defaultAgeGroup 或会话兼容字段。
+ */
+export function classContextToAgeGroup(ctx: ClassContext | null | undefined): AgeGroup | null {
+  if (!isClassContextConfirmed(ctx)) return null;
+  return classTypeToAgeGroup(ctx?.classType);
+}
+
 export function describeClassContext(ctx: ClassContext | null | undefined): string {
   if (!ctx || !ctx.classType) return '未设置';
   if (ctx.classType === 'other') {
@@ -161,6 +170,61 @@ export function applyTeacherClassChoice(input: {
     evidence: '教师选择',
     waitingSince: null
   };
+}
+
+const CLASS_NEED_SIGNAL_RE =
+  /观察|记录|评估|分析|教案|备课|活动|上课|课程|教具|3D|图纸|打印|模型|档案|方案|话术|家长|祖辈|支持|引导|策略|游戏|环节|目标|孩子.*(表现|情况|问题)|看一个孩子/i;
+
+const SMALL_TALK_RE =
+  /^(你好|您好|嗨|哈喽|hi|hello|在吗|谢谢|多谢|感谢|再见|拜拜|你是谁|你叫什么|你能做什么|你会什么|老师好|早上好|上午好|下午好|晚上好|早安|晚安|111|\d+)(呀|啊|哦|呢|啦)?[？?！!。.\s~～]*$/i;
+
+/**
+ * 只有当前任务确实需要年龄段信息时才追问班型。
+ * 普通闲聊、短消息（如“111”）、纯问候、与年龄无关的知识问答不触发班型追问；
+ * 即使前端带着旧 intent，也不得对“111”/问候追问。
+ */
+export function taskNeedsClassType(input: {
+  text: string;
+  intent?: ChatIntent;
+  forceAssistant?: boolean;
+}): boolean {
+  const text = input.text.trim();
+  if (!text) return false;
+  if (SMALL_TALK_RE.test(text)) return false;
+  if (text.length < 4) return false;
+  if (input.intent && input.intent !== 'auto') return true;
+  return CLASS_NEED_SIGNAL_RE.test(text);
+}
+
+/**
+ * 新任务是否要发班型追问卡：只看当前会话的 classContext，不读取任何全局 defaultAgeGroup / 旧 ageGroup 字段。
+ */
+export function sessionNeedsClassAsk(
+  session: Pick<ChatSession, 'classContext'> | null | undefined,
+  input: { text: string; intent?: ChatIntent; forceAssistant?: boolean }
+): boolean {
+  if (isClassContextConfirmed(session?.classContext)) return false;
+  return taskNeedsClassType(input);
+}
+
+/**
+ * 教师确认班型后只写入指定会话的 classContext（并收起该会话的追问卡），不触碰其他会话，也不写旧 ageGroup 字段。
+ */
+export function withTeacherClassConfirmed(sessions: ChatSession[], sessionId: string, confirmed: ClassContext): ChatSession[] {
+  const label = describeClassContext(confirmed);
+  return sessions.map((session) => {
+    if (session.id !== sessionId) return session;
+    return {
+      ...session,
+      classContext: confirmed,
+      pendingAssistantTurn: undefined,
+      messages: session.messages.map((msg) =>
+        msg.classAsk && !msg.classAsk.answered
+          ? { ...msg, classAsk: { ...msg.classAsk, answered: true, answerLabel: label, paused: false } }
+          : msg
+      )
+    };
+  });
 }
 
 /** 等待超过 10 分钟无回复 → 转 paused（仅 waiting_for_teacher 且有待续任务时触发）。 */

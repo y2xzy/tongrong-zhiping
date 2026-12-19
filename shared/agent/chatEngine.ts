@@ -25,7 +25,7 @@ import type {
 } from '../types';
 import { repairAndParseJson } from './jsonRepair';
 import { aggressionPattern } from './ageProfiles';
-import { AgentUnavailableError, ModelOutputError, toTeacherFacingMessage } from './errors';
+import { AgentUnavailableError, ModelOutputError, NO_API_KEY_MESSAGE, toTeacherFacingMessage } from './errors';
 import {
   buildLessonStructuredSummary,
   buildObservationStructuredSummary,
@@ -239,7 +239,7 @@ export function detectIntent(
     !(/活动目标|活动过程|建构区|美工区|户外感统|生活过渡|入园|进餐|午睡/.test(coreText) && coreText.length > 40)
   ) {
     if (
-      /改|换|调整|再|委婉|便宜|农村|乡村|海南|爷爷|奶奶|阿公|阿婆|简化|加|缩短|换成|大班|小班|中班|尺寸|大一点|小一点|安抚|怎么办|为什么|解释/.test(
+      /改|换|调整|再|委婉|便宜|农村|乡村|本地|乡土|爷爷|奶奶|阿公|阿婆|简化|加|缩短|换成|大班|小班|中班|尺寸|大一点|小一点|安抚|怎么办|为什么|解释/.test(
         coreText || text
       )
     ) {
@@ -310,11 +310,11 @@ function summarizeFreshReply(output: CanvasArtifact): {
     return {
       replyText,
       followUps: output.needsMoreInfo
-        ? ['加载《认识红色和黄色》+ 推打同伴支持示例']
+        ? []
         : [
             `按这节课出「${mold?.name ?? '配套 3D 玩教具'}」图纸`,
-            '把材料全换成海南农村零成本随手物品',
-            '把导入和讲解时间再改短一些'
+            '把材料换成本地身边随手物品',
+            `把「${output.optimizedSections[0]?.title ?? '导入环节'}」再改短一些`
           ],
       suggestedTitle: `活动：${output.lessonTitle.slice(0, 14)}`,
       suggestedCategory: 'lesson',
@@ -331,11 +331,11 @@ function summarizeFreshReply(output: CanvasArtifact): {
     return {
       replyText,
       followUps: output.needsMoreInfo
-        ? ['加载「入园问好不直视（日常）」观察示例', '加载「小宇建构区（游戏）」观察示例']
+        ? []
         : [
             `给${output.childAlias}配一个「${mold?.name ?? '支持教具'}」`,
             '换成跟爷爷奶奶（阿公阿婆）口头聊的版本',
-            '生成一节适配他的班级融合小活动'
+            `围绕「${output.childAlias}」生成一节班级融合小活动`
           ],
       suggestedTitle: `${output.playZone}：${output.childAlias}`,
       suggestedCategory: sceneCat,
@@ -347,13 +347,15 @@ function summarizeFreshReply(output: CanvasArtifact): {
     ? '已通过国家儿童防误吞安全线（独立件 ≥35mm）'
     : '已标出需放大调整的尺寸提醒';
   const replyText = `欢迎来到「玩教具小工坊」！教具《${output.toyName}》的 3D 图纸与打印说明已准备好（${safetyNote}，PLA 材料约 ¥${output.cadResult.costEstimate.materialCostYuan}）。您可以直接在右侧点「查看图纸」「下载打印说明」或「生成配套活动」。`;
+  const ageLabel =
+    output.ageGroup === '3-4'
+      ? '小班防吞加厚大一点'
+      : output.ageGroup === '5-6'
+        ? '大班合作探索用'
+        : '中班轮流分享用';
   return {
     replyText,
-    followUps: [
-      '生成配套活动方案',
-      '换成小班防吞加厚大一点的尺寸',
-      '暂时没打印机怎么用身边材料替代？'
-    ],
+    followUps: [`生成《${output.toyName}》配套活动方案`, `按${ageLabel}调整尺寸`, '暂时没打印机怎么用身边材料替代？'],
     suggestedTitle: `玩教具：${output.toyName.slice(0, 14)}`,
     suggestedCategory: 'toy'
   };
@@ -535,7 +537,11 @@ async function runRefinementTurn(
     followUps:
       Array.isArray(parsed.followUps) && parsed.followUps.length > 0
         ? parsed.followUps.slice(0, 3)
-        : ['生成配套 3D 玩教具图纸', '导出 Word 带进班里用'],
+        : updated.module === 'toy-3d-studio'
+          ? [`生成《${updated.toyName}》配套活动方案`, '导出 Word 带进班里用']
+          : updated.module === 'lesson-optimizer'
+            ? [`按《${updated.lessonTitle}》出配套 3D 玩教具图纸`, '导出 Word 带进班里用']
+            : [`给${updated.childAlias}配一个支持玩教具`, '导出 Word 带进班里用'],
     structuredBlocks: updated.module !== 'toy-3d-studio' ? updated.structuredSummary : undefined
   };
 }
@@ -584,7 +590,8 @@ async function runContextualFollowUp(
     }
   }
 
-  throw new AgentUnavailableError('还没有配置在线模型密钥，请点右上角「设置」填写 API Key 后再试。');
+  // 教师端不自行填写 API Key：统一复用“请管理员在开发者后台配置”的口径，不保留旧设置入口指引
+  throw new AgentUnavailableError(NO_API_KEY_MESSAGE);
 }
 
 export async function runChatTurn(
@@ -620,7 +627,7 @@ export async function runChatTurn(
       });
       const ageDesc = resolvedAge === '3-4' ? '小班（3–4岁）' : resolvedAge === '5-6' ? '大班（5–6岁）' : '中班（4–5岁）';
 
-      const chatSystemPrompt = `你是“童融智评”——专门陪伴海南乡村普惠性幼儿园一线老师开展学前融合教育的温和教研伙伴（绝不输出医学诊断词，也不是客服机器人）。
+      const chatSystemPrompt = `你是“童融智评”——专门陪伴乡村普惠性幼儿园一线老师开展学前融合教育的温和教研伙伴（绝不输出医学诊断词，也不是客服机器人）。
 【当前老师所在班型参考】${ageDesc}
 【本地指南知识参考】
 ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
@@ -653,11 +660,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
         replyText: cleanReply,
         resolvedModule: 'clarify',
         stages,
-        followUps: [
-          '加载「入园问好不直视（日常）」观察示例',
-          '加载《认识红色和黄色》+ 推打同伴支持示例',
-          '直接看看防误吞 3D 玩教具图纸'
-        ]
+        followUps: []
       };
     } catch (err) {
       if (options.signal?.aborted) throw err;
@@ -699,7 +702,7 @@ ${ragTips.map((k) => `- ${k.title}: ${k.content}`).join('\n')}
       resolvedModule: 'lesson-optimizer',
       artifact: output,
       stages,
-      followUps: ['把材料全换成海南农村零成本随手物品', '导出 Word 带进班里用'],
+      followUps: [`把《${toy.toyName}》的材料换成本地身边随手物品`, '导出 Word 带进班里用'],
       suggestedTitle: `配套活动：${toy.toyName.slice(0, 12)}`,
       suggestedCategory: 'lesson',
       structuredBlocks: (output as LessonOutput).structuredSummary

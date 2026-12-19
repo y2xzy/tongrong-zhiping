@@ -3,6 +3,7 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { hashPassword } from './password';
 import { getDataDir, getUsersFilePath } from './paths';
+import { writeFileAtomicSync } from '../fs/atomicWrite';
 import { isServerModelReady } from '../modelConfig/store';
 import type { UserRole } from './tokens';
 
@@ -61,15 +62,12 @@ export function withUserStoreLock<T>(task: () => T | Promise<T>): Promise<T> {
   return run as Promise<T>;
 }
 
-let tmpCounter = 0;
-
 function writeUsersFile(users: UserRecord[]): void {
   const file = getUsersFilePath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const payload: UsersFile = { version: 1, users };
-  const tmp = `${file}.${process.pid}.${tmpCounter++}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
+  // 原子写入：保留临时文件 + rename，Windows 下 EPERM/EACCES/EBUSY 有限重试，失败达到上限抛出明确错误
+  writeFileAtomicSync(file, JSON.stringify(payload, null, 2), { encoding: 'utf8' });
 }
 
 export function newUserId(): string {

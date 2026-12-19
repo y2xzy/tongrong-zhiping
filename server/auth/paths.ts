@@ -35,6 +35,11 @@ export function getModelConfigFile(): string {
   return path.join(getDataDir(), 'model-config.json');
 }
 
+/** 开发者后台维护的系统提示词（服务端持久化，所有账号的模型调用都读取这里）。 */
+export function getSystemPromptsFile(): string {
+  return path.join(getDataDir(), 'system-prompts.json');
+}
+
 export function getModelConfigAuditFile(): string {
   return path.join(getDataDir(), 'model-config-audit.json');
 }

@@ -5,7 +5,12 @@ import type {
   ThinkingLevel
 } from '@shared/modelConfig';
 
-/** 开发者后台「模型配置」接口客户端（仅开发者可调用；响应里永远没有密钥明文）。 */
+/**
+ * 开发者后台「模型配置」接口客户端（仅开发者可调用）。
+ * API Key 只提交给开发者接口 `/api/admin/model-config`（保存）和 `/api/admin/model-config/probe`（测试连通性），
+ * 由服务端用 AES-256-GCM 加密保存，页面不回显，也不写入浏览器 localStorage、日志、审计或反馈。
+ * 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置；SESSION_SECRET 丢失或变更会导致已保存密钥无法解密。
+ */
 
 export class ModelConfigApiError extends Error {
   status: number;
@@ -38,6 +43,10 @@ async function parse<T>(resp: Response, fallback: string): Promise<T> {
 export interface ModelConfigDraft {
   model?: string;
   baseUrl?: string;
+  /** 仅当开发者在页面输入了新 API Key 时才携带；只提交给开发者接口，留空不提交，不落 localStorage */
+  apiKey?: string;
+  /** true 表示清除后台保存的 API Key，回退服务端环境变量（优先级：后台加密密钥 > 服务端环境变量 > 未配置） */
+  clearApiKey?: boolean;
   temperature?: number;
   timeoutMs?: number;
   maxTokens?: number;

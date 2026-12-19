@@ -274,6 +274,10 @@ export const PlanCard: React.FC<PlanCardProps> = ({
                         <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
                         依据来源
                       </p>
+                      {/* 知识库来源标题按原始资料展示，不悄悄改写；教师端能看懂这是原始出处名称 */}
+                      <p className="mt-1 text-[12px] leading-relaxed text-[#53635C]">
+                        来源标题保留知识库原始资料名称（可能包含原始地域表述），只用于标明出处，不代表本产品限定地域。
+                      </p>
                       {noEvidence ? (
                         <p className="mt-1 break-words text-[12.5px] leading-relaxed text-[#53635C]">
                           知识库没有找到直接依据，内容按老师的观察与经验整理，不敢乱编。

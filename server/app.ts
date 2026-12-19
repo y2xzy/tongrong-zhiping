@@ -17,6 +17,8 @@ import { initKbService } from './kb/search';
 import { createWorkspaceAdminRouter, createWorkspaceRouter } from './workspace/router';
 import { createModelConfigRouter } from './modelConfig/router';
 import { getEffectiveLLMConfig } from './modelConfig/store';
+import { createSystemPromptsRouter } from './systemPrompts/router';
+import { getEffectiveSystemPrompts } from './systemPrompts/store';
 import { createMemoryRouter } from './memory/router';
 import { createFeedbackAdminRouter, createFeedbackRouter } from './feedback/router';
 import { NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
@@ -64,10 +66,11 @@ export function createApp(): express.Express {
   app.use('/api/feedback', createFeedbackRouter());
   app.use('/api/admin/feedback', createFeedbackAdminRouter());
   app.use('/api/admin/model-config', createModelConfigRouter());
+  app.use('/api/admin/system-prompts', createSystemPromptsRouter());
   app.use('/api/admin/workspace', createWorkspaceAdminRouter());
 
   app.post('/api/test-llm', requireAuth, requireDeveloper, async (req: Request, res: Response) => {
-    // 密钥边界：只使用服务端环境变量中的密钥，忽略请求体里的 apiKey
+    // 密钥边界：只使用服务端生效配置（后台加密保存的密钥优先，环境变量兜底），忽略请求体里的 apiKey
     const { apiKey, baseUrl: endpoint, model } = getEffectiveLLMConfig();
     void req;
     const baseUrl = endpoint.replace(/\/+$/, '');
@@ -97,9 +100,9 @@ export function createApp(): express.Express {
         const isQuota = resp.status === 429 || /insufficient_quota|rate.?limit/i.test(txt);
         const isAuth = resp.status === 401 || resp.status === 403;
         const friendlyMessage = isQuota
-          ? '接口额度或频率受限（HTTP 429），请稍后再试或更换密钥。'
+          ? '接口额度或频率受限（HTTP 429），请稍后再试，或在开发者后台「模型配置」更换密钥。'
           : isAuth
-            ? 'API 密钥验证未通过，请核对密钥后重试。'
+            ? 'API 密钥验证未通过，请到开发者后台「模型配置」核对 API Key（密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置）。'
             : `在线模型暂未连通（HTTP ${resp.status}），请检查接口地址与模型名后重试。`;
         res.status(isQuota ? 429 : isAuth ? 401 : 502).json({ ok: false, message: friendlyMessage });
         return;
@@ -216,7 +219,8 @@ export function createApp(): express.Express {
 
     // 模型配置只认服务端生效版本（请求开始时取一次快照）：请求体里的 llmConfig/apiKey 一律忽略。
     const effectiveConfig = getEffectiveLLMConfig();
-    const customPrompts = isDev ? body.customPrompts : undefined;
+    // 系统提示词由开发者后台在服务端统一维护，忽略客户端提交的任何 customPrompts。
+    const customPrompts = getEffectiveSystemPrompts();
     const customKnowledge: KnowledgeEntry[] = isDev && Array.isArray(body.customKnowledge) ? body.customKnowledge : [];
 
     if (!effectiveConfig.apiKey) {
@@ -301,7 +305,8 @@ export function createApp(): express.Express {
 
     // 模型配置只认服务端生效版本（请求开始时取一次快照）：请求体里的 llmConfig/apiKey 一律忽略。
     const effectiveConfig = getEffectiveLLMConfig();
-    const customPrompts = isDev ? body.customPrompts : undefined;
+    // 系统提示词由开发者后台在服务端统一维护，忽略客户端提交的任何 customPrompts。
+    const customPrompts = getEffectiveSystemPrompts();
     const customKnowledge: KnowledgeEntry[] = isDev && Array.isArray(body.customKnowledge) ? body.customKnowledge : [];
 
     if (!effectiveConfig.apiKey) {

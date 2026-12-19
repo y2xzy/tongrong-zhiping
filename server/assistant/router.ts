@@ -6,7 +6,7 @@ import { getAuthUser, requireAuth, type AuthUser } from '../auth/middleware';
 import { isOverDailyQuota, makeOnModelCall } from '../auth/quota';
 import { getEffectiveLLMConfig } from '../modelConfig/store';
 import { mapAgentError } from '../errorMap';
-import { normalizeClassContext } from '../../shared/classContext';
+import { classContextToAgeGroup, normalizeClassContext } from '../../shared/classContext';
 import { runChatTurn } from '../../shared/agent/chatEngine';
 import { MAX_MESSAGE_CHARS } from '../../shared/assistant/limits';
 import { shouldConsiderAssistant } from '../../shared/assistant/trigger';
@@ -149,10 +149,14 @@ export function createAssistantRouter(): Router {
           : undefined;
       const history = sanitizeHistory(body.history);
       const activeArtifact = sanitizeActiveArtifact(body.activeArtifact);
-      const ageGroupHint =
+      const classContext = normalizeClassContext(body.classContext);
+      // 新任务班型以当前会话 classContext 为准：带了 classContext 就只从它推导年龄段；
+      // 仅兼容未带 classContext 的旧单轮请求时才读取 ageGroupHint。
+      const rawAgeGroupHint =
         typeof body.ageGroupHint === 'string' && (AGE_GROUPS as string[]).includes(body.ageGroupHint)
           ? (body.ageGroupHint as AgeGroup)
           : undefined;
+      const ageGroupHint = classContext ? classContextToAgeGroup(classContext) ?? undefined : rawAgeGroupHint;
       const sceneHint =
         typeof body.sceneHint === 'string' && (PLAY_ZONES as string[]).includes(body.sceneHint)
           ? (body.sceneHint as PlayZone)
@@ -162,7 +166,6 @@ export function createAssistantRouter(): Router {
           ? body.childAliasHint.trim().slice(0, 20)
           : undefined;
       const allowCreateCompanionActivity = body.allowCreateCompanionActivity === true;
-      const classContext = normalizeClassContext(body.classContext);
 
       if (quotaExceededResponse(res, user)) return;
       const onModelCall = makeOnModelCall(user);

@@ -5,7 +5,7 @@ import type {
   PlayZone
 } from '../../shared/types';
 import type { AssistantPlan } from '../../shared/assistant/types';
-import { CLASS_TYPE_LABELS, describeClassContext, type ClassContext } from '../../shared/classContext';
+import { CLASS_TYPE_LABELS, classContextToAgeGroup, describeClassContext, type ClassContext } from '../../shared/classContext';
 import { PLANNER_MAX_TOKENS, PLANNER_TIMEOUT_MS } from '../../shared/assistant/limits';
 import { validateAssistantPlan } from '../../shared/assistant/planSchema';
 import { repairAndParseJson } from '../../shared/agent/jsonRepair';
@@ -141,11 +141,13 @@ export function buildPlannerUserPrompt(input: PlanAssistantTurnInput): string {
   const nonStandardClass =
     input.classContext?.status === 'confirmed' &&
     (input.classContext.classType === 'other' || input.classContext.classType === 'none');
-  if (input.ageGroupHint && !nonStandardClass) hints.push(`班型提示：${input.ageGroupHint}`);
+  const confirmedAge = classContextToAgeGroup(input.classContext);
+  // 有当前会话已确认的 classContext 时只认它，不再叠加客户端旧的 ageGroupHint；无 classContext 时才兼容旧单轮提示
+  if (input.ageGroupHint && !nonStandardClass && !confirmedAge) hints.push(`班型提示：${input.ageGroupHint}`);
   if (input.classContext?.classType && input.classContext.status === 'confirmed') {
     const cc = input.classContext;
     const label = describeClassContext(cc);
-    const age = cc.classType === 'other' || cc.classType === 'none' ? '' : `（对应年龄段 ${input.ageGroupHint ?? '按班型对应'}）`;
+    const age = cc.classType === 'other' || cc.classType === 'none' ? '' : `（对应年龄段 ${confirmedAge ?? '按班型对应'}）`;
     const count = cc.classCount ? `；班级数量 ${cc.classCount} 个` : '';
     const kind = cc.classType === 'other' || cc.classType === 'none' ? '；不属于标准小/中/大班，不要硬套小中大班的年龄和做法' : '';
     hints.push(`已确认班型：${label}${age}${count}；来源=${cc.source === 'teacher' ? '教师选择' : '系统识别'}${kind}`);

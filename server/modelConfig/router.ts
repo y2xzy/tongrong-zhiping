@@ -21,7 +21,9 @@ function fail(res: Response, status: number, code: string, message: string): voi
 
 /**
  * /api/admin/model-config —— 开发者后台「模型配置」（全部 requireDeveloper）。
- * 密钥永不出现在任何响应里，只返回 apiKeySet / apiKeyMasked。
+ * API Key 允许开发者在网页录入，只提交给本开发者接口（requireDeveloper）；服务端用 AES-256-GCM 加密保存，页面不回显密钥。
+ * 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置；明文永不出现在响应、审计、日志、反馈、浏览器 localStorage 或 Git 中。
+ * 若 SESSION_SECRET 丢失或变更，后台已保存的密钥将无法解密（按优先级回退环境变量或未配置），需重新填写。
  */
 export function createModelConfigRouter(): Router {
   const router = Router();
@@ -66,7 +68,11 @@ export function createModelConfigRouter(): Router {
         displayName: user.displayName
       });
       res.json({ ok: true, probe });
-    } catch {
+    } catch (err) {
+      if (err instanceof ModelConfigValidationError) {
+        fail(res, 400, 'VALIDATION_ERROR', err.message);
+        return;
+      }
       fail(res, 500, 'INTERNAL_ERROR', '探查失败，请稍后再试。');
     }
   });

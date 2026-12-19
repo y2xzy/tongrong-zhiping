@@ -152,7 +152,10 @@ export async function callChatCompletions(
     if (!resp.ok) {
       const errText = await resp.text().catch(() => '');
       if (resp.status === 401 || resp.status === 403) {
-        throw new AgentUnavailableError('在线模型的密钥验证未通过，请到「设置」核对 API Key 后重试。');
+        // 教师看不到 API Key，也不能自行填写：统一引导管理员在开发者后台核对，不要提示去教师端“设置”
+        throw new AgentUnavailableError(
+          '在线模型的密钥验证未通过。请让管理员在开发者后台「模型配置」核对 API Key（密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置）；若 SESSION_SECRET 丢失或变更，需要重新填写后台密钥。'
+        );
       }
       if (resp.status === 429) {
         throw new AgentUnavailableError('在线模型当前请求较多或额度受限（HTTP 429），请稍后点「重试一次」。');

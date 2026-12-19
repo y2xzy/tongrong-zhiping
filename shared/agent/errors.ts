@@ -31,7 +31,7 @@ export class QuotaExceededError extends Error {
 }
 
 export const NO_API_KEY_MESSAGE =
-  '还没有配置在线模型密钥，请点右上角「设置」填写 API Key 后再试。';
+  '还没有配置在线模型密钥。请先让管理员在开发者后台「模型配置」填写 API Key；后台没有保存时，才会使用服务端环境变量（密钥优先级：后台加密密钥 > 服务端环境变量 > 未配置）。';
 
 export const TIMEOUT_MESSAGE = '在线模型响应超时了，请检查网络后点「重试一次」。';
 

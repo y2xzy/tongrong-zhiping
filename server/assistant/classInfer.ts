@@ -78,6 +78,10 @@ function sanitizeSuggestion(raw: unknown): ClassContextSuggestion | null {
  * 班型识别（模型只负责“提出建议”）：返回 null 表示话里没有班型信息或模型没给出可用结果。
  * 调用失败时退回确定性关键词判断（只识别非常明确的“小班/中班/大班/没有固定班级”等）。
  */
+/**
+ * 从当前会话消息/历史中给出班型建议（只返回 suggestion，不读取也不接受任何全局 defaultAgeGroup 或旧 ageGroup）。
+ * 是否追问、采用哪条建议由前端按当前会话唯一 classContext 状态机决定；其他会话不受影响。
+ */
 export async function inferClassContext(
   input: { message: string; history?: Array<{ role: 'user' | 'assistant'; content: string }> },
   options: InferClassContextOptions

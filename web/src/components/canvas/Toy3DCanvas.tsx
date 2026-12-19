@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { clampToSafeParams, generateToyCAD, getDefaultMoldParams, getSizePresetParams, MOLD_CATALOG, type SizePreset } from '@shared/cad';
-import type { AgeGroup, MoldId, Toy3DOutput, ToyParams } from '@shared/types';
+import type { MoldId, Toy3DOutput, ToyParams } from '@shared/types';
 import {
   AlertTriangle,
   BookOpen,
@@ -21,7 +21,6 @@ import { LayerLinesBadge } from '../common/HainanAccents';
 interface Toy3DCanvasProps {
   toy: Toy3DOutput;
   printerBedMm: number;
-  defaultAgeGroup?: AgeGroup;
   onUpdateToy: (next: Toy3DOutput) => void;
   onGenerateCompanionActivity: (toy: Toy3DOutput) => void;
   onToast: (msg: string) => void;
@@ -63,7 +62,6 @@ const TOY_SHORT_NAME: Record<MoldId, string> = {
 export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
   toy,
   printerBedMm,
-  defaultAgeGroup = '4-5',
   onUpdateToy,
   onGenerateCompanionActivity,
   onToast
@@ -117,7 +115,8 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
     ...toy,
     moldId,
     toyName: catalogItem.name,
-    ageGroup: toy.ageGroup ?? defaultAgeGroup,
+    // 只使用玩教具成果自身的 ageGroup（生成时来自当前会话已确认班型），不再回退全局默认班型
+    ageGroup: toy.ageGroup,
     educationalValue: catalogItem.educationalValue,
     inclusivePlaySteps: catalogItem.inclusivePlaySteps,
     ruralAdaptationTips: catalogItem.ruralAdaptationTips,
@@ -130,7 +129,7 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
       <div className="relative space-y-2.5 border-b border-[rgba(28,43,37,0.08)] pb-5">
         <LayerLinesBadge className="absolute right-0 top-0 h-9 w-28" />
         <div className="text-[13px] font-semibold text-[#367699]">
-          玩教具小工坊 · 8 套专属低成本 3D 融合教具
+          玩教具小工坊 · 按当前活动需求生成的防误吞融合玩教具
         </div>
         <h2 className="font-editorial text-2xl font-bold text-[#1C2B25] pr-24">
           {catalogItem.name}

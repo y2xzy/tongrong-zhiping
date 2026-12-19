@@ -5,6 +5,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import mammoth from 'mammoth';
 import type { KnowledgeCategory, KnowledgeChunk } from '../../shared/types';
 import { getDataDir } from '../auth/paths';
+import { writeFileAtomicSync } from '../fs/atomicWrite';
 import { KB_APPROVED_FILE, KB_CUSTOM_FILE, KB_DATA_FILE, loadBuiltinCorpus, loadCustomCorpus, loadLexicons } from './loader';
 import { getKbService } from './search';
 
@@ -129,9 +130,8 @@ function readJson<T>(filePath: string, fallback: T): T {
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 1), 'utf8');
-  fs.renameSync(tmp, filePath);
+  // 统一走原子写入助手（Windows EPERM/EACCES/EBUSY 有限重试 + 新临时文件名），不直接覆盖目标文件
+  writeFileAtomicSync(filePath, JSON.stringify(data, null, 1), { encoding: 'utf8' });
 }
 
 export interface KbActor {

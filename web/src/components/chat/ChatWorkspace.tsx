@@ -43,6 +43,7 @@ import { PlanCard } from './PlanCard';
 import { ClassAskCard, type ClassAskAnswer } from './ClassAskCard';
 import type { AssistantRunView } from '../../lib/assistantClient';
 import { Sparkles } from 'lucide-react';
+import { ageGroupToClassType, classContextToAgeGroup, type ClassType } from '@shared/classContext';
 
 /** 助手模式顶部的语境摘要（仅白话，不暴露技术字段） */
 export interface AssistantContextSummary {
@@ -52,12 +53,22 @@ export interface AssistantContextSummary {
   pendingItems?: string[];
 }
 
-const ASSISTANT_QUICK_PROMPTS = [
-  '帮我看一个孩子的观察记录，并给出下一步支持建议',
-  '我班原教案不太好用，帮我调整一下活动环节',
-  '想给家长（或祖辈）准备一段沟通话术',
-  '问问我在保教工作中遇到的问题'
-];
+/** 助手空态建议：优先根据当前已知语境动态生成，避免固定模板感 */
+function buildAssistantQuickPrompts(ctx?: AssistantContextSummary): string[] {
+  const prompts: string[] = [];
+  if (ctx?.currentChild) {
+    prompts.push(`继续看看${ctx.currentChild}最近的观察记录，并给出下一步支持建议`);
+  }
+  if (ctx?.recentResult) {
+    prompts.push(`把「${ctx.recentResult}」整理成可以明天带进班的做法`);
+  }
+  if (ctx?.classLabel) {
+    prompts.push(`结合${ctx.classLabel}的情况，准备一段跟祖辈家长沟通的话`);
+  }
+  prompts.push('帮我看一个孩子的观察记录，并给出下一步支持建议');
+  prompts.push('我班原教案不太好用，帮我调整一下活动环节');
+  return Array.from(new Set(prompts)).slice(0, 4);
+}
 
 interface ChatWorkspaceProps {
   session: ChatSession;
@@ -74,8 +85,6 @@ interface ChatWorkspaceProps {
   sending: boolean;
   sendingIntent: ChatIntent;
   liveStages: AgentStageEvent[];
-  defaultAgeGroup: AgeGroup;
-  onChangeDefaultAgeGroup: (age: AgeGroup) => void;
   archiveChildCount: number;
   savedPlansCount: number;
   wizardPrefill?: {
@@ -100,10 +109,11 @@ interface ChatWorkspaceProps {
   /** 教师点某条助手回复的“反馈”，由外层弹脱敏预览与提交 */
   onOpenFeedback?: (sessionId: string, messageId: string) => void;
   onToast: (msg: string) => void;
+  /** 新任务班型只取当前会话 classContext；向导里老师明确选择的班型通过 classChoice 写入当前会话 */
   onSendMessage: (opts: {
     text: string;
     intent: ChatIntent;
-    ageGroup: AgeGroup;
+    classChoice?: ClassType;
     sceneHint?: PlayZone;
     childAliasHint?: string;
     specialNeedsNote?: string;
@@ -203,8 +213,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   sending,
   sendingIntent,
   liveStages,
-  defaultAgeGroup,
-  onChangeDefaultAgeGroup,
   archiveChildCount,
   savedPlansCount,
   wizardPrefill,
@@ -250,11 +258,11 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
   const handleWizardSubmit = (payload: WizardSubmitPayload) => {
     setWizardMode('none');
     onConsumeWizardPrefill?.();
-    onChangeDefaultAgeGroup(payload.ageGroup);
+    const classChoice = ageGroupToClassType(payload.ageGroup);
     onSendMessage({
       text: payload.text,
       intent: payload.mode === 'observation' ? 'observation-tracker' : 'lesson-optimizer',
-      ageGroup: payload.ageGroup,
+      ...(classChoice ? { classChoice } : {}),
       sceneHint: payload.sceneHint,
       childAliasHint: payload.childAliasHint,
       specialNeedsNote: payload.specialNeedsNote,
@@ -281,42 +289,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
   const handleQuickFollowUp = (chipText: string) => {
     if (sending) return;
-    if (chipText.includes('入园问好不直视')) {
-      onSendMessage({
-        text: '每天早上入园跟陈晨打招呼，他从来不敢直视老师的眼睛，只是低着头偶尔轻轻回应一声或者点点头，放完书包就自己站在门口不动。',
-        intent: 'observation-tracker',
-        ageGroup: '4-5',
-        sceneHint: '入园问好',
-        childAliasHint: '陈晨'
-      });
-      return;
-    }
-    if (chipText.includes('小宇建构区')) {
-      onSendMessage({
-        text: '建构区活动时，4岁小宇一个人在角落里反复把小木块和车轮排成一长排，持续15分钟。老师叫他名字两次没抬头，同伴拿走积木时大哭并双手推了对方一下。',
-        intent: 'observation-tracker',
-        ageGroup: '4-5',
-        sceneHint: '建构区',
-        childAliasHint: '小宇'
-      });
-      return;
-    }
-    if (chipText.includes('《认识红色和黄色》')) {
-      onChangeDefaultAgeGroup('3-4');
-      onSendMessage({
-        text: '活动名称：小班科学《认识红色和黄色》\n活动目标：1.认识红色和黄色并大声说出名字；2.按颜色分塑料小纽扣。\n活动准备：小塑料纽扣若干盒（每桌一盒）。\n活动过程：讲解色卡10分钟，要求安静坐好回答；分组自己抓纽扣分类；表扬最快最响的小朋友。',
-        intent: 'lesson-optimizer',
-        ageGroup: '3-4',
-        specialNeedsNote: /推打|攻击|抢夺/.test(chipText) ? '容易推打同伴' : undefined
-      });
-      return;
-    }
-    if (chipText.includes('直接看看防误吞')) {
-      onQuickOpen3D();
-      return;
-    }
-    onSendMessage({ text: chipText, intent: 'auto', ageGroup: defaultAgeGroup });
+    onSendMessage({ text: chipText, intent: 'auto' });
   };
+
+  const assistantQuickPrompts = buildAssistantQuickPrompts(assistantContext);
 
   return (
     <div className="relative flex h-full min-w-0 flex-1 flex-col bg-[#FBF8F2]">
@@ -339,38 +315,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {/* 3-Band Segmented Age Control（助手模式用班型询问卡，不重复显示年龄段） */}
-          {!assistantMode && (
-          <div
-            role="group"
-            aria-label="当前带班年龄段"
-            className="inline-flex rounded-xl border border-[rgba(28,43,37,0.1)] bg-[#F5F1E7] p-0.5"
-          >
-            {(
-              [
-                ['3-4', '小班'],
-                ['4-5', '中班'],
-                ['5-6', '大班']
-              ] as Array<[AgeGroup, string]>
-            ).map(([ag, label]) => {
-              const active = defaultAgeGroup === ag;
-              return (
-                <button
-                  key={ag}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => onChangeDefaultAgeGroup(ag)}
-                  className={`rounded-lg px-2 sm:px-2.5 py-1 text-[12px] sm:text-[12.5px] font-semibold whitespace-nowrap transition-colors ${
-                    active ? 'bg-white text-[#2B6E57] shadow-2xs' : 'text-[#53635C] hover:text-[#1C2B25]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
-          )}
-
           {session.activeArtifact && !hasArtifactOpen && (
             <button
               type="button"
@@ -403,7 +347,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
               助手已知
             </span>
-            <span>当前班型：{assistantContext?.classLabel || '还没确认'}</span>
+            <span>当前班型：{assistantContext?.classLabel || '还没确认（任务需要时再问您）'}</span>
             {assistantContext?.currentChild && <span>当前孩子：{assistantContext.currentChild}</span>}
             {assistantContext?.recentResult && <span>最近成果：{assistantContext.recentResult}</span>}
             {assistantContext?.pendingItems && assistantContext.pendingItems.length > 0 && (
@@ -431,12 +375,12 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               </p>
             </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {ASSISTANT_QUICK_PROMPTS.map((p) => (
+              {assistantQuickPrompts.map((p) => (
                 <button
                   key={p}
                   type="button"
                   disabled={sending}
-                  onClick={() => onSendMessage({ text: p, intent: 'auto', ageGroup: defaultAgeGroup })}
+                  onClick={() => onSendMessage({ text: p, intent: 'auto' })}
                   className="rounded-xl border border-[rgba(28,43,37,0.10)] bg-white px-4 py-3 text-left text-[14px] leading-relaxed text-[#1C2B25] transition-colors hover:border-[#2B6E57]/45 disabled:opacity-50"
                 >
                   {p}
@@ -448,8 +392,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               onChange={setInputText}
               intent={intent}
               onIntentChange={setIntent}
-              ageGroup={defaultAgeGroup}
-              onAgeGroupChange={onChangeDefaultAgeGroup}
               sending={sending}
               onToast={onToast}
               onSubmit={(opts) => {
@@ -458,7 +400,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 onSendMessage({
                   text: opts.text,
                   intent,
-                  ageGroup: defaultAgeGroup,
                   photoDataUrl: opts.photoDataUrl,
                   attachmentName: opts.attachmentName
                 });
@@ -491,7 +432,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
               <AssessmentWizard
                 mode={wizardMode}
                 sending={sending}
-                initialAgeGroup={wizardPrefill?.ageGroup ?? defaultAgeGroup}
+                initialAgeGroup={wizardPrefill?.ageGroup ?? classContextToAgeGroup(session.classContext) ?? undefined}
                 initialChildAlias={wizardPrefill?.childAlias}
                 initialScene={wizardPrefill?.scene}
                 onCancel={() => {
@@ -562,8 +503,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   onChange={setInputText}
                   intent={intent}
                   onIntentChange={setIntent}
-                  ageGroup={defaultAgeGroup}
-                  onAgeGroupChange={onChangeDefaultAgeGroup}
                   sending={sending}
                   onToast={onToast}
                   onSubmit={(opts) => {
@@ -572,7 +511,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                     onSendMessage({
                       text: opts.text,
                       intent,
-                      ageGroup: defaultAgeGroup,
                       photoDataUrl: opts.photoDataUrl,
                       attachmentName: opts.attachmentName
                     });
@@ -944,8 +882,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                 onChange={setInputText}
                 intent={intent}
                 onIntentChange={setIntent}
-                ageGroup={defaultAgeGroup}
-                onAgeGroupChange={onChangeDefaultAgeGroup}
                 sending={sending}
                 onToast={onToast}
                 onSubmit={(opts) => {
@@ -954,7 +890,6 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   onSendMessage({
                     text: opts.text,
                     intent,
-                    ageGroup: defaultAgeGroup,
                     photoDataUrl: opts.photoDataUrl,
                     attachmentName: opts.attachmentName
                   });

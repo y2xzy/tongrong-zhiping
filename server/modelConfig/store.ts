@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import {
   DEFAULT_MODEL_TUNING,
   MODEL_CONFIG_LIMITS,
@@ -10,17 +10,22 @@ import {
   type ModelConfigAuditEntry,
   type ModelConfigProbeResult,
   type ModelConfigPublic,
+  type ModelProbeCapabilities,
   type ThinkingLevel
 } from '../../shared/modelConfig';
 import type { LLMConfig } from '../../shared/types';
 import { resolveLLMConfig } from '../llmConfig';
 import { getDataDir, getModelConfigAuditFile, getModelConfigFile } from '../auth/paths';
+import { writeFileAtomicSync } from '../fs/atomicWrite';
 
 /**
- * 模型配置服务端化（密钥边界：只从服务端环境变量 DEEPSEEK_API_KEY 读取）：
- * - 配置文件：server/data/model-config.json（只存模型名/地址/调优参数，不存密钥）
- * - 审计文件：server/data/model-config-audit.json（只记字段名，不记密钥）
- * - 探查与模型调用一律使用环境变量中的密钥；后台不能录入或覆盖密钥
+ * 模型配置服务端化（密钥边界：允许开发者后台填写 API Key，按既定决策仅加密保存在服务端）：
+ * - 配置文件：server/data/model-config.json（模型/地址/调优参数 + AES-256-GCM 加密后的 apiKeyEncrypted，绝不落明文）
+ * - 审计文件：server/data/model-config-audit.json（只记字段名和探查结果，不记任何密钥内容或片段）
+ * - 生效密钥优先级：后台加密密钥 > 服务端环境变量 > 未配置（DEEPSEEK_API_KEY）
+ * - 加密密钥由服务端环境变量 SESSION_SECRET 派生；SESSION_SECRET 丢失或变更会导致已保存的 API Key 无法解密，此时按优先级回退（环境变量或未配置），需要重新填写后台密钥
+ * - 响应只返回脱敏状态（是否配置/来源/更新时间），不回显密钥、不返回片段
+ * - 密钥明文不得出现在响应、审计、日志、反馈、浏览器 localStorage 或 Git 中
  * - 生效规则：每次模型调用开始时取一次快照；保存后新请求立即用新版本，已开始的请求继续用旧版本快照
  */
 
@@ -35,6 +40,9 @@ export interface StoredModelConfig {
   maxTokens: number;
   thinkingLevel: ThinkingLevel;
   contextLength: number;
+  /** AES-256-GCM 密文（格式 v1:iv.tag.cipher），仅服务端持有；不返回前端、不写审计 */
+  apiKeyEncrypted?: string | null;
+  apiKeyUpdatedAt?: string | null;
 }
 
 export class ModelConfigValidationError extends Error {
@@ -72,6 +80,58 @@ function envBaseline(): StoredModelConfig {
   };
 }
 
+const API_KEY_ENC_PREFIX = 'v1:';
+
+function encryptionKey(): Buffer | null {
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (!secret) return null;
+  return createHash('sha256').update(`trzp-model-config:${secret}`).digest();
+}
+
+function encryptApiKey(plain: string): string {
+  const key = encryptionKey();
+  if (!key) {
+    throw new ModelConfigValidationError(
+      'apiKey',
+      '服务端缺少 SESSION_SECRET，暂时不能保存 API Key。SESSION_SECRET 丢失或变更会导致已保存的 API Key 无法解密，请先在服务端环境变量中恢复原值。'
+    );
+  }
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${API_KEY_ENC_PREFIX}${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
+}
+
+/** 解密失败（如 SESSION_SECRET 丢失或变更）时返回 null，由 resolveApiKey 按优先级回退。 */
+function decryptApiKey(enc: unknown): string | null {
+  if (typeof enc !== 'string' || !enc.startsWith(API_KEY_ENC_PREFIX)) return null;
+  const key = encryptionKey();
+  if (!key) return null;
+  try {
+    const parts = enc.slice(API_KEY_ENC_PREFIX.length).split('.');
+    if (parts.length !== 3) return null;
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    const decipher = createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    return plain || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置；后台密文无法解密时视为未保存后台密钥。 */
+function resolveApiKey(cfg: StoredModelConfig): { apiKey: string; source: 'store' | 'env' | 'none' } {
+  const stored = cfg.apiKeyEncrypted ? decryptApiKey(cfg.apiKeyEncrypted) : null;
+  if (stored) return { apiKey: stored, source: 'store' };
+  const envKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
+  if (envKey) return { apiKey: envKey, source: 'env' };
+  return { apiKey: '', source: 'none' };
+}
+
 function loadState(): StoredModelConfig {
   const dir = getDataDir();
   if (state && loadedDataDir === dir) return state;
@@ -81,17 +141,33 @@ function loadState(): StoredModelConfig {
   try {
     const file = getModelConfigFile();
     if (fs.existsSync(file)) {
-      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<StoredModelConfig>;
-      // 兼容旧文件：即使旧配置里存过 apiKey，也一律忽略（密钥只从环境变量读取）
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+      // 兼容旧文件：只读取已知字段；旧版明文 apiKey 一律忽略、绝不使用也不保留
+      const apiKeyEncrypted =
+        typeof raw.apiKeyEncrypted === 'string' && raw.apiKeyEncrypted.startsWith(API_KEY_ENC_PREFIX)
+          ? raw.apiKeyEncrypted
+          : null;
       state = {
-        ...baseline,
-        ...raw,
         version: typeof raw.version === 'number' && raw.version >= 0 ? raw.version : 0,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
-        updatedBy: raw.updatedBy && typeof raw.updatedBy === 'object' ? raw.updatedBy : null
+        updatedBy:
+          raw.updatedBy && typeof raw.updatedBy === 'object'
+            ? (raw.updatedBy as StoredModelConfig['updatedBy'])
+            : null,
+        model: typeof raw.model === 'string' ? raw.model : baseline.model,
+        baseUrl: typeof raw.baseUrl === 'string' ? raw.baseUrl : baseline.baseUrl,
+        temperature: typeof raw.temperature === 'number' ? raw.temperature : baseline.temperature,
+        timeoutMs: typeof raw.timeoutMs === 'number' ? raw.timeoutMs : baseline.timeoutMs,
+        maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : baseline.maxTokens,
+        thinkingLevel: (THINKING_LEVELS as readonly string[]).includes(String(raw.thinkingLevel))
+          ? (raw.thinkingLevel as ThinkingLevel)
+          : baseline.thinkingLevel,
+        contextLength: (CONTEXT_LENGTH_OPTIONS as readonly number[]).includes(Number(raw.contextLength))
+          ? Number(raw.contextLength)
+          : baseline.contextLength,
+        apiKeyEncrypted,
+        apiKeyUpdatedAt: apiKeyEncrypted && typeof raw.apiKeyUpdatedAt === 'string' ? raw.apiKeyUpdatedAt : null
       };
-      // 旧文件可能带 apiKey 字段：读入后立刻丢弃，内存里也不保留
-      delete (state as unknown as Record<string, unknown>).apiKey;
       snapshots.set(state.version, buildEffective(state));
       return state;
     }
@@ -104,9 +180,7 @@ function loadState(): StoredModelConfig {
 }
 
 function buildEffective(cfg: StoredModelConfig): EffectiveLLMConfig {
-  const env = process.env;
-  // 密钥边界：永远只读服务端环境变量，不读配置文件、不读请求体
-  const apiKey = env.DEEPSEEK_API_KEY?.trim() || '';
+  const { apiKey } = resolveApiKey(cfg);
   return {
     baseUrl: cfg.baseUrl,
     model: cfg.model,
@@ -125,7 +199,6 @@ function persist(cfg: StoredModelConfig): void {
   const dir = path.dirname(getModelConfigFile());
   fs.mkdirSync(dir, { recursive: true });
   const file = getModelConfigFile();
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   // 只落盘已知的非密钥字段（显式重建，杜绝把任何 apiKey 字段带进文件）
   const clean: StoredModelConfig = {
     version: cfg.version,
@@ -137,10 +210,12 @@ function persist(cfg: StoredModelConfig): void {
     timeoutMs: cfg.timeoutMs,
     maxTokens: cfg.maxTokens,
     thinkingLevel: cfg.thinkingLevel,
-    contextLength: cfg.contextLength
+    contextLength: cfg.contextLength,
+    apiKeyEncrypted: cfg.apiKeyEncrypted ?? null,
+    apiKeyUpdatedAt: cfg.apiKeyUpdatedAt ?? null
   };
-  fs.writeFileSync(tmp, JSON.stringify(clean, null, 2), { encoding: 'utf8', mode: 0o600 });
-  fs.renameSync(tmp, file);
+  // 原子写入（含 Windows 瞬时占用重试）；保留 0600 权限
+  writeFileAtomicSync(file, JSON.stringify(clean, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
 function appendAudit(entry: Omit<ModelConfigAuditEntry, 'id'>): void {
@@ -179,6 +254,7 @@ export function getModelConfigAudit(limit = 50): ModelConfigAuditEntry[] {
 export function getPublicModelConfig(): ModelConfigPublic {
   const cfg = loadState();
   const fromStore = fs.existsSync(getModelConfigFile());
+  const keyInfo = resolveApiKey(cfg);
   return {
     version: cfg.version,
     updatedAt: cfg.updatedAt || null,
@@ -186,6 +262,9 @@ export function getPublicModelConfig(): ModelConfigPublic {
     model: cfg.model,
     baseUrl: cfg.baseUrl,
     apiKeyFromEnv: Boolean(process.env.DEEPSEEK_API_KEY?.trim()),
+    apiKeyConfigured: Boolean(keyInfo.apiKey),
+    apiKeySource: keyInfo.source,
+    apiKeyUpdatedAt: keyInfo.source === 'store' ? cfg.apiKeyUpdatedAt ?? null : null,
     temperature: cfg.temperature,
     timeoutMs: cfg.timeoutMs,
     maxTokens: cfg.maxTokens,
@@ -212,12 +291,26 @@ export function isServerModelReady(): boolean {
 export interface SaveModelConfigInput {
   model?: unknown;
   baseUrl?: unknown;
+  /** 填写非空值表示新增/更新后台加密保存的 API Key；留空/省略表示保持不变（环境变量继续兜底） */
   apiKey?: unknown;
+  /** true 表示清除后台保存的 API Key，改用服务端环境变量 */
+  clearApiKey?: unknown;
   temperature?: unknown;
   timeoutMs?: unknown;
   maxTokens?: unknown;
   thinkingLevel?: unknown;
   contextLength?: unknown;
+}
+
+function validateApiKey(v: unknown): string {
+  if (typeof v !== 'string') {
+    throw new ModelConfigValidationError('apiKey', 'API Key 必须是文本。');
+  }
+  const key = v.trim();
+  if (key.length < 8 || key.length > MODEL_CONFIG_LIMITS.apiKeyMaxLen || !/^[\x21-\x7e]+$/.test(key)) {
+    throw new ModelConfigValidationError('apiKey', `API Key 格式不正确（8–${MODEL_CONFIG_LIMITS.apiKeyMaxLen} 位可见字符，不能包含空格或换行）。`);
+  }
+  return key;
 }
 
 function validateString(v: unknown, field: string, label: string, min: number, max: number): string {
@@ -234,7 +327,7 @@ function validateNumber(v: unknown, field: string, label: string, min: number, m
   return v;
 }
 
-/** 校验并保存配置，版本号 +1，返回新的脱敏配置。apiKey 传空字符串表示沿用原密钥。 */
+/** 校验并保存配置，版本号 +1，返回新的脱敏配置。apiKey 留空沿用当前密钥；clearApiKey=true 清除后台密钥。 */
 export function saveModelConfig(
   input: SaveModelConfigInput,
   actor: { id: string; username: string; displayName: string }
@@ -262,9 +355,20 @@ export function saveModelConfig(
     }
     next.baseUrl = baseUrl;
   }
-  // 密钥边界：不接受后台录入或覆盖密钥
-  if (input.apiKey !== undefined && input.apiKey !== null && input.apiKey !== '') {
-    throw new ModelConfigValidationError('apiKey', '模型密钥只从服务端环境变量读取，后台不能填写或修改密钥。');
+  // API Key：允许开发者在后台填写，仅加密保存在服务端；留空保持当前密钥不变
+  let apiKeyChanged = false;
+  if (input.clearApiKey === true) {
+    if (next.apiKeyEncrypted) {
+      next.apiKeyEncrypted = null;
+      next.apiKeyUpdatedAt = null;
+      apiKeyChanged = true;
+    }
+  } else if (input.apiKey !== undefined && input.apiKey !== null && input.apiKey !== '') {
+    const plainKey = validateApiKey(input.apiKey);
+    const encrypted = encryptApiKey(plainKey);
+    next.apiKeyEncrypted = encrypted;
+    next.apiKeyUpdatedAt = new Date().toISOString();
+    apiKeyChanged = true;
   }
   if (input.temperature !== undefined) {
     next.temperature = validateNumber(input.temperature, 'temperature', '温度', MODEL_CONFIG_LIMITS.temperatureMin, MODEL_CONFIG_LIMITS.temperatureMax);
@@ -297,7 +401,10 @@ export function saveModelConfig(
     'thinkingLevel',
     'contextLength'
   ];
-  const changedFields = fields.filter((f) => next[f] !== current[f]);
+  const changedFields: string[] = fields
+    .filter((f) => next[f] !== current[f])
+    .map((f) => String(f));
+  if (apiKeyChanged) changedFields.push('apiKey');
   if (changedFields.length === 0) {
     return getPublicModelConfig();
   }
@@ -319,7 +426,7 @@ export function saveModelConfig(
     byUsername: actor.username,
     action: 'save',
     version: next.version,
-    changedFields: changedFields.map((f) => String(f))
+    changedFields
   });
   return getPublicModelConfig();
 }
@@ -336,8 +443,15 @@ export async function probeModelConfig(
   const cfg = loadState();
   const model = typeof draft.model === 'string' && draft.model.trim() ? draft.model.trim().slice(0, 100) : cfg.model;
   const baseUrl = (typeof draft.baseUrl === 'string' && draft.baseUrl.trim() ? draft.baseUrl.trim() : cfg.baseUrl).replace(/\/+$/, '');
-  // 探查也只使用服务端环境变量中的密钥（忽略请求体里的任何 apiKey）
-  const apiKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
+  // 探查优先使用草稿里待保存的 API Key；没有填写时用后台已保存的密钥，再用环境变量兜底
+  let apiKey: string;
+  if (typeof draft.apiKey === 'string' && draft.apiKey.trim().length > 0) {
+    apiKey = validateApiKey(draft.apiKey);
+  } else if (draft.clearApiKey === true) {
+    apiKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
+  } else {
+    apiKey = resolveApiKey(cfg).apiKey;
+  }
   const timeoutMs = Math.min(
     Math.max(typeof draft.timeoutMs === 'number' && Number.isFinite(draft.timeoutMs) ? draft.timeoutMs : cfg.timeoutMs, 1000),
     20000
@@ -346,7 +460,16 @@ export async function probeModelConfig(
   const started = Date.now();
   let result: ModelConfigProbeResult;
   if (!apiKey) {
-    result = { ok: false, connectivity: 'failed', auth: 'unknown', model, latencyMs: 0, message: '服务端尚未配置模型密钥（环境变量 DEEPSEEK_API_KEY）。' };
+    result = {
+      ok: false,
+      connectivity: 'failed',
+      auth: 'unknown',
+      model,
+      latencyMs: 0,
+      message:
+        '尚未配置模型密钥。密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置。请先在开发者后台「模型配置」填写 API Key；后台没有保存时，才会使用服务端环境变量 DEEPSEEK_API_KEY。若 SESSION_SECRET 丢失或变更，后台已保存的密钥将无法解密，需要重新填写。',
+      ...unverifiedCapabilities()
+    };
   } else {
     const fetchImpl = opts?.fetchImpl ?? fetch;
     try {
@@ -358,21 +481,70 @@ export async function probeModelConfig(
       });
       const latencyMs = Date.now() - started;
       if (resp.ok) {
-        result = { ok: true, connectivity: 'ok', auth: 'ok', model, latencyMs, message: `连接成功（${latencyMs} 毫秒）` };
+        const capabilities = await discoverCapabilities(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+        result = {
+          ok: true,
+          connectivity: 'ok',
+          auth: 'ok',
+          model,
+          latencyMs,
+          message: `连接成功（${latencyMs} 毫秒）。${capabilities.note}`,
+          ...capabilities
+        };
       } else if (resp.status === 401 || resp.status === 403) {
-        result = { ok: false, connectivity: 'ok', auth: 'failed', model, latencyMs, message: `密钥无效或没有权限（HTTP ${resp.status}）` };
+        result = {
+          ok: false,
+          connectivity: 'ok',
+          auth: 'failed',
+          model,
+          latencyMs,
+          message: `密钥无效或没有权限（HTTP ${resp.status}）`,
+          ...unverifiedCapabilities()
+        };
       } else if (resp.status === 404) {
-        result = { ok: false, connectivity: 'ok', auth: 'ok', model, latencyMs, message: `接口地址或模型名称不对（HTTP 404）` };
+        result = {
+          ok: false,
+          connectivity: 'ok',
+          auth: 'ok',
+          model,
+          latencyMs,
+          message: `接口地址或模型名称不对（HTTP 404）`,
+          ...unverifiedCapabilities()
+        };
       } else if (resp.status === 429) {
-        result = { ok: false, connectivity: 'ok', auth: 'ok', model, latencyMs, message: '服务可达，但当前触发限流（HTTP 429）' };
+        result = {
+          ok: false,
+          connectivity: 'ok',
+          auth: 'ok',
+          model,
+          latencyMs,
+          message: '服务可达，但当前触发限流（HTTP 429）',
+          ...unverifiedCapabilities()
+        };
       } else {
-        result = { ok: false, connectivity: 'failed', auth: 'unknown', model, latencyMs, message: `服务返回异常（HTTP ${resp.status}）` };
+        result = {
+          ok: false,
+          connectivity: 'failed',
+          auth: 'unknown',
+          model,
+          latencyMs,
+          message: `服务返回异常（HTTP ${resp.status}）`,
+          ...unverifiedCapabilities()
+        };
       }
     } catch (err) {
       const latencyMs = Date.now() - started;
       const name = err instanceof Error ? err.name : '';
       const message = name === 'TimeoutError' || name === 'AbortError' ? '连接超时，请检查网络或接口地址' : '连接失败，请检查接口地址或网络';
-      result = { ok: false, connectivity: 'failed', auth: 'unknown', model, latencyMs, message };
+      result = {
+        ok: false,
+        connectivity: 'failed',
+        auth: 'unknown',
+        model,
+        latencyMs,
+        message,
+        ...unverifiedCapabilities()
+      };
     }
   }
 
@@ -386,6 +558,84 @@ export async function probeModelConfig(
     probeResult: result
   });
   return result;
+}
+
+const UNVERIFIED_CAPABILITIES: ModelProbeCapabilities = {
+  supportedThinkingLevels: [],
+  supportedContextLengths: [],
+  source: 'unverified',
+  note: '供应商接口未返回模型能力元数据，无法确认实际支持的思考强度与上下文长度档位（不凭空声称支持范围，当前仅按后台配置档位生效）。'
+};
+
+function unverifiedCapabilities(): ModelProbeCapabilities {
+  return {
+    ...UNVERIFIED_CAPABILITIES,
+    supportedThinkingLevels: [...UNVERIFIED_CAPABILITIES.supportedThinkingLevels],
+    supportedContextLengths: [...UNVERIFIED_CAPABILITIES.supportedContextLengths]
+  };
+}
+
+/** 从供应商 /models 元数据中保守读取能力；读不到就返回未确认，不猜测。 */
+async function discoverCapabilities(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<ModelProbeCapabilities> {
+  try {
+    const resp = await fetchImpl(`${baseUrl}/models`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(Math.min(timeoutMs, 8000))
+    });
+    if (!resp.ok) return unverifiedCapabilities();
+    const json = (await resp.json()) as unknown;
+    const root = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
+    const list = Array.isArray(root.data) ? root.data : Array.isArray(json) ? (json as unknown[]) : [];
+    const items = list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
+    const meta = items.find((item) => item.id === model) ?? items[0] ?? root;
+    if (!meta || typeof meta !== 'object') return unverifiedCapabilities();
+
+    const thinkingRaw =
+      meta.supported_thinking_levels ?? meta.thinking_levels ?? meta.reasoning_effort_levels ?? meta.thinkingLevels;
+    const rawThinking = Array.isArray(thinkingRaw) ? thinkingRaw : typeof thinkingRaw === 'string' ? [thinkingRaw] : [];
+    const supportedThinkingLevels = THINKING_LEVELS.filter((lv) =>
+      rawThinking.some((v) => typeof v === 'string' && v.toLowerCase() === lv)
+    );
+
+    const contextListRaw =
+      meta.supported_context_lengths ?? meta.context_lengths ?? meta.contextLengths ?? meta.context_length_options;
+    let supportedContextLengths: number[] = [];
+    if (Array.isArray(contextListRaw)) {
+      supportedContextLengths = CONTEXT_LENGTH_OPTIONS.filter((len) =>
+        contextListRaw.some((v) => Number(v) === len)
+      );
+    } else {
+      const contextNumRaw =
+        meta.context_length ?? meta.context_window ?? meta.max_context_length ?? meta.max_model_len ?? meta.contextLength;
+      const contextNum = typeof contextNumRaw === 'number' ? contextNumRaw : Number(contextNumRaw);
+      if (Number.isFinite(contextNum) && contextNum > 0) {
+        // 元数据只给出一个上限时，只列出不超过该上限的后台可选档位
+        supportedContextLengths = CONTEXT_LENGTH_OPTIONS.filter((len) => len <= contextNum);
+      }
+    }
+
+    if (supportedThinkingLevels.length === 0 && supportedContextLengths.length === 0) {
+      return unverifiedCapabilities();
+    }
+    const parts: string[] = [];
+    if (supportedThinkingLevels.length > 0) parts.push(`已确认支持 ${supportedThinkingLevels.join(' / ')} 思考强度`);
+    if (supportedContextLengths.length > 0) parts.push(`已确认支持 ${supportedContextLengths.map((n) => `${n / 1000}K`).join(' / ')} 上下文`);
+    return {
+      supportedThinkingLevels,
+      supportedContextLengths,
+      source: 'provider_metadata',
+      note: `${parts.join('；')}（来自供应商模型元数据）。`
+    };
+  } catch {
+    return unverifiedCapabilities();
+  }
 }
 
 /** 供调用方类型兼容：取一个不含任何密钥的占位 LLMConfig（前端已不再保存密钥）。 */

@@ -17,6 +17,7 @@ describe('Local Hybrid RAG Retriever', () => {
   });
 
   it('immediately retrieves newly uploaded custom knowledge documents', () => {
+    // 测试数据（fixture）：仅用于验证自定义知识上传/检索，不代表产品文案或地域限定
     const uploaded = parseUploadedKnowledgeFile(
       'qiongtai_rural_guide.md',
       '## 海南乡村普惠园过渡角细则\n在椰壳沙锤信号响起后，引导触觉敏感幼儿到安静竹垫角休息2分钟，再拿视觉滑块板交接。'

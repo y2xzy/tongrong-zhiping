@@ -375,6 +375,9 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
         {evidenceOpen && (
           <div className="border-t border-[rgba(28,43,37,0.08)] px-5 py-4 space-y-3 text-[13.5px] text-[#53635C]">
             <p className="rounded-xl bg-[#F5F1E7] p-3 text-[#1C2B25]">{lesson.disclaimer}</p>
+            <p className="text-[12.5px] leading-5 text-[#53635C]">
+              来源标题保留知识库原始资料名称（可能包含原始地域表述），仅作出处标注，不代表本产品限定地域；不会悄悄改写原始来源。
+            </p>
             <div className="space-y-2">
               {lesson.ragCitations.map((c) => (
                 <div key={c.id} className="rounded-xl border border-[rgba(28,43,37,0.07)] p-3">
