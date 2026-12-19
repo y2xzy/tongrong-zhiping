@@ -67,8 +67,11 @@ export function generateToyCAD(
   requestedParams: ToyParams,
   bedSizeMm = 200
 ): CADGenerationResult {
-  const params = clampToBed(requestedParams, bedSizeMm);
-  const safety = evaluateToySafety(moldId, params, bedSizeMm);
+  // 先在“热床限幅后的请求参数”上做安全判定（完整暴露不合格输入），
+  // 再把同一份 clampToSafeParams 结果同时交给网格、SCAD 和工程图，保证三者参数完全一致。
+  const checkedParams = clampToBed(requestedParams, bedSizeMm);
+  const params = clampToSafeParams(moldId, requestedParams, bedSizeMm);
+  const safety = evaluateToySafety(moldId, checkedParams, bedSizeMm);
   const mesh = generateMeshData(moldId, params);
   const stlText = meshToAsciiSTL(`TongRong_${moldId}`, mesh.triangles);
   const scadText = generateOpenSCAD(moldId, params);

@@ -187,13 +187,85 @@ function inferObsTags(text: string): string[] {
   return hits.slice(0, 4);
 }
 
+export type PendingNewTask = {
+  module: 'lesson-optimizer' | 'observation-tracker';
+  mentionedAlias?: string;
+  mentionedClass?: string;
+  artifactAlias?: string;
+  artifactClass?: string;
+};
+
 export type ResolvedAction =
   | { kind: 'run-fresh'; module: 'lesson-optimizer' | 'observation-tracker' | 'toy-3d-studio' }
   | { kind: 'handoff-toy' }
   | { kind: 'handoff-companion-lesson' }
   | { kind: 'contextual-follow-up' }
   | { kind: 'refine-artifact' }
-  | { kind: 'clarify' };
+  | { kind: 'clarify'; pendingNewTask?: PendingNewTask };
+
+const LESSON_STRUCTURE_CHECKS: RegExp[] = [
+  /(?:活动目标|教学目标)/,
+  /(?:活动准备|教学准备|材料准备)/,
+  /(?:活动过程|教学过程|活动环节)/,
+  /(?:活动延伸|延伸活动)/,
+  /(?:导入|活动导入|导入环节)/,
+  /(?:活动重难点|教学重难点|活动名称|活动反思)/
+];
+
+function countLessonStructure(text: string): number {
+  return LESSON_STRUCTURE_CHECKS.filter((pattern) => pattern.test(text)).length;
+}
+
+const LESSON_SIGNAL_RE = /教案|活动目标|活动准备|活动过程|备课|教学设计|科学活动|体育游戏|语言活动|导入|集体教学/;
+const TOY_SIGNAL_RE = /3d|stl|教具|图纸|打印|模型|配对板|沟通卡座|插柱|日程板|嵌板|握柄|呼吸板|迷宫|等待盘/i;
+const EXPLICIT_OBS_ASSESSMENT_RE = /观察评估|分析这段观察|评估这段观察|分析以下观察|评估以下观察|分析这份观察/;
+
+// 画布微调必须同时有明确的修改动词和对象词；不再用单字“改/换/再/加”或“安抚/怎么办/为什么/解释”兜底。
+const CANVAS_REFINE_VERB_RE = /(?:修改|调整|微调|改一下|改成|改为|改得|改短|改长|改小|改大|换成|补充|重写|重新生成|重新做|缩短|简化|加厚|重做|换掉|删减|加上|加上去|增加|去掉|替换|降低|提高)/;
+const CANVAS_REFINE_OBJECT_RE = /(?:教案|画布|方案|这条建议|建议|目标|环节|话术|尺寸|参数|材料|设置|活动目标|活动准备|活动过程)/;
+
+function hasCanvasRefineIntent(text: string): boolean {
+  return CANVAS_REFINE_VERB_RE.test(text) && CANVAS_REFINE_OBJECT_RE.test(text);
+}
+
+const AGE_GROUP_CLASS_LABEL: Record<AgeGroup, string> = {
+  '2-3': '托班',
+  '3-4': '小班',
+  '4-5': '中班',
+  '5-6': '大班'
+};
+
+function detectClassMention(text: string): { label: string; ageGroup: AgeGroup } | undefined {
+  const match = text.match(/托班|小班|中班|大班/);
+  if (!match) return undefined;
+  const label = match[0];
+  const ageGroup: AgeGroup = label === '托班' ? '2-3' : label === '小班' ? '3-4' : label === '中班' ? '4-5' : '5-6';
+  return { label, ageGroup };
+}
+
+function detectCanvasMismatch(text: string, artifact: CanvasArtifact): PendingNewTask | undefined {
+  const inferredAlias = inferChildAlias(text);
+  const mentionedAlias = inferredAlias !== '该幼儿' ? inferredAlias : undefined;
+  const artifactAlias =
+    artifact.module === 'observation-tracker' && artifact.childAlias && artifact.childAlias !== '该幼儿'
+      ? artifact.childAlias
+      : undefined;
+  const mentionedClass = detectClassMention(text);
+  const artifactClass = artifact.ageGroup ? AGE_GROUP_CLASS_LABEL[artifact.ageGroup] : undefined;
+  const aliasMismatch = Boolean(mentionedAlias && artifactAlias && mentionedAlias !== artifactAlias);
+  const classMismatch = Boolean(mentionedClass && artifact.ageGroup && mentionedClass.ageGroup !== artifact.ageGroup);
+  if (!aliasMismatch && !classMismatch) return undefined;
+
+  const pendingModule: PendingNewTask['module'] =
+    countLessonStructure(text) >= 2 || /教案|教学设计|备课/.test(text) ? 'lesson-optimizer' : 'observation-tracker';
+  return {
+    module: pendingModule,
+    mentionedAlias,
+    mentionedClass: mentionedClass?.label,
+    artifactAlias,
+    artifactClass
+  };
+}
 
 export function detectIntent(
   message: string,
@@ -221,12 +293,20 @@ export function detectIntent(
     if (/活动目标[：:]|活动过程[：:]|新教案[：:]/.test(coreText)) {
       return { kind: 'run-fresh', module: 'lesson-optimizer' };
     }
-    const edit = /改成|改为|修改|调整(?:画布|方案|参数|尺寸|教案)|重写|重新生成|重新做|改画布|改教案|改方案|换成|缩短|简化|加厚/.test(coreText);
+
+    // 画布打开时，若消息里的幼儿化名或班级与当前画布不一致：不当作微调，按新任务先向教师确认。
+    const mismatch = detectCanvasMismatch(coreText, activeArtifact);
+    if (mismatch) {
+      return { kind: 'clarify', pendingNewTask: mismatch };
+    }
+
     const generate = /(?:生成|设计|制作|帮我出).*(?:活动|教案|方案|教具|图纸)/.test(coreText);
-    if (!edit && !generate && /怎么|如何|为什么|能否|可以吗|安抚话术|现场.*句|当场.*说|[？?]$/.test(coreText)) {
+    const refine = hasCanvasRefineIntent(coreText);
+    const asksQuestion = /怎么|如何|为什么|能否|可以吗|怎么办|好不好|怎样|安抚话术|现场.*句|当场.*说|[？?]$/.test(coreText);
+    if ((!refine || asksQuestion) && !generate && asksQuestion) {
       return { kind: 'contextual-follow-up' };
     }
-    if (edit && /画布|方案|参数|尺寸|话术|重新生成/.test(coreText)) return { kind: 'refine-artifact' };
+    if (refine && !asksQuestion) return { kind: 'refine-artifact' };
   }
 
   if (
@@ -255,57 +335,62 @@ export function detectIntent(
     return { kind: 'run-fresh', module: 'lesson-optimizer' };
   }
 
-  if (
-    activeArtifact &&
-    preferredIntent === 'auto' &&
-    text.length < 180 &&
-    !(/活动目标|活动过程|建构区|美工区|户外感统|生活过渡|入园|进餐|午睡/.test(coreText) && coreText.length > 40)
-  ) {
-    if (
-      /改|换|调整|再|委婉|便宜|农村|乡村|本地|乡土|爷爷|奶奶|阿公|阿婆|简化|加|缩短|换成|大班|小班|中班|尺寸|大一点|小一点|安抚|怎么办|为什么|解释/.test(
-        coreText || text
-      )
-    ) {
-      return { kind: 'refine-artifact' };
-    }
-  }
-
   if (preferredIntent !== 'auto') {
     return { kind: 'run-fresh', module: preferredIntent };
   }
 
   const body = coreText || text;
-  const lessonSignals = /教案|活动目标|活动准备|活动过程|备课|教学设计|科学活动|体育游戏|语言活动|导入|集体教学/.test(
-    body
-  );
-  const toySignals = /3d|stl|教具|图纸|打印|模型|配对板|沟通卡座|插柱|日程板|嵌板|握柄|呼吸板|迷宫|等待盘/i.test(
-    body
-  );
+  const lessonStructureCount = countLessonStructure(body);
+  const lessonSignals = LESSON_SIGNAL_RE.test(body);
+  const toySignals = TOY_SIGNAL_RE.test(body);
+  const explicitObsAssessment =
+    EXPLICIT_OBS_ASSESSMENT_RE.test(body) &&
+    !/(?:什么是|如何|怎么|怎样|什么意思|有什么区别|请说明|请解释).{0,10}(?:观察评估|分析这段观察|评估这段观察|分析这份观察)/.test(body);
 
-  // Pure consultation / question without concrete narrative incident should go to free chat Q&A (`clarify`)
+  // 具体行为叙述：要有明确的动作/事件，不把“幼儿/孩子/家长/小朋友”单独当观察信号，也不把“今天天气”当观察。
+  const behaviorAction = /(?:推了|推人|打了|打人|抓伤|咬了|踢了|大哭|哭了|哭闹|尖叫|捂住耳朵|排成一长排|排成一排|排列|反复|不敢直视|不直视|挑食|拒食|只吃|撒饭|含饭|抢玩具|发脾气|急了|不肯|不愿|不回头|不回应|没有抬头|不抬头|自己吃|吃完|握笔|戳破纸|撕本|撕纸|搭积木|扔玩具|摔东西|午睡不睡|入睡困难|洗手玩水|乱跑|坐不住|走神|躲|害怕|主动|模仿|跟随|打招呼|回应|持续|分钟)/.test(body);
+  const timeReference = /(?:今天|昨天|刚才|早上|上午|中午|下午|每天|这几天)/.test(body);
+  const subjectReference = /(?:幼儿|孩子|家长|小朋友|老师|他|她|[小阿大][\u4e00-\u9fa5])/.test(body);
+  const concreteBehaviorNarrative =
+    behaviorAction ||
+    (timeReference &&
+      subjectReference &&
+      /(?:哭|笑|说|跑|跳|坐|吃|睡|玩|画|搭|抢|推|打|咬|踢|叫|看|听|站|走)/.test(body));
+
+  const behaviorDescriptionWord = /(?:推|打|咬|踢|抓|哭|笑|说|讲|回答|开口|坐|站|跑|跳|吃|喝|睡|起床|穿|脱|洗手|如厕|玩|搭|画|剪|撕|握|抓握|敲|拍|排队|抢|躲|看|听|叫|回应|抬头|直视|眼神|情绪|发脾气|急|不肯|不愿|不回头|不回应|挑食|撒饭|含饭|持续|分钟|今天|昨天|刚才|早上|上午|下午|每天|反复|排列|排成|自己吃|吃完|入园|进餐|午睡)/;
+  const subjectBehaviorSignal = /(?:幼儿|孩子|家长|小朋友)/.test(body) && behaviorDescriptionWord.test(body);
+  const otherObsSignals = /(?:入园|进餐|午睡|直视|眼神|哭|推人|抢玩具|建构区|角色区|美工区|感统|排队|捂耳|自闭|孤独症|多动|说话慢|坐不住)/.test(body);
+  const obsSignals =
+    explicitObsAssessment ||
+    concreteBehaviorNarrative ||
+    subjectBehaviorSignal ||
+    otherObsSignals ||
+    /观察/.test(body);
+
+  // 咨询说明类问题：覆盖“如何/怎么/怎样/什么是/请说明/请解释/请用几句话/应该记录哪些”，
+  // 没有具体行为叙述时走自由问答；明确描述某次具体行为或明确说“观察评估/分析这段观察”才走观察。
   const isConsultationQuestion =
-    /[？?]$/.test(body) ||
-    /(该从哪|怎么观察|怎么引导|怎么沟通|怎么处理|怎么分辨|要注意什么|先做什么|如何开始|为什么|好不好|可以吗|怎么办)/.test(
-      body
-    );
-  const hasConcreteIncidentNarrative =
-    /(今天|昨天|刚才|早上|上午|中午|下午|每天|这几天|持续|分钟|推了|打了|大哭|尖叫|捂住耳朵|排成一长排|不敢直视|不直视|挑食|只吃|撒饭|观察对象|幼儿姓名)/.test(
-      body
-    );
+    /[？?]/.test(body) ||
+    /(?:如何|怎么|怎样|什么是|什么意思|有什么区别|请说明|请解释|请用.{0,8}句话|应该记录哪些|哪些客观事实|该从哪|怎么观察|怎么引导|怎么沟通|怎么处理|怎么分辨|要注意什么|先做什么|如何开始|为什么|好不好|可以吗|怎么办)/.test(body);
+  const isLessonActionRequest =
+    /(?:帮我|请帮我|看看|这份|这篇|这个教案|本节课|调整|修改|优化|改成|完善|重新设计|批改|分析).*(?:教案|活动目标|活动过程|活动|教材)/.test(body) ||
+    /(?:教案|活动目标|活动过程|活动准备).*(?:怎么调整|如何调整|怎么优化|如何优化|怎么修改|如何修改|帮我)/.test(body);
 
-  if (isConsultationQuestion && !lessonSignals && !toySignals && !hasConcreteIncidentNarrative && body.length < 95) {
+  if (isConsultationQuestion && !isLessonActionRequest && !lessonStructureCount && !concreteBehaviorNarrative && !explicitObsAssessment && !toySignals) {
     return { kind: 'clarify' };
   }
 
-  const obsSignals = /观察|幼儿|孩子|小朋友|入园|进餐|午睡|直视|眼神|哭|推人|抢玩具|建构区|角色区|美工区|感统|排队|捂耳|家长|自闭|孤独症|多动|说话慢|坐不住/.test(
-    body
-  );
+  // 教案结构（活动目标/活动准备/活动过程/活动延伸/导入等出现两项及以上）优先走教案优化，
+  // 即使完整教案里出现“幼儿/孩子/家长”和观察词也不抢走教案任务。
+  if (lessonStructureCount >= 2) {
+    return { kind: 'run-fresh', module: 'lesson-optimizer' };
+  }
 
   const greetingOnly =
     !coreText ||
-    /^(你是谁|你叫什么|你能做什么|你会什么|你可以干嘛|怎么用|帮帮我|谢谢|多谢|再见)[？?！!。]*$/.test(body);
+    /^(你是谁|你叫什么|你能做什么|你会什么|你可以干嘛|怎么用|帮帮我|谢谢|多谢|再见|你好|您好|嗨|哈喽)[？?！!。]*$/.test(body);
 
-  if (greetingOnly || (body.length < 16 && !lessonSignals && !toySignals && !hasConcreteIncidentNarrative)) {
+  if (greetingOnly || (body.length < 16 && !lessonSignals && !toySignals && !concreteBehaviorNarrative)) {
     return { kind: 'clarify' };
   }
 
@@ -662,6 +747,27 @@ export async function runChatTurn(
     req.allowCreateCompanionActivity
   );
   const resolvedAge = inferAgeGroup(req.message, req.ageGroupHint);
+
+  if (action.kind === 'clarify' && action.pendingNewTask) {
+    const pending = action.pendingNewTask;
+    const currentBits: string[] = [];
+    if (req.activeArtifact?.module === 'observation-tracker' && req.activeArtifact.childAlias) {
+      currentBits.push(`幼儿「${req.activeArtifact.childAlias}」`);
+    }
+    if (req.activeArtifact?.ageGroup) currentBits.push(ageGroupShortLabel(req.activeArtifact.ageGroup));
+    const mentionedBits: string[] = [];
+    if (pending.mentionedAlias) mentionedBits.push(`幼儿「${pending.mentionedAlias}」`);
+    if (pending.mentionedClass) mentionedBits.push(pending.mentionedClass);
+    const targetLabel = pending.module === 'lesson-optimizer' ? '教案优化' : '观察分析';
+    const currentDesc = currentBits.length > 0 ? currentBits.join(' · ') : '当前画布内容';
+    const mentionedDesc = mentionedBits.length > 0 ? mentionedBits.join(' · ') : '另一个孩子/班级';
+    return {
+      replyText: `老师，我先跟您确认一下：当前打开的画布是${currentDesc}，您这条消息提到的是${mentionedDesc}，和当前画布不一致。为了不改错画布，我先不动当前成果；如果您确认要按新任务做一份${targetLabel}，请直接回复“确认按新任务处理”，我再继续。`,
+      resolvedModule: 'clarify',
+      stages: [],
+      followUps: []
+    };
+  }
 
   if (action.kind === 'clarify') {
     const msg = req.message.trim();

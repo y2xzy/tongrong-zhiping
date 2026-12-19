@@ -104,6 +104,135 @@ function addCylinder(
   }
 }
 
+/**
+ * Adds a vertical convex polygon prism (points must be CCW in XY plane).
+ */
+function addPolygonPrism(
+  list: Triangle[],
+  cx: number,
+  cy: number,
+  zMin: number,
+  height: number,
+  points: Array<[number, number]>
+): void {
+  const zTop = zMin + height;
+  const centerBottom: Vec3 = [cx, cy, zMin];
+  const centerTop: Vec3 = [cx, cy, zTop];
+  for (let i = 0; i < points.length; i++) {
+    const [x0, y0] = points[i];
+    const [x1, y1] = points[(i + 1) % points.length];
+    const b0: Vec3 = [cx + x0, cy + y0, zMin];
+    const b1: Vec3 = [cx + x1, cy + y1, zMin];
+    const t0: Vec3 = [cx + x0, cy + y0, zTop];
+    const t1: Vec3 = [cx + x1, cy + y1, zTop];
+    pushQuad(list, b0, b1, t1, t0);
+    pushTri(list, centerTop, t0, t1);
+    pushTri(list, centerBottom, b1, b0);
+  }
+}
+
+/**
+ * Adds a hollow annular tube: outer cylindrical wall, inner cylindrical wall,
+ * top ring face and bottom ring face (closed manifold, through-hole in the center).
+ */
+function addTube(
+  list: Triangle[],
+  cx: number,
+  cy: number,
+  zMin: number,
+  height: number,
+  outerRadius: number,
+  innerRadius: number,
+  segments = 24
+): void {
+  if (outerRadius <= innerRadius) return;
+  const zTop = zMin + height;
+  for (let i = 0; i < segments; i++) {
+    const a0 = (i / segments) * Math.PI * 2;
+    const a1 = ((i + 1) / segments) * Math.PI * 2;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+
+    const ob0: Vec3 = [cx + c0 * outerRadius, cy + s0 * outerRadius, zMin];
+    const ob1: Vec3 = [cx + c1 * outerRadius, cy + s1 * outerRadius, zMin];
+    const ot0: Vec3 = [cx + c0 * outerRadius, cy + s0 * outerRadius, zTop];
+    const ot1: Vec3 = [cx + c1 * outerRadius, cy + s1 * outerRadius, zTop];
+
+    const ib0: Vec3 = [cx + c0 * innerRadius, cy + s0 * innerRadius, zMin];
+    const ib1: Vec3 = [cx + c1 * innerRadius, cy + s1 * innerRadius, zMin];
+    const it0: Vec3 = [cx + c0 * innerRadius, cy + s0 * innerRadius, zTop];
+    const it1: Vec3 = [cx + c1 * innerRadius, cy + s1 * innerRadius, zTop];
+
+    // Outer cylindrical wall (outward normal)
+    pushQuad(list, ob0, ob1, ot1, ot0);
+    // Inner cylindrical wall (normal toward hole center)
+    pushQuad(list, ib0, it0, it1, ib1);
+    // Top ring face (+Z)
+    pushQuad(list, ot0, ot1, it1, it0);
+    // Bottom ring face (-Z)
+    pushQuad(list, ob0, ib0, ib1, ob1);
+  }
+}
+
+/**
+ * Adds a rectangular slab cell with a circular through-hole at its center.
+ * The remaining material around the hole is tessellated radially to the cell boundary;
+ * the socket tube supplies the hole's inner wall.
+ */
+function addCellWithHole(
+  list: Triangle[],
+  cx: number,
+  cy: number,
+  zMin: number,
+  height: number,
+  cellWidth: number,
+  cellDepth: number,
+  holeRadius: number,
+  segments = 24
+): void {
+  if (holeRadius <= 0 || holeRadius >= Math.min(cellWidth, cellDepth) / 2) {
+    addBox(list, cx, cy, zMin, cellWidth, cellDepth, height);
+    return;
+  }
+  const zTop = zMin + height;
+  const halfW = cellWidth / 2;
+  const halfH = cellDepth / 2;
+  const boundaryPoint = (angle: number, z: number): Vec3 => {
+    const c = Math.cos(angle);
+    const s = Math.sin(angle);
+    const tx = Math.abs(c) > 1e-9 ? halfW / Math.abs(c) : Number.POSITIVE_INFINITY;
+    const ty = Math.abs(s) > 1e-9 ? halfH / Math.abs(s) : Number.POSITIVE_INFINITY;
+    const t = Math.min(tx, ty);
+    return [cx + c * t, cy + s * t, z];
+  };
+  for (let i = 0; i < segments; i++) {
+    const a0 = (i / segments) * Math.PI * 2;
+    const a1 = ((i + 1) / segments) * Math.PI * 2;
+    const c0 = Math.cos(a0);
+    const s0 = Math.sin(a0);
+    const c1 = Math.cos(a1);
+    const s1 = Math.sin(a1);
+    const p0b: Vec3 = [cx + c0 * holeRadius, cy + s0 * holeRadius, zMin];
+    const p1b: Vec3 = [cx + c1 * holeRadius, cy + s1 * holeRadius, zMin];
+    const p0t: Vec3 = [cx + c0 * holeRadius, cy + s0 * holeRadius, zTop];
+    const p1t: Vec3 = [cx + c1 * holeRadius, cy + s1 * holeRadius, zTop];
+    const q0b = boundaryPoint(a0, zMin);
+    const q1b = boundaryPoint(a1, zMin);
+    const q0t = boundaryPoint(a0, zTop);
+    const q1t = boundaryPoint(a1, zTop);
+
+    // Top and bottom annular surfaces around the hole
+    pushQuad(list, p0t, q0t, q1t, p1t);
+    pushQuad(list, p0b, p1b, q1b, q0b);
+    // Outer square side wall (outward)
+    pushQuad(list, q0b, q1b, q1t, q0t);
+    // Hole boundary wall (normal toward hole center)
+    pushQuad(list, p0b, p0t, p1t, p1b);
+  }
+}
+
 function buildTactileBoard(params: ToyParams): Triangle[] {
   const tris: Triangle[] = [];
   const { widthMm: W, depthMm: D, thicknessMm: T, reliefHeightMm: R } = params;
@@ -181,8 +310,10 @@ function buildEmotionWheel(params: ToyParams): Triangle[] {
 
 // Reserve the right side of the print envelope for loose parts. Choose the
 // grid with the largest part size, then give remaining space to the board.
+// Reserve the right side of the print envelope for loose parts. Choose the
+// grid with the largest part size, then give remaining space to the board.
 function loosePartLayout(params: ToyParams, count: number, requestedSize: number) {
-  const gap = 3;
+  const gap = 1;
   const availableWidth = params.widthMm - 40;
   let size = 0;
   let rows = 1;
@@ -215,7 +346,7 @@ export function getPartLayout(moldId: 'adaptive_pegboard' | 'shape_sorter' | 'tu
   const n = Math.round(params.featureCount);
   const size = params.featureSizeMm;
   if (moldId === 'adaptive_pegboard') {
-    return loosePartLayout(params, Math.max(3, Math.min(9, n)), Math.max(22, Math.min(44, size * 0.72)));
+    return loosePartLayout(params, Math.max(3, Math.min(9, n)), Math.max(35, Math.min(44, size * 0.72)));
   }
   if (moldId === 'shape_sorter') {
     return loosePartLayout(params, Math.max(3, Math.min(4, n)), Math.max(26, Math.min(54, size)));
@@ -223,39 +354,145 @@ export function getPartLayout(moldId: 'adaptive_pegboard' | 'shape_sorter' | 'tu
   return loosePartLayout(params, Math.max(2, Math.min(3, n)), Math.max(36, Math.min(48, size)));
 }
 
-function buildAdaptivePegboard(params: ToyParams): Triangle[] {
-  const tris: Triangle[] = [];
-  const D = params.depthMm;
-  const T = params.thicknessMm;
+const PEG_SHAFT_RADIUS_RATIO = 0.46;
+const PEG_COLLAR_HEIGHT_MM = 6;
+
+export interface AdaptivePegSpec {
+  layout: ReturnType<typeof getPartLayout>;
+  pegCount: number;
+  boardWidth: number;
+  boardX: number;
+  thickness: number;
+  pegRadius: number;
+  pegHeight: number;
+  shaftRadius: number;
+  shaftHeight: number;
+  knobHeight: number;
+  cols: number;
+  rows: number;
+  cellWidth: number;
+  cellDepth: number;
+  socketInnerRadius: number;
+  socketOuterRadius: number;
+  collarHeight: number;
+  sockets: Array<{ x: number; y: number; index: number }>;
+}
+
+export function getAdaptivePegSpec(params: ToyParams): AdaptivePegSpec {
   const layout = getPartLayout('adaptive_pegboard', params);
   const pegCount = layout.count;
-  const W = layout.boardWidth;
+  const boardWidth = layout.boardWidth;
+  const boardX = layout.boardX;
+  const depth = params.depthMm;
+  const thickness = params.thicknessMm;
   const pegRadius = layout.size / 2;
   const pegHeight = Math.max(24, params.reliefHeightMm);
-
-  // Base tray placed on negative X side
-  const offsetBoardX = layout.boardX;
-  addBox(tris, offsetBoardX, 0, 0, W, D, T);
-
-  // Raised socket collars on base board
-  const cols = Math.max(1, Math.round(Math.sqrt(pegCount * W / D)));
+  const shaftRadius = pegRadius * PEG_SHAFT_RADIUS_RATIO;
+  const shaftHeight = pegHeight * 0.55;
+  const knobHeight = pegHeight * 0.45;
+  const cols = Math.max(1, Math.round(Math.sqrt(pegCount * boardWidth / depth)));
   const rows = Math.ceil(pegCount / cols);
+  const cellWidth = boardWidth / cols;
+  const cellDepth = depth / rows;
+  const socketInnerRadius = shaftRadius + params.clearanceMm / 2;
+  const maxOuterRadius = Math.min(cellWidth, cellDepth) / 2 - 0.2;
+  const preferredOuter = pegRadius + params.clearanceMm + 3.5;
+  const socketOuterRadius = Math.max(
+    socketInnerRadius + 0.8,
+    Math.min(preferredOuter, maxOuterRadius)
+  );
+  const sockets: AdaptivePegSpec['sockets'] = [];
   for (let i = 0; i < pegCount; i++) {
     const c = i % cols;
     const r = Math.floor(i / cols);
-    const sx = offsetBoardX + (c - (cols - 1) / 2) * (W / (cols + 0.4));
-    const sy = (r - (rows - 1) / 2) * (D / (rows + 0.4));
-    const collarRadius = Math.min(pegRadius + params.clearanceMm + 3.5, W / (cols + 0.4) / 2, D / (rows + 0.4) / 2);
-    addCylinder(tris, sx, sy, T, collarRadius, 6, 16);
+    sockets.push({
+      x: boardX + (c - (cols - 1) / 2) * cellWidth,
+      y: (r - (rows - 1) / 2) * cellDepth,
+      index: i
+    });
+  }
+  return {
+    layout,
+    pegCount,
+    boardWidth,
+    boardX,
+    thickness,
+    pegRadius,
+    pegHeight,
+    shaftRadius,
+    shaftHeight,
+    knobHeight,
+    cols,
+    rows,
+    cellWidth,
+    cellDepth,
+    socketInnerRadius,
+    socketOuterRadius,
+    collarHeight: PEG_COLLAR_HEIGHT_MM,
+    sockets
+  };
+}
+
+function buildAdaptivePegboard(params: ToyParams): Triangle[] {
+  const tris: Triangle[] = [];
+  const spec = getAdaptivePegSpec(params);
+  const {
+    layout,
+    pegCount,
+    boardWidth: W,
+    boardX: offsetBoardX,
+    thickness: T,
+    pegRadius,
+    pegHeight,
+    shaftRadius,
+    shaftHeight,
+    knobHeight,
+    cols,
+    rows,
+    cellWidth,
+    cellDepth,
+    socketInnerRadius,
+    socketOuterRadius,
+    collarHeight
+  } = spec;
+
+  // Base tray assembled cell-by-cell so every socket is a real through-hole
+  // (no boolean subtraction required).
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const index = r * cols + c;
+      const cellCx = offsetBoardX + (c - (cols - 1) / 2) * cellWidth;
+      const cellCy = (r - (rows - 1) / 2) * cellDepth;
+      if (index < pegCount) {
+        addCellWithHole(tris, cellCx, cellCy, 0, T, cellWidth, cellDepth, socketOuterRadius, 24);
+      } else {
+        addBox(tris, cellCx, cellCy, 0, cellWidth, cellDepth, T);
+      }
+    }
+  }
+
+  // Hollow socket collars: outer wall + inner wall + top ring face (plus closed bottom ring),
+  // through-hole diameter = peg shaft diameter + clearanceMm.
+  for (const socket of spec.sockets) {
+    addTube(
+      tris,
+      socket.x,
+      socket.y,
+      0,
+      T + collarHeight,
+      socketOuterRadius,
+      socketInnerRadius,
+      24
+    );
   }
 
   // Printable large-grip pegs placed beside board for single-plate printing
   for (let i = 0; i < pegCount; i++) {
     const { x: px, y: py } = layout.position(i);
     // Shaft
-    addCylinder(tris, px, py, 0, pegRadius * 0.62, pegHeight * 0.55, 16);
-    // Oversized ergonomic top grip knob
-    addCylinder(tris, px, py, pegHeight * 0.55, pegRadius, pegHeight * 0.45, 18);
+    addCylinder(tris, px, py, 0, shaftRadius, shaftHeight, 16);
+    // Oversized ergonomic top grip knob (20 segments keeps bbox exact; 2r >= 35mm)
+    addCylinder(tris, px, py, shaftHeight, pegRadius, knobHeight, 20);
   }
 
   return tris;
@@ -323,17 +560,36 @@ function buildShapeSorter(params: ToyParams): Triangle[] {
       // Round cylinder block
       addCylinder(tris, rightX, py, 0, pieceSize * 0.5, pieceH * 0.55, 20);
     } else if (i === 1) {
-      // Square block
-      addBox(tris, rightX, py, 0, pieceSize, pieceSize, pieceH * 0.55);
+      // Square block (polygon prism shares the top-center vertex with the grip knob)
+      const h = pieceSize / 2;
+      addPolygonPrism(tris, rightX, py, 0, pieceH * 0.55, [
+        [-h, -h],
+        [h, -h],
+        [h, h],
+        [-h, h]
+      ]);
     } else if (i === 2) {
-      // Hexagon block
-      addCylinder(tris, rightX, py, 0, pieceSize * 0.5, pieceH * 0.55, 6);
+      // Hexagon block (planar bounding box = pieceSize x pieceSize so both planar spans count)
+      const h = pieceSize / 2;
+      addPolygonPrism(tris, rightX, py, 0, pieceH * 0.55, [
+        [h, 0],
+        [h / 2, h],
+        [-h / 2, h],
+        [-h, 0],
+        [-h / 2, -h],
+        [h / 2, -h]
+      ]);
     } else {
-      // Triangle prism block
-      addCylinder(tris, rightX - pieceSize * 0.08, py, 0, pieceSize / Math.sqrt(3), pieceH * 0.55, 3);
+      // Triangle prism block (planar bounding box = pieceSize x pieceSize)
+      const h = pieceSize / 2;
+      addPolygonPrism(tris, rightX, py, 0, pieceH * 0.55, [
+        [-h, -h],
+        [h, -h],
+        [0, h]
+      ]);
     }
     // Large safety grip knob on top
-    addCylinder(tris, rightX, py, pieceH * 0.55, Math.min(pieceSize / 2, Math.max(12, pieceSize * 0.3)), pieceH * 0.55, 16);
+    addCylinder(tris, rightX, py, pieceH * 0.55, Math.min(pieceSize / 2, Math.max(12, pieceSize * 0.3)), pieceH * 0.55, 20);
   }
 
   return tris;
@@ -440,8 +696,14 @@ function buildTurnTokenTray(params: ToyParams): Triangle[] {
   // Detachable turn tokens on the same print bed
   for (let i = 0; i < tracks; i++) {
     const { x: rightX, y: ty } = layout.position(i);
-    addBox(tris, rightX, ty, 0, tokenSize, tokenSize * 0.86, tokenH * 0.55);
-    addCylinder(tris, rightX, ty, tokenH * 0.55, Math.min(tokenSize * 0.43, Math.max(13, tokenSize * 0.32)), tokenH * 0.45, 18);
+    const th = tokenSize / 2;
+    addPolygonPrism(tris, rightX, ty, 0, tokenH * 0.55, [
+      [-th, -th],
+      [th, -th],
+      [th, th],
+      [-th, th]
+    ]);
+    addCylinder(tris, rightX, ty, tokenH * 0.55, Math.min(tokenSize * 0.43, Math.max(13, tokenSize * 0.32)), tokenH * 0.45, 20);
   }
 
   return tris;

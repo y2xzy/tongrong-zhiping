@@ -128,6 +128,25 @@ describe('多轮对话与在线推理', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('完整教案里出现幼儿、孩子、家长时仍优先走教案优化', () => {
+    const lessonText =
+      '《认识红色和黄色》活动目标：1.幼儿愿意参与颜色分类；2.孩子能按颜色配对；3.家长了解配合方式。活动准备：色卡、塑料纽扣。活动过程：先看色卡导入，再分组抓纽扣分类。活动延伸：回家和家长找一找红色和黄色的物品。';
+
+    expect(detectIntent(lessonText, 'auto')).toEqual({ kind: 'run-fresh', module: 'lesson-optimizer' });
+  });
+
+  it('咨询说明类提问没有具体行为叙述时走自由问答，不做观察评估', async () => {
+    const message = '请用三句话说明教师观察幼儿游戏时应记录哪些客观事实。';
+    expect(detectIntent(message, 'auto')).toEqual({ kind: 'clarify' });
+    expect(detectIntent('什么是观察评估？', 'auto')).toEqual({ kind: 'clarify' });
+
+    mockModelReply('记录客观事实时，第一写孩子拿了什么材料；第二写孩子具体做了什么；第三如实记录孩子说了什么，不加猜测。');
+    const res = await runChatTurn({ message, history: [] }, { llmConfig });
+    expect(res.resolvedModule).toBe('clarify');
+    expect(res.artifact).toBeUndefined();
+    expect(res.replyText).toContain('客观事实');
+  });
+
   it('throws a typed error when the online model is unreachable', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new Error('network down');

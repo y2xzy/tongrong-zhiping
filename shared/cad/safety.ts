@@ -36,10 +36,17 @@ export function evaluateToySafety(
 
   const isDetachable = MOLD_HAS_DETACHABLE_PARTS[moldId];
   let partEnvelopeMm = params.featureSizeMm;
+  let requestedPegGripMm: number | undefined;
   if (moldId === 'adaptive_pegboard') {
-    partEnvelopeMm = Math.max(getPartLayout(moldId, params).size, params.reliefHeightMm);
+    // 插柱能否随柱高“斜着放进”试验筒没有意义：能过筒的最小截面是握钮直径本身。
+    const layout = getPartLayout(moldId, params);
+    partEnvelopeMm = Math.min(params.featureSizeMm, layout.size);
+    requestedPegGripMm = Math.max(MIN_SAFE_PART_MM, Math.min(44, params.featureSizeMm * 0.72));
   } else if (moldId === 'shape_sorter' || moldId === 'turn_token_tray') {
-    partEnvelopeMm = Math.min(params.featureSizeMm, getPartLayout(moldId, params).size);
+    // 片状件取平面两个尺寸里较小的那个：现有模具平面外包均按 layout.size × layout.size 生成，
+    // 因此最小平面截面就是 layout.size；同时不允许参数 featureSizeMm 低于安全线。
+    const layoutSize = getPartLayout(moldId, params).size;
+    partEnvelopeMm = Math.min(params.featureSizeMm, layoutSize);
   }
 
   if (isDetachable && partEnvelopeMm < MIN_SAFE_PART_MM) {
@@ -60,6 +67,20 @@ export function evaluateToySafety(
       standardRef: '学前幼儿手指抓握与视觉可读性规范',
       message: `功能区宽度 ${params.featureSizeMm}mm 过小，不利于动作弱幼儿抓握或卡槽稳定放置。`
     });
+  }
+
+  if (moldId === 'adaptive_pegboard' && requestedPegGripMm !== undefined) {
+    const layoutSize = getPartLayout(moldId, params).size;
+    if (layoutSize + 1e-6 < requestedPegGripMm) {
+      violations.push({
+        field: 'featureSizeMm',
+        label: '插柱握钮直径与底板排版',
+        currentMm: Number(layoutSize.toFixed(2)),
+        minMm: Number(requestedPegGripMm.toFixed(2)),
+        standardRef: 'GB 6675.2 小零件试验器(握钮直径需在底板排版中真实容纳)',
+        message: `参数需要的握钮直径约 ${requestedPegGripMm.toFixed(2)}mm，但当前底板排版最多只能容纳 ${layoutSize.toFixed(2)}mm，无法真实达标。`
+      });
+    }
   }
 
   if (params.widthMm > bedSizeMm) {
@@ -124,7 +145,7 @@ export function clampToSafeParams(
   }
 
   if ((moldId === 'shape_sorter' || moldId === 'turn_token_tray') && getPartLayout(moldId, next).size < MIN_SAFE_PART_MM) {
-    // Two columns of two loose parts, with 3 mm spacing and a 40 mm base.
+    // Two columns of loose parts with 1 mm spacing and a 40 mm base clearance.
     next.widthMm = Math.min(bedSizeMm, Math.max(116, next.widthMm));
     next.depthMm = Math.min(bedSizeMm, Math.max(73, next.depthMm));
   }

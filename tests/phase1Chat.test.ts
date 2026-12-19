@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentUnavailableError } from '../shared/agent/errors';
 import { detectIntent, inferChildAlias, runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
-import type { ObservationOutput, Toy3DOutput } from '../shared/types';
+import type { LessonOutput, ObservationOutput, Toy3DOutput } from '../shared/types';
 import { lessonModelJson, mockModelReply, observationModelJson, toyModelJson } from './helpers/mockModel';
 
 const llmConfig = {
@@ -29,6 +29,20 @@ async function buildObservation() {
     { llmConfig }
   );
   return output as ObservationOutput;
+}
+
+async function buildLesson(): Promise<LessonOutput> {
+  mockModelReply(lessonModelJson());
+  const turn = await runChatTurn(
+    {
+      message: '中班《认识颜色》活动目标：认识红色和黄色。活动过程：先看色卡，再分纽扣。',
+      ageGroupHint: '4-5',
+      history: []
+    },
+    { llmConfig }
+  );
+  expect(turn.resolvedModule).toBe('lesson-optimizer');
+  return turn.artifact as LessonOutput;
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -128,6 +142,89 @@ describe('化名和归档会话保护（纯在线）', () => {
     await expect(
       runChatTurn({ message: '户外抢玩具时现场两句话怎么安抚？', activeArtifact: obs, history: [] }, { llmConfig })
     ).rejects.toBeInstanceOf(AgentUnavailableError);
+  });
+
+  it('教案画布打开时，另一个孩子在中班的观察不被拿去改教案', async () => {
+    const lesson = await buildLesson();
+    const snapshot = structuredClone(lesson);
+    const message = '中班乐乐今天在建构区把积木排成一长排，持续十五分钟，老师叫名字两次没有抬头。';
+
+    expect(detectIntent(message, 'auto', lesson)).toEqual({
+      kind: 'run-fresh',
+      module: 'observation-tracker'
+    });
+
+    mockModelReply(observationModelJson({ childAlias: '乐乐', ageGroup: '4-5' }));
+    const turn = await runChatTurn({ message, activeArtifact: lesson, history: [] }, { llmConfig });
+    expect(turn.resolvedModule).toBe('observation-tracker');
+    expect(turn.artifact?.module).toBe('observation-tracker');
+    if (turn.artifact?.module === 'observation-tracker') {
+      expect(turn.artifact.childAlias).toBe('乐乐');
+    }
+    expect(lesson).toEqual(snapshot);
+  });
+
+  it('观察画布打开时，提到另一个孩子的补充观察先确认且不调用模型', async () => {
+    const obs = await buildObservation();
+    const snapshot = structuredClone(obs);
+    const message = '再加一条：乐乐今天自己吃完了饭';
+
+    const action = detectIntent(message, 'auto', obs);
+    expect(action.kind).toBe('clarify');
+    if (action.kind === 'clarify') {
+      expect(action.pendingNewTask).toMatchObject({
+        module: 'observation-tracker',
+        mentionedAlias: '乐乐',
+        artifactAlias: '阿强'
+      });
+    }
+
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+    const turn = await runChatTurn({ message, activeArtifact: obs, history: [] }, { llmConfig });
+    expect(turn.resolvedModule).toBe('clarify');
+    expect(turn.artifact).toBeUndefined();
+    expect(turn.replyText).toContain('乐乐');
+    expect(turn.replyText).toContain('阿强');
+    expect(turn.replyText).toContain('确认');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(obs).toEqual(snapshot);
+  });
+
+  it('教案微调正例：修改动词和对象词同时命中才更新教案画布', async () => {
+    const lesson = await buildLesson();
+    const message = '请把活动目标改一下，补充一条认识颜色的目标';
+    expect(detectIntent(message, 'auto', lesson).kind).toBe('refine-artifact');
+
+    mockModelReply({ replyText: '已经把活动目标改短了。', patch: { optimizedSections: lesson.optimizedSections } });
+    const turn = await runChatTurn({ message, activeArtifact: lesson, history: [] }, { llmConfig });
+    expect(turn.resolvedModule).toBe('lesson-optimizer');
+    expect(turn.artifact?.module).toBe('lesson-optimizer');
+  });
+
+  it('观察追问正例：围绕当前孩子的现场怎么引导走追问，不改画布', async () => {
+    const obs = await buildObservation();
+    const snapshot = structuredClone(obs);
+    const message = '阿强在美工区不肯握笔时，现场怎么引导？';
+    expect(detectIntent(message, 'auto', obs).kind).toBe('contextual-follow-up');
+
+    mockModelReply('先递给他粗一点的蜡笔，陪他画一小段，不急着纠正。');
+    const turn = await runChatTurn({ message, activeArtifact: obs, history: [] }, { llmConfig });
+    expect(turn.resolvedModule).toBe('observation-tracker');
+    expect(turn.artifact).toBeUndefined();
+    expect(turn.replyText).toContain('蜡笔');
+    expect(obs).toEqual(snapshot);
+  });
+
+  it('闲聊和问候仍走自由问答', async () => {
+    expect(detectIntent('你平时喜欢吃什么零食呀', 'auto').kind).toBe('clarify');
+    expect(detectIntent('早上好，老师', 'auto').kind).toBe('clarify');
+
+    mockModelReply('老师早上好，吃零食也要记得先照顾好孩子们哦。');
+    const turn = await runChatTurn({ message: '早上好，老师', history: [] }, { llmConfig });
+    expect(turn.resolvedModule).toBe('clarify');
+    expect(turn.artifact).toBeUndefined();
+    expect(turn.replyText).toContain('早上好');
   });
 
   it('敲打、摔倒和发脾气不增加推打标签，自定义需求保留', async () => {
