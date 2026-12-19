@@ -9,10 +9,15 @@ export type ModelErrorCode =
   | 'UPSTREAM_TIMEOUT'
   | 'CLIENT_DISCONNECT'
   | 'NETWORK_ERROR'
+  /** 出站请求不跟随重定向：收到 3xx 一律按失败处理（接口地址白名单只校验填写的地址，跳转目标可能指向内网或云元数据地址） */
+  | 'HTTP_3XX'
   | 'HTTP_401_403'
   | 'HTTP_429'
   | 'HTTP_4XX'
   | 'HTTP_5XX';
+
+/** 遇到 3xx 时的统一文案：模型配置、连通性探查、系统提示词测试共用同一句。 */
+export const REDIRECT_ERROR_MESSAGE = '接口地址发生了重定向（HTTP_3XX），请在模型配置里填写最终地址。';
 
 export class AgentUnavailableError extends Error {
   readonly code: ModelErrorCode;

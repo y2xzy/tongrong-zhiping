@@ -26,6 +26,7 @@ import {
   ModelOutputTruncatedError,
   NO_API_KEY_MESSAGE,
   QuotaExceededError,
+  REDIRECT_ERROR_MESSAGE,
   toTeacherFacingMessage,
   type ModelErrorCode
 } from './errors';
@@ -157,14 +158,6 @@ function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
     signal?.addEventListener('abort', onAbort, { once: true });
   });
 }
-
-/**
- * 出站模型请求一律不跟随重定向：接口地址白名单只校验开发者填写的地址，
- * 跳转目标可能指向内网或云元数据地址（例如 100.100.100.200），跟随就会把内网响应当成模型回答带回来。
- * ModelErrorCode（shared/agent/errors.ts）尚未收录该错误码，这里在本地扩展，不改动 errors.ts。
- */
-const REDIRECT_ERROR_CODE = 'HTTP_3XX' as unknown as ModelErrorCode;
-const REDIRECT_ERROR_MESSAGE = '接口地址发生了重定向（HTTP_3XX），请在模型配置里填写最终地址。';
 
 function stableModelErrorMessage(code: ModelErrorCode, status: number | null, timeoutSec = 65): string {
   switch (code) {
@@ -333,7 +326,7 @@ export async function callChatCompletions(
       if (!resp.ok) {
         if (resp.status >= 300 && resp.status < 400) {
           // 3xx 一律按明确错误处理：不跟随、不重试，也不读取跳转目标返回的正文
-          outcomeError = new AgentUnavailableError(REDIRECT_ERROR_MESSAGE, REDIRECT_ERROR_CODE);
+          outcomeError = new AgentUnavailableError(REDIRECT_ERROR_MESSAGE, 'HTTP_3XX');
         } else if (resp.status === 400 && activeReasoningEffort !== null) {
           // 发送了 reasoning_effort 被供应商以 HTTP 400 拒绝：去掉该参数自动重试一次（仅一次）
           reasoningEffortRejected = true;

@@ -19,6 +19,7 @@ import {
   type ThinkingProbeLevel
 } from '../../shared/modelConfig';
 import type { LLMConfig } from '../../shared/types';
+import { REDIRECT_ERROR_MESSAGE } from '../../shared/agent/errors';
 import { resolveLLMConfig } from '../llmConfig';
 import { getDataDir, getModelConfigAuditFile, getModelConfigFile } from '../auth/paths';
 import { writeFileAtomicSync } from '../fs/atomicWrite';
@@ -702,6 +703,14 @@ function reasoningTokensFromUsage(json: unknown): number | null {
   return null;
 }
 
+/**
+ * 出站探查一律不跟随重定向：返回 true 表示收到 3xx，调用方应立即停止后续探查并按失败处理。
+ * （接口地址白名单只校验开发者填写的地址，跳转目标可能指向内网或云元数据地址。）
+ */
+function isRedirectStatus(status: number): boolean {
+  return status >= 300 && status < 400;
+}
+
 /** 行为探查：用固定极短问题分别携带 low / high / max / medium 各发一次小额度请求，只记录元数据。 */
 async function probeThinkingLevels(
   baseUrl: string,
@@ -709,8 +718,9 @@ async function probeThinkingLevels(
   apiKey: string,
   fetchImpl: typeof fetch,
   timeoutMs: number
-): Promise<ThinkingLevelProbeResult[]> {
+): Promise<{ results: ThinkingLevelProbeResult[]; redirectStatus: number | null }> {
   const results: ThinkingLevelProbeResult[] = [];
+  let redirectStatus: number | null = null;
   for (const level of THINKING_PROBE_LEVELS) {
     const started = Date.now();
     try {
@@ -725,9 +735,24 @@ async function probeThinkingLevels(
           reasoning_effort: level,
           stream: false
         }),
+        // 不跟随重定向：白名单只校验填写的接口地址，跳转目标可能指向内网或云元数据地址
+        redirect: 'manual',
         signal: AbortSignal.timeout(Math.min(timeoutMs, 12000))
       });
       const latencyMs = Date.now() - started;
+      if (isRedirectStatus(resp.status)) {
+        // 3xx 一律当失败并立即停止后续档位探查：不跟随、不读取跳转目标返回的正文
+        results.push({
+          level: level as ThinkingProbeLevel,
+          accepted: false,
+          outcome: 'error',
+          latencyMs,
+          reasoningTokens: null,
+          httpStatus: resp.status
+        });
+        redirectStatus = resp.status;
+        break;
+      }
       if (resp.ok) {
         let reasoningTokens: number | null = null;
         try {
@@ -773,7 +798,7 @@ async function probeThinkingLevels(
       });
     }
   }
-  return results;
+  return { results, redirectStatus };
 }
 
 /**
@@ -855,20 +880,48 @@ export async function probeModelConfig(
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 1, stream: false }),
+        // 不跟随重定向：白名单只校验填写的接口地址，跳转目标可能指向内网或云元数据地址
+        redirect: 'manual',
         signal: AbortSignal.timeout(timeoutMs)
       });
       const latencyMs = Date.now() - started;
-      if (resp.ok) {
-        const capabilities = await discoverCapabilities(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+      if (isRedirectStatus(resp.status)) {
+        // 3xx 一律当失败：立即停止，不再做 /models 元数据与思考档位探查
         result = {
-          ok: true,
+          ok: false,
           connectivity: 'ok',
-          auth: 'ok',
+          auth: 'unknown',
           model,
           latencyMs,
-          message: `连接成功（${latencyMs} 毫秒）。${capabilities.note}`,
-          ...capabilities
+          errorCategory: 'HTTP_3XX',
+          message: `${REDIRECT_ERROR_MESSAGE}（HTTP ${resp.status}）`,
+          ...unverifiedCapabilities()
         };
+      } else if (resp.ok) {
+        const { capabilities, redirectStatus } = await discoverCapabilities(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+        if (redirectStatus !== null) {
+          // 后续探查（/models 或思考档位）遇到 3xx：同样停止并按失败处理，不显示“连接成功”
+          result = {
+            ok: false,
+            connectivity: 'ok',
+            auth: 'unknown',
+            model,
+            latencyMs,
+            errorCategory: 'HTTP_3XX',
+            message: `${REDIRECT_ERROR_MESSAGE}（HTTP ${redirectStatus}）`,
+            ...unverifiedCapabilities()
+          };
+        } else {
+          result = {
+            ok: true,
+            connectivity: 'ok',
+            auth: 'ok',
+            model,
+            latencyMs,
+            message: `连接成功（${latencyMs} 毫秒）。${capabilities.note}`,
+            ...capabilities
+          };
+        }
       } else if (resp.status === 401 || resp.status === 403) {
         result = {
           ok: false,
@@ -996,6 +1049,8 @@ function unverifiedCapabilities(): ModelProbeCapabilities {
 type ModelMetadata = {
   metadataThinkingLevels: string[];
   supportedContextLengths: number[];
+  /** 非 null 表示接口地址回了 3xx：调用方应立即停止后续探查 */
+  redirectStatus: number | null;
 };
 
 /** 保留 /models 元数据读取：用于上下文长度等供应商公开能力；失败不阻断行为探查。 */
@@ -1006,19 +1061,23 @@ async function readModelMetadata(
   fetchImpl: typeof fetch,
   timeoutMs: number
 ): Promise<ModelMetadata> {
+  const empty: ModelMetadata = { metadataThinkingLevels: [], supportedContextLengths: [], redirectStatus: null };
   try {
     const resp = await fetchImpl(`${baseUrl}/models`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${apiKey}` },
+      // 不跟随重定向：白名单只校验填写的接口地址，跳转目标可能指向内网或云元数据地址
+      redirect: 'manual',
       signal: AbortSignal.timeout(Math.min(timeoutMs, 8000))
     });
-    if (!resp.ok) return { metadataThinkingLevels: [], supportedContextLengths: [] };
+    if (isRedirectStatus(resp.status)) return { ...empty, redirectStatus: resp.status };
+    if (!resp.ok) return empty;
     const json = (await resp.json()) as unknown;
     const root = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
     const list = Array.isArray(root.data) ? root.data : Array.isArray(json) ? (json as unknown[]) : [];
     const items = list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
     const meta = items.find((item) => item.id === model) ?? items[0] ?? root;
-    if (!meta || typeof meta !== 'object') return { metadataThinkingLevels: [], supportedContextLengths: [] };
+    if (!meta || typeof meta !== 'object') return empty;
 
     const thinkingRaw =
       meta.supported_thinking_levels ?? meta.thinking_levels ?? meta.reasoning_effort_levels ?? meta.thinkingLevels;
@@ -1042,9 +1101,9 @@ async function readModelMetadata(
         supportedContextLengths = CONTEXT_LENGTH_OPTIONS.filter((len) => len <= contextNum);
       }
     }
-    return { metadataThinkingLevels, supportedContextLengths };
+    return { metadataThinkingLevels, supportedContextLengths, redirectStatus: null };
   } catch {
-    return { metadataThinkingLevels: [], supportedContextLengths: [] };
+    return empty;
   }
 }
 
@@ -1055,9 +1114,18 @@ async function discoverCapabilities(
   apiKey: string,
   fetchImpl: typeof fetch,
   timeoutMs: number
-): Promise<ModelProbeCapabilities> {
+): Promise<{ capabilities: ModelProbeCapabilities; redirectStatus: number | null }> {
   const metadata = await readModelMetadata(baseUrl, model, apiKey, fetchImpl, timeoutMs);
-  const thinkingProbeResults = await probeThinkingLevels(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+  if (metadata.redirectStatus !== null) {
+    // /models 回了 3xx：立即停止，不再做思考档位探查
+    return { capabilities: unverifiedCapabilities(), redirectStatus: metadata.redirectStatus };
+  }
+  const thinking = await probeThinkingLevels(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+  if (thinking.redirectStatus !== null) {
+    // 档位探查回了 3xx：立即停止，不再继续剩余档位
+    return { capabilities: unverifiedCapabilities(), redirectStatus: thinking.redirectStatus };
+  }
+  const thinkingProbeResults = thinking.results;
   const supportedThinkingLevels = THINKING_LEVELS.filter((lv) =>
     thinkingProbeResults.some((p) => p.level === lv && p.accepted)
   );
@@ -1085,11 +1153,14 @@ async function discoverCapabilities(
     parts.push('元数据未返回可确认的上下文长度档位');
   }
   return {
-    supportedThinkingLevels,
-    supportedContextLengths: metadata.supportedContextLengths,
-    thinkingProbeResults,
-    source: gotHttpResponse ? 'behavior_probe' : 'unverified',
-    note: `${parts.join('；')}。`
+    capabilities: {
+      supportedThinkingLevels,
+      supportedContextLengths: metadata.supportedContextLengths,
+      thinkingProbeResults,
+      source: gotHttpResponse ? 'behavior_probe' : 'unverified',
+      note: `${parts.join('；')}。`
+    },
+    redirectStatus: null
   };
 }
 

@@ -110,6 +110,20 @@ export type StoredApiKeyState = 'none' | 'ok' | 'secret_missing' | 'decrypt_fail
 /** 探查/保存失败的稳定错误码（不包含供应商原始报文或任何密钥片段） */
 export type ModelKeyErrorCode = 'NO_API_KEY' | 'API_KEY_DECRYPT_FAILED' | 'SESSION_SECRET_MISSING';
 
+/**
+ * 探查失败时的稳定分类（不包含供应商原始报文或任何密钥片段）：
+ * HTTP_3XX＝接口地址回了重定向（出站请求一律不跟随跳转，跳转目标可能指向内网或云元数据地址）。
+ */
+export type ModelProbeErrorCategory =
+  | 'MODEL_TIMEOUT'
+  | 'UPSTREAM_TIMEOUT'
+  | 'NETWORK_ERROR'
+  | 'HTTP_3XX'
+  | 'HTTP_401_403'
+  | 'HTTP_429'
+  | 'HTTP_4XX'
+  | 'HTTP_5XX';
+
 export interface ModelConfigProbeResult extends ModelProbeCapabilities {
   ok: boolean;
   connectivity: 'ok' | 'failed';
@@ -119,8 +133,8 @@ export interface ModelConfigProbeResult extends ModelProbeCapabilities {
   message: string;
   /** 稳定错误码：仅在无法发起探查（未配置密钥 / 密文无法解密 / 缺少 SESSION_SECRET）时返回 */
   code?: ModelKeyErrorCode;
-  /** 探查失败时的稳定分类（MODEL_TIMEOUT / UPSTREAM_TIMEOUT / NETWORK_ERROR / HTTP_401_403 / HTTP_429 / HTTP_4XX / HTTP_5XX） */
-  errorCategory?: string;
+  /** 探查失败时的稳定分类（MODEL_TIMEOUT / UPSTREAM_TIMEOUT / NETWORK_ERROR / HTTP_3XX / HTTP_401_403 / HTTP_429 / HTTP_4XX / HTTP_5XX） */
+  errorCategory?: ModelProbeErrorCategory;
 }
 
 /** 服务端生效配置（LLMConfig 的超集，附带版本与调优参数） */

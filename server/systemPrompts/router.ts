@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { getAuthUser, requireAuth, requireDeveloper } from '../auth/middleware';
 import { getEffectiveLLMConfig } from '../modelConfig/store';
+import { REDIRECT_ERROR_MESSAGE } from '../../shared/agent/errors';
 import {
   SystemPromptValidationError,
   getPublicSystemPrompts,
@@ -85,9 +86,22 @@ export function createSystemPromptsRouter(): Router {
             max_tokens: 16,
             stream: false
           }),
+          // 不跟随重定向：白名单只校验填写的接口地址，跳转目标可能指向内网或云元数据地址
+          redirect: 'manual',
           signal: AbortSignal.timeout(Math.min(cfg.timeoutMs || 30000, 20000))
         });
         const latencyMs = Date.now() - started;
+        if (resp.status >= 300 && resp.status < 400) {
+          // 3xx 一律当失败：不跟随、不读取跳转目标返回的正文
+          const message = `${REDIRECT_ERROR_MESSAGE}（HTTP ${resp.status}）`;
+          res.json({
+            ok: false,
+            code: 'HTTP_3XX',
+            message,
+            test: { ok: false, model: cfg.model, latencyMs, message }
+          });
+          return;
+        }
         if (!resp.ok) {
           res.json({
             ok: true,

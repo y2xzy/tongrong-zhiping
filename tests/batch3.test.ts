@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { closeServerSafely, removeDirSafely, restoreEnv, snapshotEnv } from './helpers/testEnv';
@@ -246,6 +247,64 @@ describe('系统提示词服务端管理接口（/api/admin/system-prompts，仅
     expect(tested.json.test.message).toContain('SESSION_SECRET');
     expect(tested.text).not.toContain('sk-super-secret-probe');
   });
+
+  it('测试系统提示词的请求不跟随重定向：303 指向内网地址时零请求，返回 ok=false 且文案含“重定向”', async () => {
+    const hitsA: string[] = [];
+    const hitsB: string[] = [];
+
+    // 服务 B：模拟内网/云元数据地址
+    const serverB = http.createServer((req, res) => {
+      hitsB.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '收到' } }] }));
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', () => resolve()));
+    const portB = (serverB.address() as AddressInfo).port;
+
+    // 服务 A：接口地址，对 /chat/completions 回 303，Location 指向服务 B
+    const serverA = http.createServer((req, res) => {
+      hitsA.push(`${req.method} ${req.url}`);
+      res.writeHead(303, { Location: `http://127.0.0.1:${portB}/internal${req.url}` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', () => resolve()));
+    const portA = (serverA.address() as AddressInfo).port;
+
+    try {
+      const saved = await api('/api/admin/model-config', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { baseUrl: `http://127.0.0.1:${portA}/v1`, apiKey: 'sk-system-prompt-probe-123456' }
+      });
+      expect(saved.status).toBe(200);
+
+      const tested = await api('/api/admin/system-prompts/test', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { prompts: DEFAULT_SYSTEM_PROMPTS, key: 'observation-tracker' }
+      });
+      expect(tested.status).toBe(200);
+      expect(tested.json.ok).toBe(false);
+      expect(tested.json.test.ok).toBe(false);
+      expect(tested.json.message).toContain('重定向');
+      expect(tested.json.test.message).toContain('重定向');
+      expect(tested.text).not.toContain('sk-system-prompt-probe-123456');
+      // 只发了那一次请求；跳转目标一个请求都没收到
+      expect(hitsA).toEqual(['POST /v1/chat/completions']);
+      expect(hitsB).toEqual([]);
+    } finally {
+      // 复位为公网地址并清掉本次写入的后台密钥，避免影响后续用例
+      await api('/api/admin/model-config', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { baseUrl: 'https://api.new-provider.example/v1', clearApiKey: true }
+      });
+      serverA.closeAllConnections();
+      serverB.closeAllConnections();
+      await new Promise<void>((resolve) => serverA.close(() => resolve()));
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+    }
+  });
 });
 
 describe('模型连通性探查能力发现：只报供应商元数据确认的能力，不凭空声称档位', () => {
@@ -409,5 +468,134 @@ describe('模型连通性探查能力发现：只报供应商元数据确认的�
     expect(JSON.stringify(audit)).not.toContain('sk-stored-probe-key-654321');
     expect(JSON.stringify(audit)).not.toContain(draftKey);
     await store.saveModelConfig({ clearApiKey: true }, actor);
+  });
+
+  it('探查出站请求不跟随重定向：303 指向内网地址时零请求，ok=false 且 errorCategory 为 HTTP_3XX', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'test';
+    const store = await loadStore();
+    const hitsA: string[] = [];
+    const hitsB: string[] = [];
+
+    // 服务 B：模拟内网/云元数据地址
+    const serverB = http.createServer((req, res) => {
+      hitsB.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }));
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', () => resolve()));
+    const portB = (serverB.address() as AddressInfo).port;
+
+    // 服务 A：接口地址，对任何请求回 303，Location 指向服务 B
+    const serverA = http.createServer((req, res) => {
+      hitsA.push(`${req.method} ${req.url}`);
+      res.writeHead(303, { Location: `http://127.0.0.1:${portB}/internal${req.url}` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', () => resolve()));
+    const portA = (serverA.address() as AddressInfo).port;
+
+    try {
+      const result = await store.probeModelConfig(
+        {
+          model: 'deepseek-chat',
+          baseUrl: `http://127.0.0.1:${portA}/v1`,
+          apiKey: 'sk-probe-redirect-123456'
+        },
+        actor
+      );
+      expect(result.ok).toBe(false);
+      expect(result.errorCategory).toBe('HTTP_3XX');
+      expect(result.message).toContain('HTTP_3XX');
+      expect(result.message).toContain('重定向');
+      expect(JSON.stringify(result)).not.toContain('sk-probe-redirect-123456');
+      // 遇到 3xx 立即停止：只发了连通性那一次请求，没有 /models 与思考档位探查
+      expect(hitsA).toEqual(['POST /v1/chat/completions']);
+      // 跳转目标一个请求都没收到
+      expect(hitsB).toEqual([]);
+    } finally {
+      serverA.closeAllConnections();
+      serverB.closeAllConnections();
+      await new Promise<void>((resolve) => serverA.close(() => resolve()));
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
+  it('后续探查（/models 与思考档位）遇到 3xx 同样立即停止并报 HTTP_3XX，跳转目标零请求', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'test';
+
+    async function runScenario(
+      decide: (url: string, body: string) => 'ok' | 'redirect'
+    ): Promise<{ hitsA: string[]; hitsB: string[]; result: any }> {
+      const store = await loadStore();
+      const hitsA: string[] = [];
+      const hitsB: string[] = [];
+
+      const serverB = http.createServer((req, res) => {
+        hitsB.push(`${req.method} ${req.url}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }));
+      });
+      await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', () => resolve()));
+      const portB = (serverB.address() as AddressInfo).port;
+
+      const serverA = http.createServer((req, res) => {
+        hitsA.push(`${req.method} ${req.url}`);
+        let body = '';
+        req.on('data', (chunk) => {
+          body += String(chunk);
+        });
+        req.on('end', () => {
+          if (decide(req.url ?? '', body) === 'redirect') {
+            res.writeHead(303, { Location: `http://127.0.0.1:${portB}/internal${req.url}` });
+            res.end();
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }], choices: [{ message: { content: 'pong' } }] }));
+        });
+      });
+      await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', () => resolve()));
+      const portA = (serverA.address() as AddressInfo).port;
+
+      try {
+        const result = await store.probeModelConfig(
+          { model: 'deepseek-chat', baseUrl: `http://127.0.0.1:${portA}/v1`, apiKey: 'sk-probe-redirect-123456' },
+          actor
+        );
+        return { hitsA, hitsB, result };
+      } finally {
+        serverA.closeAllConnections();
+        serverB.closeAllConnections();
+        await new Promise<void>((resolve) => serverA.close(() => resolve()));
+        await new Promise<void>((resolve) => serverB.close(() => resolve()));
+      }
+    }
+
+    try {
+      // 场景一：连通性正常，/models 回 303 —— 不再继续思考档位探查
+      const modelsRedirect = await runScenario((url) => (url.endsWith('/models') ? 'redirect' : 'ok'));
+      expect(modelsRedirect.result.ok).toBe(false);
+      expect(modelsRedirect.result.errorCategory).toBe('HTTP_3XX');
+      expect(modelsRedirect.hitsA).toEqual(['POST /v1/chat/completions', 'GET /v1/models']);
+      expect(modelsRedirect.hitsB).toEqual([]);
+
+      // 场景二：连通性与 /models 正常，第一个思考档位探查回 303 —— 不再继续剩余档位
+      const thinkingRedirect = await runScenario((_url, body) =>
+        body.includes('reasoning_effort') ? 'redirect' : 'ok'
+      );
+      expect(thinkingRedirect.result.ok).toBe(false);
+      expect(thinkingRedirect.result.errorCategory).toBe('HTTP_3XX');
+      expect(thinkingRedirect.hitsA).toEqual([
+        'POST /v1/chat/completions',
+        'GET /v1/models',
+        'POST /v1/chat/completions'
+      ]);
+      expect(thinkingRedirect.hitsB).toEqual([]);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
   });
 });
