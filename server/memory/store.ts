@@ -9,7 +9,6 @@ import {
 import type { ClassContext } from '../../shared/classContext';
 import { CLASS_TYPE_LABELS, CLASS_TYPE_OPTIONS } from '../../shared/classContext';
 import {
-  addRecordTombstone,
   addTombstones,
   isRecordTombstoned,
   isSessionTombstoned,
@@ -1022,9 +1021,19 @@ export function resolveMemoryConflict(
   return updated;
 }
 
+type MemoryTombstoneInput = { kind: 'memory' | 'record'; targetId: string; ownerUserId: string; reason: string };
+
+function memoryTombstoneEntries(userId: string, ids: string[], reason: string): MemoryTombstoneInput[] {
+  const entries: MemoryTombstoneInput[] = [];
+  for (const id of ids) {
+    entries.push({ kind: 'memory', targetId: id, ownerUserId: userId, reason });
+    entries.push({ kind: 'record', targetId: `memories:${id}`, ownerUserId: userId, reason });
+  }
+  return entries;
+}
+
 function tombstoneMemory(userId: string, id: string, reason: string): void {
-  addTombstones([{ kind: 'memory', targetId: id, ownerUserId: userId, reason }]);
-  addRecordTombstone(userId, 'memories', id, reason);
+  addTombstones(memoryTombstoneEntries(userId, [id], reason));
 }
 
 /** 删除单条记忆：被删记录参与中的待确认冲突自动取消（旧记忆恢复生效 / 待确认新记忆作废）。 */
@@ -1061,7 +1070,7 @@ export function deleteMemory(userId: string, id: string, actor?: MemoryActor): b
 export function clearMemories(userId: string, actor?: MemoryActor): number {
   const ids = listRaw(userId).map((m) => m.id);
   const result = clearCollection(userId, 'memories', { bumpVersion: false });
-  for (const id of ids) tombstoneMemory(userId, id, 'memories_cleared');
+  if (ids.length > 0) addTombstones(memoryTombstoneEntries(userId, ids, 'memories_cleared'));
   auditMemoryAction('clear_memories', userId, actor, {
     resourceType: 'memory',
     detail: { scope: 'all', removed: result.removed }
@@ -1091,13 +1100,15 @@ export function clearMemoriesByClass(userId: string, classKeyRaw: string, actor?
   if (!key) throw new MemoryError('INVALID_CLASS', '请指定要清空的班级。');
   const targets = listRaw(userId).filter((m) => matchesClassKey(m, key));
   let removed = 0;
+  const clearedIds: string[] = [];
   for (const target of targets) {
     const res = deleteRecord(userId, 'memories', target.id, { bumpVersion: false });
     if (res.removed) {
-      tombstoneMemory(userId, target.id, 'class_memories_cleared');
+      clearedIds.push(target.id);
       removed += 1;
     }
   }
+  if (clearedIds.length > 0) addTombstones(memoryTombstoneEntries(userId, clearedIds, 'class_memories_cleared'));
   auditMemoryAction('clear_memories', userId, actor, {
     resourceType: 'class',
     resourceId: `*${normalizeAliasKey(key).length}`,
@@ -1114,13 +1125,15 @@ export function clearMemoriesByChild(userId: string, aliasRaw: string, actor?: M
     (m) => m.scope === 'child' && normalizeAliasKey(m.childAlias ?? '') === key
   );
   let removed = 0;
+  const clearedIds: string[] = [];
   for (const target of targets) {
     const res = deleteRecord(userId, 'memories', target.id, { bumpVersion: false });
     if (res.removed) {
-      tombstoneMemory(userId, target.id, 'child_memories_cleared');
+      clearedIds.push(target.id);
       removed += 1;
     }
   }
+  if (clearedIds.length > 0) addTombstones(memoryTombstoneEntries(userId, clearedIds, 'child_memories_cleared'));
   auditMemoryAction('clear_memories', userId, actor, {
     resourceType: 'child',
     resourceId: `*${key.length}`,

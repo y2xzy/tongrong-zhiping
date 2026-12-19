@@ -15,6 +15,8 @@ export interface UserRecord {
   passwordHash: string;
   salt: string;
   pwdVersion: number;
+  /** 每账号持久化的会话版本：登录、登出、修改密码时递增，旧 Cookie 立即失效 */
+  sessionVersion: number;
   disabled: boolean;
   deletedAt: string | null;
   dailyQuota: number;
@@ -103,6 +105,7 @@ export function ensureAuthInitialized(): void {
     passwordHash: hash,
     salt,
     pwdVersion: 1,
+    sessionVersion: 1,
     disabled: false,
     deletedAt: null,
     dailyQuota: 0,
@@ -123,7 +126,20 @@ export function readUsersSync(): UserRecord[] {
   try {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<UsersFile> | UserRecord[];
     const list = Array.isArray(raw) ? raw : Array.isArray(raw?.users) ? raw.users : [];
-    return list.filter((u): u is UserRecord => Boolean(u) && typeof u.id === 'string');
+    // 兼容旧 users.json：缺失 pwdVersion/sessionVersion 时按 1 归一化，下一次写入即持久化
+    return list
+      .filter((u): u is UserRecord => Boolean(u) && typeof u.id === 'string')
+      .map((u) => ({
+        ...u,
+        pwdVersion:
+          typeof u.pwdVersion === 'number' && Number.isFinite(u.pwdVersion) && u.pwdVersion >= 1 ? u.pwdVersion : 1,
+        sessionVersion:
+          typeof (u as Partial<UserRecord>).sessionVersion === 'number' &&
+          Number.isFinite((u as Partial<UserRecord>).sessionVersion) &&
+          ((u as Partial<UserRecord>).sessionVersion as number) >= 1
+            ? ((u as Partial<UserRecord>).sessionVersion as number)
+            : 1
+      }));
   } catch {
     return [];
   }

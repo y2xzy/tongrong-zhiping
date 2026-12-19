@@ -272,6 +272,65 @@ function getBuiltinDupIndex(): Map<string, { id: string; title: string }> {
 
 export const MAX_UPLOAD_BYTES = 3 * 1024 * 1024;
 export const MAX_STORED_TEXT_CHARS = 60000;
+export const MAX_PDF_STREAM_INFLATED_BYTES = 16 * 1024 * 1024;
+export const MAX_PDF_TOTAL_INFLATED_BYTES = 32 * 1024 * 1024;
+export const MAX_DOCX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+export const MAX_DOCX_ENTRIES = 2000;
+
+function isZlibOutputLimitError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const code = (err as NodeJS.ErrnoException).code;
+  return code === 'ERR_BUFFER_TOO_LARGE' || /maxOutputLength|Cannot create a Buffer larger|larger than/i.test(err.message);
+}
+
+function validateDocxZipArchive(buffer: Buffer): void {
+  // 读取 ZIP 中央目录：在真正交给 mammoth 解压前，先按条目数、未压缩总量和 ZIP64 限制校验
+  const minEocdSize = 22;
+  const maxComment = 0xffff;
+  const searchStart = Math.max(0, buffer.length - minEocdSize - maxComment);
+  let eocdOffset = -1;
+  for (let i = buffer.length - minEocdSize; i >= searchStart; i -= 1) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) {
+    throw new KbAdminError('UNPARSABLE', 'Word 文档结构不完整或已损坏。');
+  }
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  const directorySize = buffer.readUInt32LE(eocdOffset + 12);
+  const directoryOffset = buffer.readUInt32LE(eocdOffset + 16);
+  if (totalEntries === 0xffff || directorySize === 0xffffffff || directoryOffset === 0xffffffff) {
+    throw new KbAdminError('FILE_TOO_LARGE', 'Word 文档结构过大，已拒绝解析。');
+  }
+  if (totalEntries > MAX_DOCX_ENTRIES) {
+    throw new KbAdminError('FILE_TOO_LARGE', `Word 文档压缩包条目过多（共 ${totalEntries} 个，上限 ${MAX_DOCX_ENTRIES} 个），已拒绝解析。`);
+  }
+  if (directoryOffset + directorySize > buffer.length) {
+    throw new KbAdminError('UNPARSABLE', 'Word 文档压缩目录损坏，无法校验。');
+  }
+  let pos = directoryOffset;
+  let totalUncompressed = 0;
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (pos + 46 > buffer.length || buffer.readUInt32LE(pos) !== 0x02014b50) {
+      throw new KbAdminError('UNPARSABLE', 'Word 文档压缩目录损坏，无法校验。');
+    }
+    const compressedSize = buffer.readUInt32LE(pos + 20);
+    const uncompressedSize = buffer.readUInt32LE(pos + 24);
+    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
+      throw new KbAdminError('FILE_TOO_LARGE', 'Word 文档使用了过大的 ZIP64 结构，已拒绝解析。');
+    }
+    totalUncompressed += uncompressedSize;
+    if (totalUncompressed > MAX_DOCX_UNCOMPRESSED_BYTES) {
+      throw new KbAdminError('FILE_TOO_LARGE', 'Word 文档解压后内容过大，已拒绝解析。');
+    }
+    const nameLen = buffer.readUInt16LE(pos + 28);
+    const extraLen = buffer.readUInt16LE(pos + 30);
+    const commentLen = buffer.readUInt16LE(pos + 32);
+    pos += 46 + nameLen + extraLen + commentLen;
+  }
+}
 
 function cleanExtractedText(raw: string): string {
   return raw
@@ -380,6 +439,7 @@ export function extractPdfText(buffer: Buffer): string | null {
     const chunks: string[] = [];
     const streamRe = /stream\r?\n/g;
     let match: RegExpExecArray | null;
+    let totalInflatedBytes = 0;
     while ((match = streamRe.exec(raw)) !== null) {
       const start = match.index + match[0].length;
       const end = raw.indexOf('endstream', start);
@@ -387,16 +447,29 @@ export function extractPdfText(buffer: Buffer): string | null {
       const streamText = raw.slice(start, end).replace(/\r?\n$/, '');
       const streamBuf = Buffer.from(streamText, 'latin1');
       if (streamBuf.length === 0 || streamBuf.length > 4 * 1024 * 1024) continue;
-      let decoded: string | null = null;
+      let decodedBuf: Buffer | null = null;
       try {
-        decoded = zlib.inflateSync(streamBuf).toString('latin1');
-      } catch {
+        decodedBuf = zlib.inflateSync(streamBuf, { maxOutputLength: MAX_PDF_STREAM_INFLATED_BYTES });
+      } catch (err) {
+        if (isZlibOutputLimitError(err)) {
+          throw new KbAdminError('FILE_TOO_LARGE', 'PDF 内容流解压后过大，已拒绝解析。');
+        }
         try {
-          decoded = zlib.inflateRawSync(streamBuf).toString('latin1');
-        } catch {
-          decoded = null;
+          decodedBuf = zlib.inflateRawSync(streamBuf, { maxOutputLength: MAX_PDF_STREAM_INFLATED_BYTES });
+        } catch (err2) {
+          if (isZlibOutputLimitError(err2)) {
+            throw new KbAdminError('FILE_TOO_LARGE', 'PDF 内容流解压后过大，已拒绝解析。');
+          }
+          decodedBuf = null;
         }
       }
+      if (decodedBuf) {
+        totalInflatedBytes += decodedBuf.length;
+        if (totalInflatedBytes > MAX_PDF_TOTAL_INFLATED_BYTES) {
+          throw new KbAdminError('FILE_TOO_LARGE', 'PDF 解压后的累计内容过大，已拒绝解析。');
+        }
+      }
+      let decoded: string | null = decodedBuf ? decodedBuf.toString('latin1') : null;
       if (!decoded && /\bBT\b/.test(streamText)) decoded = streamText;
       if (!decoded || !/\bBT\b/.test(decoded)) continue;
       const text = extractTextFromContentStream(decoded);
@@ -407,7 +480,8 @@ export function extractPdfText(buffer: Buffer): string | null {
     const meaningful = merged.replace(/[\s\u0000-\u001f]/g, '');
     if (meaningful.length < 10) return null;
     return merged;
-  } catch {
+  } catch (err) {
+    if (err instanceof KbAdminError) throw err;
     return null;
   }
 }
@@ -428,11 +502,23 @@ export async function parseUploadedBuffer(
     return { text: buffer.toString('utf8').trim() ? cleanExtractedText(buffer.toString('utf8')) : null, fileType };
   }
   if (ext === 'docx') {
+    // 文件头魔数校验：.docx 必须是 ZIP（PK\x03\x04），不能只信后缀
+    if (
+      buffer.length < 4 ||
+      buffer[0] !== 0x50 ||
+      buffer[1] !== 0x4b ||
+      (buffer[2] !== 0x03 || buffer[3] !== 0x04)
+    ) {
+      throw new KbAdminError('UNSUPPORTED_FILE', '文件内容与 .docx 扩展名不匹配，请确认文件没有损坏或被改后缀。');
+    }
+    // 解析前先读取压缩目录，拒绝条目过多或解压膨胀超限的文档
+    validateDocxZipArchive(buffer);
     try {
       const result = await mammoth.extractRawText({ buffer });
       const text = cleanExtractedText(result.value || '');
       return text ? { text, fileType } : { text: null, fileType, error: '文档里没有可用文字' };
-    } catch {
+    } catch (err) {
+      if (err instanceof KbAdminError) throw err;
       return { text: null, fileType, error: 'Word 文档解析失败' };
     }
   }
@@ -440,6 +526,9 @@ export async function parseUploadedBuffer(
     return { text: null, fileType, error: '暂不支持旧版 .doc，请另存为 .docx 或 .pdf 后再上传' };
   }
   if (ext === 'pdf') {
+    if (buffer.length < 5 || buffer.subarray(0, 5).toString('latin1') !== '%PDF-') {
+      throw new KbAdminError('UNSUPPORTED_FILE', '文件内容与 .pdf 扩展名不匹配，请确认文件没有损坏或被改后缀。');
+    }
     const text = extractPdfText(buffer);
     return text ? { text, fileType } : { text: null, fileType, error: '未能从 PDF 中提取到文字（可能是扫描件或加密文件）' };
   }

@@ -12,14 +12,19 @@ import { isRecordTombstoned, isTombstoned } from '../privacy/tombstones';
 export const WORKSPACE_COLLECTIONS = ['sessions', 'archives', 'savedPlans', 'interactionLogs', 'feedbacks', 'memories'] as const;
 export type WorkspaceCollection = (typeof WORKSPACE_COLLECTIONS)[number];
 
-/** 前端 API 用的集合路由名 ↔ 存储字段名 */
-export const COLLECTION_ROUTES: Record<string, WorkspaceCollection> = {
+/** 客户端可通过工作区接口整表写入/导入的集合；memories 与 feedbacks 只能走 /api/memory 与 /api/feedback。 */
+export const CLIENT_WRITABLE_COLLECTIONS = ['sessions', 'archives', 'savedPlans', 'interactionLogs'] as const;
+export type ClientWritableCollection = (typeof CLIENT_WRITABLE_COLLECTIONS)[number];
+
+/** 仅服务端内部/专用接口可写的集合，客户端工作区写接口遇到时返回 403。 */
+export const SERVER_ONLY_COLLECTIONS = ['feedbacks', 'memories'] as const;
+
+/** 前端 API 用的集合路由名 ↔ 存储字段名（仅客户端可写集合） */
+export const COLLECTION_ROUTES: Record<string, ClientWritableCollection> = {
   sessions: 'sessions',
   archives: 'archives',
   'saved-plans': 'savedPlans',
-  'interaction-logs': 'interactionLogs',
-  feedbacks: 'feedbacks',
-  memories: 'memories'
+  'interaction-logs': 'interactionLogs'
 };
 
 /** 每个集合的容量上限（防止单账号把磁盘写爆） */

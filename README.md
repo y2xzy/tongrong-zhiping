@@ -102,9 +102,20 @@ npm run dev
 - **备份恢复与删除说明**：详见 `docs/P0-3-数据安全导出与删除说明.md`；备份必须停机并在数据目录外创建，恢复目标目录必须为空；删除前的旧备份恢复会带回已删数据，需按说明销毁旧备份。生产数据删除仍需项目方在真实数据目录执行，不将测试删除视为生产删除已完成。
 - **边界**：当前 JSON 存储仅支持单实例，进程内锁/`lease` 不是多实例锁；本地浏览器导出（非助手 exportDoc）尚未接入统一确认与审计；未改 Agent 规划逻辑。
 
+## 上线安全包（访问控制、稳定性与工程基线）
+
+- **工作区写接口收口**：客户端可写集合仅限 `sessions`、`archives`、`savedPlans`、`interactionLogs`；`memories` 与 `feedbacks` 属于服务端数据，只能走 `/api/memory`、`/api/feedback`，对这两类集合调用 `PUT /api/workspace/:collection` 或 `POST /api/workspace/import` 返回 `403 CLIENT_WRITE_FORBIDDEN`。导入接口对 camelCase 字段同样做大小校验。
+- **CSRF 来源校验**：对 `POST/PUT/PATCH/DELETE` 校验 `Sec-Fetch-Site: cross-site` 与 `Origin`/`Host` 一致性，不一致返回 `403`；两者都不存在（命令行/测试）时放行。反代部署需设置 `TRUST_PROXY=1` 并传递 `Host`、`X-Forwarded-Host`、`X-Forwarded-Proto`。
+- **会话吊销与单设备策略**：每个账号持久化 `sessionVersion` 写入 Cookie 签名载荷与用户文件。**同一账号再次登录会让此前所有设备下线**；退出登录、修改密码也会让旧 Cookie 立即失效（`401`）；管理员重置密码、调整角色或禁用账号同样下线其旧会话。修改密码接口增加失败限流（账号 5 次/10 分钟返回 `423 ACCOUNT_LOCKED`，同一 IP 20 次/10 分钟返回 `429 TOO_MANY_ATTEMPTS`）。旧版 `users.json` 读取时会自动把缺失的 `pwdVersion`/`sessionVersion` 归一化为 `1`，无需手工迁移。
+- **模型配置安全**：`baseUrl` 在保存与连通性探查时都禁止回环、内网、链路本地与云元数据地址（`127/8`、`10/8`、`172.16/12`、`192.168/16`、`169.254/16`、`::1`、`fc00::/7`、`fe80::/10`、IPv4-mapped IPv6 与 `localhost`）。API Key 加密改为用 HKDF-SHA256 从 `SESSION_SECRET` 派生独立密钥，AES-256-GCM 固定 `authTagLength=16`；旧版 SHA-256 直接派生密文在加载时可一次性解密并自动用新密钥重新加密保存（写 `migrate` 审计，不落明文、不回显密钥）。`SESSION_SECRET` 变更后旧密文仍无法解密，需要重新在后台填写。
+- **上传解析防护**：上传 `.pdf` / `.docx` 先校验文件头魔数（`%PDF-`、ZIP `PK\x03\x04`），不只看后缀；PDF 内容流 `inflateSync`/`inflateRawSync` 单流上限 16MB、单文件累计 32MB；`.docx` 在交给 mammoth 前读取 ZIP 中央目录，条目数超过 2000 或未压缩总量超过 64MB（含 ZIP64 标记）直接拒绝并返回 413/400。
+- **稳定性**：墓碑集合按数据目录首次读取后常驻内存，写入单次落盘，`clearMemories` 等批量删除只写一次；助手租约续约纳入 run 锁，取消/计划事件使用不含事件列表的快照避免自引用膨胀，启动恢复最多 3 次（超过标记 `RECOVERY_LIMIT_EXCEEDED` 失败），同一账号并发 `/api/assistant/run` 只允许一个成功；`/api/chat` 与 `/api/run-module` 的 SSE 增加 `X-Accel-Buffering: no` 与 15 秒心跳；进程注册 `unhandledRejection`/`uncaughtException` 兜底（脱敏日志、释放 `instance.lock` 后退出）；所有请求返回 `X-Request-Id`。
+- **工程与部署基线**：`engines` 要求 Node >=22，`tsx` 移入 `dependencies`，`npm start` 在 Windows/Linux 都以生产模式启动并托管 `dist/`；启用 helmet 的 nosniff、frameguard、referrer-policy（CSP 默认关闭，可设 `CSP_ENABLED=1` 开启）与 compression（SSE 排除）；新增 GitHub Actions CI、`deploy/`（PM2 fork 单实例、Nginx/Caddy 示例、每日备份脚本）与 `DEPLOY.md`；`.env.example` 补齐全部实际读取变量，`.gitignore` 忽略 `*.pem`、`*.key`、`knowledge_base*.json`。
+
 ## 当前验收边界
 
-- `npm run typecheck`、`npm test`（连续 3 次通过）和 `npm run build` 已通过当前阶段验收（当前 47 个测试文件、434 个用例全部通过；包含 P0/P1 专项测试、D1–D5、D7 修复测试、第 19 批观察评估与模型超时整改、思考强度映射及部署前截断补刀/伦理护栏补洞；真实浏览器复验记录见 `验收记录\18-真实浏览器D1-D5复验\验收报告.md`）。
+- `npm run typecheck`、`npm test`（连续 3 次通过）和 `npm run build` 已通过当前阶段验收（当前 48 个测试文件、457 个用例全部通过；包含 P0/P1 专项测试、D1–D5、D7 修复测试、第 19 批观察评估与模型超时整改、思考强度映射、部署前截断补刀/伦理护栏补洞及上线安全包测试；真实浏览器复验记录见 `验收记录\18-真实浏览器D1-D5复验\验收报告.md`）。
+- 上线安全包（2026-12-19）：自动化测试覆盖工作区旁路 403、CSRF 来源校验、登出/再登录/改密限流、内网 baseUrl 拒绝、旧密文自动迁移、PDF/docx 解压膨胀与魔数拒绝、1000 条墓碑缓存读盘计数、连续取消 20 次稳定、同账号并发 `/run` 互斥、恢复次数上限、子进程未捕获异常脱敏日志与锁释放、SSE 响应头与 `X-Request-Id`。Nginx/Caddy 实机反代、HTTPS 证书与 PM2 生产启动、每日备份脚本的真实定时执行尚未在真实服务器上验证。
 - GLM-5.3-Flash 真实模型复验（2026-12-19）：`low` 档完整观察评估通过（43.6 秒，HTTP 200，`completion_tokens=2204`，`reasoning_tokens=16`）；临时 `maxTokens=1024` + `max` 档触发 `MODEL_OUTPUT_TRUNCATED`（HTTP 502，仅 1 条模型调用日志）；验收后已恢复 `low / 8192 / 60000`，生产 3001 已重启加载最新代码且健康状态为 `ready`。
 - 50 条知识库抽查清单和项目方确认模板已经生成，但逐条项目方确认尚未填写。未确认内容不会进入生产索引。
 - 真实视觉模型 OCR、390×844 / 1280×800 / 1440×900 三种视口的全流程复核，以及实体 3D 打印和切片打样仍需单独实测。

@@ -1,7 +1,10 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import compression from 'compression';
 import path from 'node:path';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolveLLMConfig } from './llmConfig';
 import { createAuthRouter } from './auth/router';
@@ -36,7 +39,137 @@ import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MODEL_KEY_PRIORITY_HINT = '后台加密密钥 > 服务端环境变量 > 未配置';
 
+export const SSE_HEARTBEAT_INTERVAL_MS = 15_000;
+
+declare global {
+  namespace Express {
+    interface Request {
+      requestId?: string;
+    }
+  }
+}
+
+export function getRequestId(req: Request): string {
+  return req.requestId ?? '';
+}
+
+export function isCspEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = (env.CSP_ENABLED ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'on';
+}
+
+const CSP_DIRECTIVES = {
+  defaultSrc: ["'self'"],
+  scriptSrc: ["'self'"],
+  styleSrc: ["'self'", "'unsafe-inline'"],
+  imgSrc: ["'self'", 'data:', 'blob:'],
+  connectSrc: ["'self'"],
+  fontSrc: ["'self'", 'data:'],
+  objectSrc: ["'none'"],
+  frameAncestors: ["'self'"],
+  baseUri: ["'self'"],
+  formAction: ["'self'"]
+};
+
+/** 请求级 requestId：写入 req.requestId 并通过 X-Request-Id 返回，便于跨日志追踪。 */
+export function createRequestIdMiddleware() {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const incoming = String(req.headers['x-request-id'] ?? '').trim();
+    const requestId = /^[A-Za-z0-9._-]{8,64}$/.test(incoming) ? incoming : `req_${randomUUID()}`;
+    req.requestId = requestId;
+    res.setHeader('X-Request-Id', requestId);
+    next();
+  };
+}
+
+/** 安全响应头：先开启 nosniff、frameguard、referrer-policy；CSP 默认关闭，通过 CSP_ENABLED=1 开启。 */
+export function createSecurityHeadersMiddleware(env: NodeJS.ProcessEnv = process.env) {
+  return helmet({
+    contentSecurityPolicy: isCspEnabled(env) ? { directives: CSP_DIRECTIVES } : false,
+    noSniff: true,
+    frameguard: { action: 'sameorigin' },
+    referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+    crossOriginEmbedderPolicy: false,
+    crossOriginOpenerPolicy: false,
+    crossOriginResourcePolicy: false,
+    dnsPrefetchControl: false,
+    hsts: false,
+    ieNoOpen: false,
+    originAgentCluster: false,
+    permittedCrossDomainPolicies: false,
+    xssFilter: false
+  });
+}
+
+function createCompressionMiddleware() {
+  return compression({
+    threshold: 1024,
+    filter: (req: Request, res: Response) => {
+      // SSE 必须关闭压缩，避免代理/压缩缓冲导致事件延迟
+      const accept = String(req.headers.accept ?? '');
+      if (accept.includes('text/event-stream')) return false;
+      if (req.path === '/api/chat' || req.path === '/api/run-module' || req.path.startsWith('/api/assistant')) return false;
+      return compression.filter(req, res);
+    }
+  });
+}
+
 export { mapAgentError } from './errorMap';
+
+const CSRF_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function normalizedHost(rawHost: string, protocol: string): string {
+  const host = rawHost.trim().toLowerCase();
+  if (!host) return '';
+  try {
+    return new URL(`${protocol}//${host}`).host.toLowerCase();
+  } catch {
+    return host;
+  }
+}
+
+/**
+ * CSRF 来源校验：对 POST/PUT/PATCH/DELETE 检查 Origin 与 Sec-Fetch-Site。
+ * - Origin 存在且与当前主机不一致 → 403；
+ * - Sec-Fetch-Site 为 cross-site → 403；
+ * - 两者都不存在（命令行/测试）→ 放行。
+ */
+export function createCsrfMiddleware() {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (CSRF_SAFE_METHODS.has(req.method.toUpperCase())) {
+      next();
+      return;
+    }
+    const secFetchSite = String(req.headers['sec-fetch-site'] ?? '').trim().toLowerCase();
+    if (secFetchSite === 'cross-site') {
+      res.status(403).json({ ok: false, code: 'CSRF_CROSS_SITE', message: '请求来源校验未通过。' });
+      return;
+    }
+    const origin = req.headers.origin;
+    if (origin !== undefined) {
+      let originUrl: URL;
+      try {
+        originUrl = new URL(String(origin));
+        if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') throw new Error('BAD_PROTOCOL');
+      } catch {
+        res.status(403).json({ ok: false, code: 'CSRF_ORIGIN_MISMATCH', message: '请求来源校验未通过。' });
+        return;
+      }
+      const allowedHosts = new Set<string>();
+      const host = req.headers.host;
+      if (host) allowedHosts.add(normalizedHost(String(host), originUrl.protocol));
+      if (process.env.TRUST_PROXY === '1') {
+        const forwarded = String(req.headers['x-forwarded-host'] ?? '').split(',')[0] ?? '';
+        if (forwarded.trim()) allowedHosts.add(normalizedHost(forwarded, originUrl.protocol));
+      }
+      if (!allowedHosts.has(originUrl.host.toLowerCase())) {
+        res.status(403).json({ ok: false, code: 'CSRF_ORIGIN_MISMATCH', message: '请求来源校验未通过。' });
+        return;
+      }
+    }
+    next();
+  };
+}
 
 export function createApp(): express.Express {
   ensureAuthInitialized();
@@ -50,6 +183,10 @@ export function createApp(): express.Express {
     app.set('trust proxy', 1);
   }
 
+  app.use(createRequestIdMiddleware());
+  app.use(createSecurityHeadersMiddleware());
+  app.use(createCompressionMiddleware());
+
   // 生产环境同源部署不挂跨域；仅本地开发（Vite 5173）放行指定来源。
   if (process.env.NODE_ENV !== 'production') {
     app.use(
@@ -61,6 +198,7 @@ export function createApp(): express.Express {
   }
 
   app.use(express.json({ limit: '6mb' }));
+  app.use(createCsrfMiddleware());
 
   // 健康/就绪接口：health 始终 200（存活探针，恢复失败也保留）；
   // ready 在 starting / recovery_failed 时返回 503 与稳定错误码，只有恢复完成才 ready=true。
@@ -541,12 +679,19 @@ export function createApp(): express.Express {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
 
     const sendEvent = (eventName: string, data: unknown) => {
       if (res.writableEnded || reqAbort.signal.aborted) return;
       res.write(`event: ${eventName}\n`);
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     };
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || reqAbort.signal.aborted) return;
+      res.write(': ping\n\n');
+    }, SSE_HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
 
     try {
       const result = await runAgentModule(body.payload, {
@@ -565,6 +710,7 @@ export function createApp(): express.Express {
         sendEvent('error', { code: mapped.code, message: mapped.message });
       }
     } finally {
+      clearInterval(heartbeat);
       if (!res.writableEnded) res.end();
     }
   });
@@ -630,12 +776,19 @@ export function createApp(): express.Express {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache');
     res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
 
     const sendEvent = (eventName: string, data: unknown) => {
       if (res.writableEnded || reqAbort.signal.aborted) return;
       res.write(`event: ${eventName}\n`);
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     };
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || reqAbort.signal.aborted) return;
+      res.write(': ping\n\n');
+    }, SSE_HEARTBEAT_INTERVAL_MS);
+    heartbeat.unref?.();
 
     try {
       const result = await runChatTurn(body.request, {
@@ -654,6 +807,7 @@ export function createApp(): express.Express {
         sendEvent('error', { code: mapped.code, message: mapped.message });
       }
     } finally {
+      clearInterval(heartbeat);
       if (!res.writableEnded) res.end();
     }
   });

@@ -1,0 +1,15 @@
+# 童融智评 Caddy 反向代理示例（自动 HTTPS）
+# 使用前把域名替换为实际值；.env 中设置 TRUST_PROXY=1，COOKIE_SECURE=auto（或 https）。
+
+your-domain.example {
+    encode zstd gzip
+
+    reverse_proxy 127.0.0.1:3001 {
+        # SSE 需要立即刷新，不做响应缓冲
+        flush_interval -1
+        transport http {
+            read_timeout 180s
+            write_timeout 180s
+        }
+    }
+}

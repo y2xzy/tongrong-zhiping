@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
+import { isIP } from 'node:net';
 import {
   DEFAULT_MODEL_TUNING,
   MODEL_CONFIG_LIMITS,
@@ -97,9 +98,21 @@ function envBaseline(): StoredModelConfig {
 }
 
 const API_KEY_ENC_PREFIX = 'v1:';
+const API_KEY_AUTH_TAG_LENGTH = 16;
+const API_KEY_HKDF_SALT = Buffer.from('trzp-model-config:api-key:salt:v2', 'utf8');
+const API_KEY_HKDF_INFO = Buffer.from('trzp-model-config:api-key:hkdf-sha256:v2', 'utf8');
 const LEGACY_THINKING_LEVEL = 'medium';
 
+/** 新方式：HKDF-SHA256 从 SESSION_SECRET 派生独立的 AES-256-GCM 密钥（与旧版 SHA-256 直接派生隔离）。 */
 function encryptionKey(): Buffer | null {
+  const secret = process.env.SESSION_SECRET?.trim();
+  if (!secret) return null;
+  const derived = hkdfSync('sha256', Buffer.from(secret, 'utf8'), API_KEY_HKDF_SALT, API_KEY_HKDF_INFO, 32);
+  return Buffer.from(derived);
+}
+
+/** 旧方式：仅用于读取历史密文并自动迁移，新写入一律使用 HKDF 派生密钥。 */
+function legacyEncryptionKey(): Buffer | null {
   const secret = process.env.SESSION_SECRET?.trim();
   if (!secret) return null;
   return createHash('sha256').update(`trzp-model-config:${secret}`).digest();
@@ -115,10 +128,27 @@ function encryptApiKey(plain: string): string {
     );
   }
   const iv = randomBytes(12);
-  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: API_KEY_AUTH_TAG_LENGTH });
   const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${API_KEY_ENC_PREFIX}${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
+}
+
+function decryptApiKeyWithKey(enc: string, key: Buffer): string | null {
+  try {
+    const parts = enc.slice(API_KEY_ENC_PREFIX.length).split('.');
+    if (parts.length !== 3) return null;
+    const iv = Buffer.from(parts[0], 'base64url');
+    const tag = Buffer.from(parts[1], 'base64url');
+    const ciphertext = Buffer.from(parts[2], 'base64url');
+    if (iv.length !== 12 || tag.length !== API_KEY_AUTH_TAG_LENGTH) return null;
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: API_KEY_AUTH_TAG_LENGTH });
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
+    return plain || null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -127,26 +157,23 @@ function encryptApiKey(plain: string): string {
  * - ok：当前 SESSION_SECRET 可解密；
  * - secret_missing：服务端缺少 SESSION_SECRET；
  * - decrypt_failed：SESSION_SECRET 已变更、密文损坏或格式不合法。
+ * 先用 HKDF 新密钥解密；失败再用旧方式解密一次，命中时标记 needsMigration 供加载时重新加密保存。
  */
-function inspectStoredApiKey(enc: unknown): { state: StoredApiKeyState; plain: string | null } {
-  if (enc === null || enc === undefined || enc === '') return { state: 'none', plain: null };
-  if (typeof enc !== 'string' || !enc.startsWith(API_KEY_ENC_PREFIX)) return { state: 'decrypt_failed', plain: null };
-  const key = encryptionKey();
-  if (!key) return { state: 'secret_missing', plain: null };
-  try {
-    const parts = enc.slice(API_KEY_ENC_PREFIX.length).split('.');
-    if (parts.length !== 3) return { state: 'decrypt_failed', plain: null };
-    const iv = Buffer.from(parts[0], 'base64url');
-    const tag = Buffer.from(parts[1], 'base64url');
-    const ciphertext = Buffer.from(parts[2], 'base64url');
-    const decipher = createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAuthTag(tag);
-    const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-    if (!plain) return { state: 'decrypt_failed', plain: null };
-    return { state: 'ok', plain };
-  } catch {
-    return { state: 'decrypt_failed', plain: null };
+function inspectStoredApiKey(enc: unknown): { state: StoredApiKeyState; plain: string | null; needsMigration: boolean } {
+  if (enc === null || enc === undefined || enc === '') return { state: 'none', plain: null, needsMigration: false };
+  if (typeof enc !== 'string' || !enc.startsWith(API_KEY_ENC_PREFIX)) {
+    return { state: 'decrypt_failed', plain: null, needsMigration: false };
   }
+  const key = encryptionKey();
+  if (!key) return { state: 'secret_missing', plain: null, needsMigration: false };
+  const withNewKey = decryptApiKeyWithKey(enc, key);
+  if (withNewKey) return { state: 'ok', plain: withNewKey, needsMigration: false };
+  const legacyKey = legacyEncryptionKey();
+  if (legacyKey) {
+    const withLegacyKey = decryptApiKeyWithKey(enc, legacyKey);
+    if (withLegacyKey) return { state: 'ok', plain: withLegacyKey, needsMigration: true };
+  }
+  return { state: 'decrypt_failed', plain: null, needsMigration: false };
 }
 
 /**
@@ -208,16 +235,37 @@ function loadState(): StoredModelConfig {
         apiKeyEncrypted,
         apiKeyUpdatedAt: apiKeyEncrypted && typeof raw.apiKeyUpdatedAt === 'string' ? raw.apiKeyUpdatedAt : null
       };
-      if (legacyMedium) {
+      let keyNeedsMigration = false;
+      let migratedPlain: string | null = null;
+      if (state.apiKeyEncrypted) {
+        const inspected = inspectStoredApiKey(state.apiKeyEncrypted);
+        if (inspected.needsMigration && inspected.plain) {
+          keyNeedsMigration = true;
+          migratedPlain = inspected.plain;
+        }
+      }
+      if (legacyMedium || keyNeedsMigration) {
         const migratedAt = new Date().toISOString();
         const previousVersion = state.version;
         state.version = previousVersion + 1;
         state.updatedAt = migratedAt;
         state.updatedBy = { id: 'system', username: 'system', displayName: '系统迁移' };
+        const changedFields: string[] = [];
+        const notes: string[] = [];
+        if (legacyMedium) {
+          changedFields.push('thinkingLevel');
+          notes.push(`存量思考强度 ${LEGACY_THINKING_LEVEL} 已自动迁移为 low（当前可选档位为 ${THINKING_LEVELS.join(' / ')}）`);
+        }
+        if (keyNeedsMigration && migratedPlain) {
+          // 旧密文能用旧方式解开：立即用 HKDF 新密钥重新加密保存，之后只按新方式解密
+          state.apiKeyEncrypted = encryptApiKey(migratedPlain);
+          changedFields.push('apiKey');
+          notes.push('存量 API Key 密文已自动迁移为 HKDF-SHA256 派生密钥（authTagLength=16）');
+        }
         try {
           persist(state);
         } catch {
-          // 即使磁盘暂时不可写，本次运行仍使用迁移后的 low，不阻断服务
+          // 即使磁盘暂时不可写，本次运行仍使用迁移后的配置，不阻断服务
         }
         appendAudit({
           at: migratedAt,
@@ -225,8 +273,8 @@ function loadState(): StoredModelConfig {
           byUsername: 'system',
           action: 'migrate',
           version: state.version,
-          changedFields: ['thinkingLevel'],
-          note: `存量思考强度 ${LEGACY_THINKING_LEVEL} 已自动迁移为 low（当前可选档位为 ${THINKING_LEVELS.join(' / ')}）`
+          changedFields,
+          note: notes.join('；')
         });
       }
       snapshots.set(state.version, buildEffective(state));
@@ -393,6 +441,104 @@ function validateNumber(v: unknown, field: string, label: string, min: number, m
   return v;
 }
 
+function parseIPv6Groups(rawHost: string): number[] | null {
+  let host = rawHost.toLowerCase().split('%')[0] ?? '';
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  const lastColon = host.lastIndexOf(':');
+  if (lastColon >= 0) {
+    const tail = host.slice(lastColon + 1);
+    if (tail.includes('.')) {
+      if (isIP(tail) !== 4) return null;
+      const p = tail.split('.').map((n) => Number(n));
+      const hi = ((p[0] ?? 0) << 8) | (p[1] ?? 0);
+      const lo = ((p[2] ?? 0) << 8) | (p[3] ?? 0);
+      host = `${host.slice(0, lastColon + 1)}${hi.toString(16)}:${lo.toString(16)}`;
+    }
+  }
+  const halves = host.split('::');
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(':') : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && head.length !== 8) return null;
+  const fill = 8 - head.length - tail.length;
+  if (fill < 0) return null;
+  const all = [...head, ...Array<string>(fill).fill('0'), ...tail];
+  if (all.length !== 8) return null;
+  const out: number[] = [];
+  for (const part of all) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return null;
+    out.push(parseInt(part, 16));
+  }
+  return out;
+}
+
+function isForbiddenIpv4(host: string): boolean {
+  const parts = host.split('.').map((n) => Number(n));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = parts;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254)
+  );
+}
+
+function isForbiddenIpv6(rawHost: string): boolean {
+  const g = parseIPv6Groups(rawHost);
+  if (!g) return true;
+  const allZeroPrefix = (count: number) => g.slice(0, count).every((n) => n === 0);
+  // ::（未指定地址）/ ::1（回环）
+  if (allZeroPrefix(8)) return true;
+  if (allZeroPrefix(7) && g[7] === 1) return true;
+  // IPv4-mapped（::ffff:a.b.c.d）与 IPv4-compatible（::a.b.c.d）
+  if (allZeroPrefix(5) && g[5] === 0xffff) {
+    return isForbiddenIpv4(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`);
+  }
+  if (allZeroPrefix(6)) {
+    return isForbiddenIpv4(`${g[6] >> 8}.${g[6] & 255}.${g[7] >> 8}.${g[7] & 255}`);
+  }
+  // fc00::/7（唯一本地地址）与 fe80::/10（链路本地地址）
+  if ((g[0] & 0xfe00) === 0xfc00) return true;
+  if ((g[0] & 0xffc0) === 0xfe80) return true;
+  return false;
+}
+
+export function isForbiddenModelBaseUrlHost(rawHostname: string): boolean {
+  let host = rawHostname.trim().toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === 'metadata.google.internal') return true;
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) return isForbiddenIpv4(host);
+  if (ipVersion === 6) return isForbiddenIpv6(host);
+  return false;
+}
+
+function validateBaseUrlValue(raw: string): string {
+  const baseUrl = raw.trim().replace(/\/+$/, '');
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new ModelConfigValidationError('baseUrl', '接口地址必须是合法网址（以 http:// 或 https:// 开头）。');
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new ModelConfigValidationError('baseUrl', '接口地址只支持 http 或 https。');
+  }
+  if (isForbiddenModelBaseUrlHost(url.hostname)) {
+    throw new ModelConfigValidationError(
+      'baseUrl',
+      '接口地址不能指向本机、内网或云元数据网段（127/8、10/8、172.16/12、192.168/16、169.254/16、::1、fc00::/7、fe80::/10）。',
+      'BASE_URL_FORBIDDEN'
+    );
+  }
+  return baseUrl;
+}
+
 /** 校验并保存配置，版本号 +1，返回新的脱敏配置。apiKey 留空沿用当前密钥；clearApiKey=true 清除后台密钥。 */
 export function saveModelConfig(
   input: SaveModelConfigInput,
@@ -409,18 +555,11 @@ export function saveModelConfig(
     next.model = model;
   }
   if (input.baseUrl !== undefined) {
-    const baseUrl = validateString(input.baseUrl, 'baseUrl', '接口地址', 8, MODEL_CONFIG_LIMITS.baseUrlMaxLen).replace(/\/+$/, '');
-    let url: URL;
-    try {
-      url = new URL(baseUrl);
-    } catch {
-      throw new ModelConfigValidationError('baseUrl', '接口地址必须是合法网址（以 http:// 或 https:// 开头）。');
-    }
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      throw new ModelConfigValidationError('baseUrl', '接口地址只支持 http 或 https。');
-    }
-    next.baseUrl = baseUrl;
+    const baseUrl = validateString(input.baseUrl, 'baseUrl', '接口地址', 8, MODEL_CONFIG_LIMITS.baseUrlMaxLen);
+    next.baseUrl = validateBaseUrlValue(baseUrl);
   }
+  // 即使本次未修改 baseUrl，也在保存前复核现有地址，避免历史遗留的内网/回环地址被继续保存
+  next.baseUrl = validateBaseUrlValue(next.baseUrl);
   // API Key：允许开发者在后台填写，仅加密保存在服务端；留空保持当前密钥不变
   let apiKeyChanged = false;
   if (input.clearApiKey === true) {
@@ -629,7 +768,9 @@ export async function probeModelConfig(
 ): Promise<ModelConfigProbeResult> {
   const cfg = loadState();
   const model = typeof draft.model === 'string' && draft.model.trim() ? draft.model.trim().slice(0, 100) : cfg.model;
-  const baseUrl = (typeof draft.baseUrl === 'string' && draft.baseUrl.trim() ? draft.baseUrl.trim() : cfg.baseUrl).replace(/\/+$/, '');
+  const rawBaseUrl = typeof draft.baseUrl === 'string' && draft.baseUrl.trim() ? draft.baseUrl.trim() : cfg.baseUrl;
+  // 探查同样禁止回环、内网与云元数据地址，避免把已保存或草稿中的危险地址当探测目标
+  const baseUrl = validateBaseUrlValue(rawBaseUrl);
   // 探查优先使用草稿里待保存的 API Key；没有填写时用后台已保存的密钥，再用环境变量兜底
   let apiKey: string;
   let storedKeyState: StoredApiKeyState = 'none';

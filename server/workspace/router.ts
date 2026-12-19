@@ -82,7 +82,11 @@ export function createWorkspaceRouter(): Router {
     try {
       const user = getAuthUser(req);
       const route = String(req.params.collection ?? '');
-      const collection = COLLECTION_ROUTES[route] as WorkspaceCollection | undefined;
+      if (route === 'feedbacks' || route === 'memories') {
+        authError(res, 403, 'CLIENT_WRITE_FORBIDDEN', '记忆和反馈不能通过工作区接口写入，请使用对应专用接口。');
+        return;
+      }
+      const collection = COLLECTION_ROUTES[route];
       if (!collection) {
         authError(res, 404, 'UNKNOWN_COLLECTION', '未知的数据类型。');
         return;
@@ -199,6 +203,13 @@ export function createWorkspaceRouter(): Router {
     try {
       const user = getAuthUser(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
+      if (
+        Object.prototype.hasOwnProperty.call(body, 'memories') ||
+        Object.prototype.hasOwnProperty.call(body, 'feedbacks')
+      ) {
+        authError(res, 403, 'CLIENT_WRITE_FORBIDDEN', '记忆和反馈不能通过工作区导入写入，请使用对应专用接口。');
+        return;
+      }
       if (body.userId !== undefined && body.userId !== user.id) {
         authError(res, 403, 'FORBIDDEN_OWNER', '只能导入到自己的账号。');
         return;
@@ -216,10 +227,14 @@ export function createWorkspaceRouter(): Router {
           }
           payload[collection] = body[routeName];
         }
-        // 同时接受 camelCase 字段名（savedPlans / interactionLogs）
+        // 同时接受 camelCase 字段名（savedPlans / interactionLogs），与路由名做同样大小校验
         if (body[collection] !== undefined && payload[collection] === undefined) {
           if (!Array.isArray(body[collection])) {
             authError(res, 400, 'BAD_REQUEST', `字段 ${collection} 应为数组。`);
+            return;
+          }
+          if (Buffer.byteLength(JSON.stringify(body[collection]), 'utf8') > MAX_COLLECTION_BYTES) {
+            authError(res, 413, 'PAYLOAD_TOO_LARGE', '导入的数据太大了，请分批导入。');
             return;
           }
           payload[collection] = body[collection];

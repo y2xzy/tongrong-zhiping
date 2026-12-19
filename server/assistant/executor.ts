@@ -22,7 +22,7 @@ import {
   buildSummaryReply,
   makeSummaryEvent,
   normalizeAssistantRun,
-  snapshot,
+  snapshotRunWithoutEvents,
   translateSkipReason
 } from './runEvents';
 import {
@@ -382,7 +382,7 @@ export async function runPlan(options: RunPlanOptions): Promise<AssistantRun> {
     emitAndPersist({ event: 'step', data: stepEventData(run.runId, state) });
 
   const replaySnapshot = () => {
-    emitRaw({ event: 'plan', data: snapshot(run) });
+    emitRaw({ event: 'plan', data: snapshotRunWithoutEvents(run) });
     for (const state of run.steps) {
       emitRaw({ event: 'step', data: stepEventData(run.runId, state) });
     }
@@ -428,7 +428,7 @@ export async function runPlan(options: RunPlanOptions): Promise<AssistantRun> {
     // 读一次最新快照：防止在登记前一刻被 cancel 接口改成终态。
     const fresh = await store.get(run.userId, run.runId).catch(() => null);
     if (fresh && isTerminalRunStatus(fresh.status)) {
-      Object.assign(run, snapshot(fresh));
+      Object.assign(run, snapshotRunWithoutEvents(fresh));
       replaySnapshot();
       return run;
     }
@@ -443,7 +443,7 @@ export async function runPlan(options: RunPlanOptions): Promise<AssistantRun> {
     delete run.errorCategory;
     run.updatedAt = now();
     await persistRun();
-    await emitAndPersist({ event: 'plan', data: snapshot(run) });
+    await emitAndPersist({ event: 'plan', data: snapshotRunWithoutEvents(run) });
 
     const planSteps: AssistantPlanStep[] = run.plan.steps;
     const stateOf = (id: string): AssistantStepState | undefined => run.steps.find((item) => item.stepId === id);

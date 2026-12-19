@@ -75,6 +75,8 @@ export function createAuthRouter(): Router {
   const router = Router();
   const userFails = new Map<string, UserFailRecord>();
   const ipFails = new Map<string, { count: number; windowStart: number }>();
+  const changePwdFails = new Map<string, UserFailRecord>();
+  const changePwdIpFails = new Map<string, { count: number; windowStart: number }>();
 
   router.post('/auth/login', async (req: Request, res: Response) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -146,25 +148,40 @@ export function createAuthRouter(): Router {
 
     userFails.delete(username);
 
-    // 在锁内重读并写回 lastLoginAt，避免覆盖并发修改。
+    // 在锁内重读并写回 lastLoginAt 与 sessionVersion：单账号每次重新登录都会让此前所有设备下线。
     await withUserStoreLock(() => {
       const users = readUsersSync();
       const target = users.find((u) => u.id === record.id);
       if (!target) return;
+      target.sessionVersion = (target.sessionVersion ?? 1) + 1;
       target.lastLoginAt = new Date().toISOString();
       writeUsersSync(users);
     });
 
-    const maxAge = sessionSecondsFor(record.role);
+    const fresh = findUserByIdSync(record.id) ?? record;
+    const maxAge = sessionSecondsFor(fresh.role);
     const exp = Math.floor(now / 1000) + maxAge;
-    const token = signToken({ sub: record.id, role: record.role, pv: record.pwdVersion, exp });
+    const token = signToken({
+      sub: fresh.id,
+      role: fresh.role,
+      pv: fresh.pwdVersion,
+      sv: fresh.sessionVersion,
+      exp
+    });
     res.setHeader('Set-Cookie', buildSessionCookie(req, token, sharedDevice ? null : maxAge));
 
-    const fresh = findUserByIdSync(record.id) ?? record;
     res.json({ ok: true, user: toSelfDto(fresh, getUsedToday(fresh.id)) });
   });
 
-  router.post('/auth/logout', requireAuth, (req: Request, res: Response) => {
+  router.post('/auth/logout', requireAuth, async (req: Request, res: Response) => {
+    const auth = getAuthUser(req);
+    await withUserStoreLock(() => {
+      const users = readUsersSync();
+      const target = users.find((u) => u.id === auth.id);
+      if (!target) return;
+      target.sessionVersion = (target.sessionVersion ?? 1) + 1;
+      writeUsersSync(users);
+    });
     res.setHeader('Set-Cookie', clearSessionCookie(req));
     res.json({ ok: true });
   });
@@ -189,7 +206,37 @@ export function createAuthRouter(): Router {
       res.status(401).json({ ok: false, code: 'UNAUTHENTICATED', message: '登录已过期，请重新登录' });
       return;
     }
+    const now = Date.now();
+    const ip = (req.ip || 'unknown').replace(/^::ffff:/, '');
+    const cpFail = changePwdFails.get(auth.id);
+    if (cpFail && cpFail.lockedUntil > now) {
+      res.status(423).json({
+        ok: false,
+        code: 'ACCOUNT_LOCKED',
+        message: '原密码输错次数太多，请 10 分钟后再试，或联系管理员帮您重置密码'
+      });
+      return;
+    }
+    if (cpFail && cpFail.lockedUntil > 0 && cpFail.lockedUntil <= now) changePwdFails.delete(auth.id);
+    const cpIp = changePwdIpFails.get(ip);
+    if (cpIp && now - cpIp.windowStart <= TEN_MIN_MS && cpIp.count >= MAX_IP_FAILS) {
+      res.status(429).json({ ok: false, code: 'TOO_MANY_ATTEMPTS', message: '尝试次数太多，请稍后再试' });
+      return;
+    }
     if (!oldPassword || !verifyPassword(oldPassword, record.passwordHash, record.salt)) {
+      const cur = changePwdFails.get(auth.id);
+      if (!cur || now - cur.firstAt > TEN_MIN_MS) {
+        changePwdFails.set(auth.id, { count: 1, firstAt: now, lockedUntil: 0 });
+      } else {
+        cur.count += 1;
+        if (cur.count >= MAX_USER_FAILS) cur.lockedUntil = now + TEN_MIN_MS;
+      }
+      const curIp = changePwdIpFails.get(ip);
+      if (!curIp || now - curIp.windowStart > TEN_MIN_MS) {
+        changePwdIpFails.set(ip, { count: 1, windowStart: now });
+      } else {
+        curIp.count += 1;
+      }
       res.status(400).json({ ok: false, code: 'WRONG_PASSWORD', message: '原密码不对' });
       return;
     }
@@ -210,6 +257,7 @@ export function createAuthRouter(): Router {
       target.passwordHash = hash;
       target.salt = salt;
       target.pwdVersion += 1;
+      target.sessionVersion = (target.sessionVersion ?? 1) + 1;
       writeUsersSync(users);
       return { ...target };
     });
@@ -218,11 +266,18 @@ export function createAuthRouter(): Router {
       return;
     }
     userFails.delete(updated.username);
+    changePwdFails.delete(auth.id);
 
-    // 用新的 pwdVersion 重签当前 Cookie，其它设备的旧 Cookie 立即失效。
+    // 改密后所有旧设备 Cookie 立即失效；当前设备用新的 pwdVersion + sessionVersion 重签 Cookie。
     const maxAge = sessionSecondsFor(updated.role);
     const exp = Math.floor(Date.now() / 1000) + maxAge;
-    const token = signToken({ sub: updated.id, role: updated.role, pv: updated.pwdVersion, exp });
+    const token = signToken({
+      sub: updated.id,
+      role: updated.role,
+      pv: updated.pwdVersion,
+      sv: updated.sessionVersion,
+      exp
+    });
     res.setHeader('Set-Cookie', buildSessionCookie(req, token, maxAge));
     res.json({ ok: true });
   });
@@ -310,6 +365,7 @@ export function createAuthRouter(): Router {
         passwordHash: hash,
         salt,
         pwdVersion: 1,
+        sessionVersion: 1,
         disabled: false,
         deletedAt: null,
         dailyQuota,
@@ -379,6 +435,9 @@ export function createAuthRouter(): Router {
         target.passwordHash = nextPwd.hash;
         target.salt = nextPwd.salt;
         target.pwdVersion += 1;
+      }
+      if (nextPwd || nextDisabled !== target.disabled || nextRole !== target.role) {
+        target.sessionVersion = (target.sessionVersion ?? 1) + 1;
       }
       writeUsersSync(users);
       return { ok: true as const, record: { ...target }, username: target.username, resetPassword: Boolean(nextPwd) };

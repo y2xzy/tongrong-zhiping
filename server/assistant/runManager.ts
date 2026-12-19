@@ -38,6 +38,8 @@ interface ActiveExecution {
 }
 
 const instanceId = `${process.pid}-${randomUUID().slice(0, 8)}`;
+/** 一个 run 最多自动恢复 3 次；超过后标记失败，停止重跑 */
+export const MAX_RUN_RECOVERIES = 3;
 const activeExecutions = new Map<string, ActiveExecution>();
 const subscribers = new Map<string, Set<(record: AssistantRunEventRecord) => void>>();
 const inputTimers = new Map<string, NodeJS.Timeout>();
@@ -248,10 +250,20 @@ export function launchRunExecution(user: AuthUser, run: AssistantRun, launchOpti
 
   const ttl = leaseTtlMs();
   const heartbeat = setInterval(() => {
-    if (run.lease && run.lease.ownerId === ownerId && !run.lease.ownerId.startsWith('done-')) {
-      run.lease.expiresAt = new Date(Date.now() + ttl).toISOString();
-      void runStore.save(run).catch(() => undefined);
-    }
+    if (activeExecutions.get(runId) !== entry) return;
+    if (!run.lease || run.lease.ownerId !== ownerId || run.lease.ownerId.startsWith('done-')) return;
+    // 续约纳入同一 run 的进程内锁，避免与取消/确认/恢复等状态变更并发覆盖
+    void withRunLock(runId, async () => {
+      if (activeExecutions.get(runId) !== entry) return;
+      if (!run.lease || run.lease.ownerId !== ownerId || run.lease.ownerId.startsWith('done-')) return;
+      const fresh = (await runStore.get(run.userId, runId).catch(() => null)) ?? run;
+      if (fresh.status !== 'running' && fresh.status !== 'queued') return;
+      if (!fresh.lease || fresh.lease.ownerId !== ownerId) return;
+      const nextExpiresAt = new Date(Date.now() + ttl).toISOString();
+      fresh.lease.expiresAt = nextExpiresAt;
+      run.lease.expiresAt = nextExpiresAt;
+      await runStore.save(fresh);
+    }).catch(() => undefined);
   }, heartbeatIntervalMs(ttl));
   heartbeat.unref?.();
 
@@ -421,6 +433,17 @@ export async function recoverUnfinishedRuns(): Promise<RunRecoverySummary> {
       }
 
       const fromStatus: AssistantRunStatus = run.status;
+      const currentRecoveryCount = run.recoveryCount ?? 0;
+      if (currentRecoveryCount >= MAX_RUN_RECOVERIES) {
+        // 恢复次数用尽：不再重跑，直接标记失败，避免反复崩溃/重启造成无限恢复循环
+        await markRunFailedLocked(
+          run,
+          'RECOVERY_LIMIT_EXCEEDED',
+          `这个任务已自动恢复 ${MAX_RUN_RECOVERIES} 次仍未完成，为避免反复重试已停止，请重新发起。`
+        );
+        summary.skipped.push(run.runId);
+        return;
+      }
       const interrupted = run.steps.find((state) => state.status === 'running');
       if (interrupted) {
         interrupted.status = 'pending';
@@ -430,7 +453,7 @@ export async function recoverUnfinishedRuns(): Promise<RunRecoverySummary> {
       run.status = 'queued';
       run.lease = null;
       run.retryCount = (run.retryCount ?? 0) + 1;
-      run.recoveryCount = (run.recoveryCount ?? 0) + 1;
+      run.recoveryCount = currentRecoveryCount + 1;
       run.lastRecoveryReason = decision.reason;
       if (!Array.isArray(run.recoveryHistory)) run.recoveryHistory = [];
       run.recoveryHistory.push({

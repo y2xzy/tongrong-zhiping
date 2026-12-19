@@ -1,0 +1,42 @@
+# 童融智评 Nginx 反向代理示例（HTTPS 终止在 443，Node 服务只监听 127.0.0.1:3001）
+# 使用前把 server_name、证书路径替换为实际值；.env 中设置 TRUST_PROXY=1，COOKIE_SECURE=auto（或 https）。
+
+server {
+    listen 80;
+    server_name your-domain.example;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl http2;
+    server_name your-domain.example;
+
+    ssl_certificate     /etc/letsencrypt/live/your-domain.example/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/your-domain.example/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+
+    client_max_body_size 8m;
+
+    # 压缩：Nginx 启用 gzip（如已装 ngx_brotli 可再加 brotli on; brotli_types ...;）
+    gzip on;
+    gzip_min_length 1024;
+    gzip_types text/plain text/css application/json application/javascript application/xml image/svg+xml;
+
+    location / {
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+
+        # SSE（/api/chat、/api/run-module、助手事件流）必须关闭代理缓冲并放宽读超时
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
+        proxy_request_buffering off;
+    }
+}

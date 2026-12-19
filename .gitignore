@@ -3,6 +3,9 @@ dist
 .env
 .env.local
 *.log
+*.pem
+*.key
+knowledge_base*.json
 .DS_Store
 server/data/
 # 冒烟/验收临时产物：远程面板调试脚本、登录态快照、截图与临时测试目录，绝不提交

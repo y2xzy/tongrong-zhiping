@@ -48,6 +48,11 @@ export function requireAuth(req: Request, res: Response, next: NextFunction): vo
     fail(res, 401, 'UNAUTHENTICATED', '登录已过期，请重新登录');
     return;
   }
+  if (payload.sv !== user.sessionVersion) {
+    res.setHeader('Set-Cookie', clearSessionCookie(req));
+    fail(res, 401, 'UNAUTHENTICATED', '登录已过期，请重新登录');
+    return;
+  }
 
   req.user = {
     id: user.id,

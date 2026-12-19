@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { createApp } from './app';
-import { startServer } from './startup';
+import { installProcessGuardHandlers, startServer } from './startup';
 import { acquireSingleInstance, SingleInstanceError } from './singleInstance';
 
 const secret = process.env.SESSION_SECRET?.trim() || '';
@@ -29,6 +29,9 @@ try {
   );
   process.exit(1);
 }
+
+// 进程兜底：未处理 Promise 拒绝 / 未捕获异常记录脱敏日志、释放 instance.lock 后退出。
+installProcessGuardHandlers({ instance });
 
 const app = createApp();
 

@@ -49,6 +49,7 @@ export interface AcquireInstanceLockOptions {
 }
 
 let heldInfo: Omit<InstanceLockRecord, 'schemaVersion'> | null = null;
+let heldLockPath: string | null = null;
 
 export function getInstanceLockPath(dataDir = getDataDir()): string {
   return path.join(dataDir, INSTANCE_LOCK_FILE);
@@ -172,6 +173,7 @@ export function acquireSingleInstance(options: AcquireInstanceLockOptions = {}):
         pid: record.pid,
         startedAt: record.startedAt
       };
+      heldLockPath = lockPath;
       let released = false;
       return {
         mode: SINGLE_INSTANCE_MODE,
@@ -185,6 +187,7 @@ export function acquireSingleInstance(options: AcquireInstanceLockOptions = {}):
           const current = readLockRecord(lockPath);
           if (current && current.instanceId === record.instanceId) tryUnlink(lockPath);
           if (heldInfo?.instanceId === record.instanceId) heldInfo = null;
+          if (heldLockPath === lockPath) heldLockPath = null;
         }
       };
     } catch (error) {
@@ -236,7 +239,19 @@ export function acquireSingleInstance(options: AcquireInstanceLockOptions = {}):
   );
 }
 
+/** 进程兜底：按当前实例记录释放 instance.lock（未拿到句柄时也能清理自己持有的锁）。 */
+export function releaseHeldInstanceLock(): void {
+  const info = heldInfo;
+  const lockPath = heldLockPath;
+  if (!info || !lockPath) return;
+  const current = readLockRecord(lockPath);
+  if (current && current.instanceId === info.instanceId) tryUnlink(lockPath);
+  heldInfo = null;
+  heldLockPath = null;
+}
+
 /** 仅供测试清理本进程残留的持有信息（正常情况下由 handle.release 释放）。 */
 export function resetHeldInstanceInfoForTest(): void {
   heldInfo = null;
+  heldLockPath = null;
 }

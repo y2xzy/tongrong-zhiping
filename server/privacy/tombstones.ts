@@ -41,7 +41,15 @@ function tombstoneFilePath(dataDir = getDataDir()): string {
   return path.join(dataDir, 'privacy', 'tombstones.json');
 }
 
+// 每个数据目录一份内存缓存：首次读取后常驻，写入时同步更新并单次落盘，避免工作区加载逐条读盘
+const tombstoneCache = new Map<string, TombstoneEntry[]>();
+
+function cacheKey(dataDir: string): string {
+  return path.resolve(tombstoneFilePath(dataDir));
+}
+
 export function resetTombstonesForTests(dataDir = getDataDir()): void {
+  tombstoneCache.delete(cacheKey(dataDir));
   const file = tombstoneFilePath(dataDir);
   try {
     fs.rmSync(file, { force: true });
@@ -50,7 +58,7 @@ export function resetTombstonesForTests(dataDir = getDataDir()): void {
   }
 }
 
-function readTombstones(dataDir = getDataDir()): TombstoneEntry[] {
+function readTombstonesFromDisk(dataDir = getDataDir()): TombstoneEntry[] {
   try {
     const file = tombstoneFilePath(dataDir);
     if (!fs.existsSync(file)) return [];
@@ -69,12 +77,23 @@ function readTombstones(dataDir = getDataDir()): TombstoneEntry[] {
   }
 }
 
+function readTombstones(dataDir = getDataDir()): TombstoneEntry[] {
+  const key = cacheKey(dataDir);
+  const cached = tombstoneCache.get(key);
+  if (cached) return cached;
+  const loaded = readTombstonesFromDisk(dataDir);
+  tombstoneCache.set(key, loaded);
+  return loaded;
+}
+
 function writeTombstones(items: TombstoneEntry[], dataDir = getDataDir()): void {
   const file = tombstoneFilePath(dataDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const trimmed = items.length > MAX_TOMBSTONES ? items.slice(items.length - MAX_TOMBSTONES) : items;
   const payload: TombstoneFile = { schemaVersion: 1, items: trimmed };
   writeFileAtomicSync(file, JSON.stringify(payload, null, 2), { encoding: 'utf8' });
+  // 写盘成功后才更新内存缓存，保持内存与磁盘一致
+  tombstoneCache.set(cacheKey(dataDir), trimmed);
 }
 
 export function normalizeAliasKey(value: string): string {
@@ -85,7 +104,7 @@ export function addTombstones(
   entries: Array<{ kind: TombstoneKind; targetId: string; ownerUserId: string; reason?: string }>
 ): number {
   if (entries.length === 0) return 0;
-  const existing = readTombstones();
+  const existing = [...readTombstones()];
   const seen = new Set(existing.map((e) => `${e.kind}:${e.ownerUserId}:${e.targetId}`));
   const now = new Date().toISOString();
   let added = 0;

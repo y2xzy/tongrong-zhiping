@@ -27,7 +27,7 @@ import {
   makeStepEventData,
   makeStepIdempotencyKey,
   makeSummaryEvent,
-  snapshot
+  snapshotRunWithoutEvents
 } from './runEvents';
 import { runStore, findRunOwner } from './runStore';
 import {
@@ -287,7 +287,9 @@ async function streamRunSse(
 
 function appendCancellationEvents(run: AssistantRun): EventRecord[] {
   const records: EventRecord[] = [];
-  records.push(appendRunEvent(run, { event: 'plan', data: snapshot(run) as AssistantRun }));
+  records.push(
+    appendRunEvent(run, { event: 'plan', data: snapshotRunWithoutEvents(run) as AssistantRun })
+  );
   for (const state of run.steps) {
     records.push(
       appendRunEvent(run, {
@@ -543,7 +545,9 @@ export function createAssistantRouter(): Router {
         | { kind: 'error'; status: number; code: string; message: string }
         | { kind: 'stream'; run: AssistantRun };
 
-      const decision: Decision = await withRunLock(runId, async () => {
+      // 账号级互斥：同一账号同一时刻只允许一个启动决策，避免并发 /run 同时通过活跃任务预检
+      const decision: Decision = await withRunLock(`user-run-start:${user.id}`, () =>
+        withRunLock(runId, async () => {
         const run = await runStore.get(user.id, runId);
         if (!run) return { kind: 'error', status: 404, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' };
 
@@ -595,7 +599,8 @@ export function createAssistantRouter(): Router {
         delete run.cancelReason;
         await enqueueAndLaunchRunLocked(user, run);
         return { kind: 'stream', run };
-      });
+        })
+      );
 
       if (decision.kind === 'error') {
         res.status(decision.status).json({ ok: false, code: decision.code, message: decision.message });

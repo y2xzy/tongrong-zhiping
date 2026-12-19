@@ -11,6 +11,8 @@ export interface TokenPayload {
   sub: string;
   role: UserRole;
   pv: number;
+  /** 账号持久化会话版本：登录/登出/改密后递增，使已签发 Cookie 立即失效 */
+  sv: number;
   exp: number;
 }
 
@@ -42,9 +44,10 @@ export function verifyToken(token: string): TokenPayload | null {
     if (typeof parsed.sub !== 'string' || !parsed.sub) return null;
     if (parsed.role !== 'teacher' && parsed.role !== 'developer') return null;
     if (typeof parsed.pv !== 'number' || !Number.isFinite(parsed.pv)) return null;
+    if (typeof parsed.sv !== 'number' || !Number.isFinite(parsed.sv)) return null;
     if (typeof parsed.exp !== 'number' || !Number.isFinite(parsed.exp)) return null;
     if (parsed.exp * 1000 <= Date.now()) return null;
-    return { sub: parsed.sub, role: parsed.role, pv: parsed.pv, exp: parsed.exp };
+    return { sub: parsed.sub, role: parsed.role, pv: parsed.pv, sv: parsed.sv, exp: parsed.exp };
   } catch {
     return null;
   }

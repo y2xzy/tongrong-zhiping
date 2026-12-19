@@ -192,6 +192,8 @@ describe('登录系统与角色权限', () => {
     const sharedCookie = shared.setCookies[0] ?? '';
     expect(sharedCookie).toContain('trzp_session=');
     expect(sharedCookie).not.toContain('Max-Age');
+    // 同一账号再次登录会让此前设备下线（sessionVersion 递增），后续用例改用这次登录的 Cookie
+    adminCookie = shared.cookie;
   });
 
   it('教师登录：教师 Cookie 为 12 小时；账号不对返回同一句话；缺字段 400', async () => {
@@ -471,6 +473,7 @@ describe('登录系统与角色权限', () => {
       passwordHash: 'h',
       salt: 's',
       pwdVersion: 1,
+      sessionVersion: 1,
       deletedAt: null,
       dailyQuota: 0,
       createdAt: '',

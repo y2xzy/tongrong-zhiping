@@ -287,7 +287,7 @@ describe('开发者知识库管理 + 教师个人库（/api/kb/admin/*、/api/kb
   });
 
   it('无法解析的文件进 needs_attention，不能确认入库；可驳回', async () => {
-    const fakePdf = Buffer.from('not a real pdf %PDF-1.4 garbage').toString('base64');
+    const fakePdf = Buffer.from('%PDF-1.4\nnot a real pdf garbage').toString('base64');
     const r = await api('/api/kb/admin/upload', {
       method: 'POST',
       cookie: adminCookie,

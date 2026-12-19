@@ -2,11 +2,56 @@ import type express from 'express';
 import type { Server } from 'node:http';
 import { recoverUnfinishedRuns, type RunRecoverySummary } from './assistant/runManager';
 import { markStartupReady, markStartupRecoveryFailed, markStartupStarting } from './startupState';
+import { releaseHeldInstanceLock } from './singleInstance';
+import { redactSensitiveText } from './privacy/audit';
 import {
   acquireSingleInstance,
   SINGLE_INSTANCE_MODE,
   type SingleInstanceHandle
 } from './singleInstance';
+
+export interface ProcessGuardOptions {
+  /** 当前进程持有的单实例锁句柄；不传时会按已持有锁记录释放。 */
+  instance?: Pick<SingleInstanceHandle, 'release'> | null;
+  logError?: (message: string) => void;
+  /** 测试可注入退出实现；默认 process.exit(1)。 */
+  exit?: (code: number) => void;
+}
+
+/**
+ * 进程兜底：注册 unhandledRejection / uncaughtException。
+ * 记录脱敏后的错误摘要（不输出堆栈、Cookie、API Key 或密钥），释放 instance.lock 后退出。
+ */
+export function installProcessGuardHandlers(options: ProcessGuardOptions = {}): () => void {
+  const logError = options.logError ?? console.error;
+  const exit = options.exit ?? ((code: number) => process.exit(code));
+  let handling = false;
+  const handle = (kind: 'unhandledRejection' | 'uncaughtException', reason: unknown): void => {
+    if (handling) return;
+    handling = true;
+    const detail =
+      reason instanceof Error ? `${reason.name}: ${reason.message}` : String((reason as unknown) ?? 'unknown');
+    const safeDetail = redactSensitiveText(detail).replace(/\s+/g, ' ').slice(0, 500);
+    logError(
+      `[童融智评] 进程捕获到未处理${kind === 'unhandledRejection' ? '的 Promise 拒绝' : '异常'}，已记录脱敏日志并退出：${safeDetail}`
+    );
+    try {
+      options.instance?.release();
+      releaseHeldInstanceLock();
+    } catch {
+      // 释放锁失败不阻断退出
+    }
+    exit(1);
+  };
+  const onRejection = (reason: unknown) => handle('unhandledRejection', reason);
+  const onException = (error: Error) => handle('uncaughtException', error);
+  process.on('unhandledRejection', onRejection);
+  process.on('uncaughtException', onException);
+  return () => {
+    process.removeListener('unhandledRejection', onRejection);
+    process.removeListener('uncaughtException', onException);
+  };
+}
 
 export interface StartServerOptions {
   port: number;
