@@ -34,8 +34,8 @@ const USER_CACHE_PREFIX = 'trzp_user_';
 const DEFAULT_AGE_KEY = LEGACY_KEYS.defaultAge;
 
 export const DEFAULT_LLM_CONFIG: LLMConfig = {
-  baseUrl: 'https://api.deepseek.com/v1',
-  model: 'deepseek-chat',
+  baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+  model: 'GLM-5.3-Flash',
   apiKey: '',
   temperature: 0.3,
   printerBedMm: 200

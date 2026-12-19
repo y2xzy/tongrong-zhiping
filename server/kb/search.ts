@@ -141,8 +141,8 @@ export function buildRewriterFromEnv(): QueryRewriter {
   return new QueryRewriter({
     enabled,
     apiKey,
-    baseUrl: process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1',
-    model: process.env.LLM_MODEL || 'deepseek-chat',
+    baseUrl: process.env.LLM_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4',
+    model: process.env.LLM_MODEL || 'GLM-5.3-Flash',
     timeoutMs: Number.isFinite(timeoutEnv) && timeoutEnv > 0 ? timeoutEnv : REWRITE_TIMEOUT_MS
   });
 }
@@ -401,8 +401,8 @@ export class KbService {
       this.rewriter = new QueryRewriter({
         enabled: options.rewriteEnabled,
         apiKey,
-        baseUrl: process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1',
-        model: process.env.LLM_MODEL || 'deepseek-chat'
+        baseUrl: process.env.LLM_BASE_URL || 'https://open.bigmodel.cn/api/paas/v4',
+        model: process.env.LLM_MODEL || 'GLM-5.3-Flash'
       });
     } else {
       this.rewriter = buildRewriterFromEnv();

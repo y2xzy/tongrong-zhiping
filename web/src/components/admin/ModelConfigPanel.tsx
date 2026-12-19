@@ -264,7 +264,7 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="block sm:col-span-2">
           <span className={labelCls}>接口地址（Base URL）</span>
-          <input type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="https://api.deepseek.com/v1" />
+          <input type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className={inputCls} placeholder="https://open.bigmodel.cn/api/paas/v4" />
         </label>
         <div className="block sm:col-span-2">
           <label htmlFor="model-api-key" className={`${labelCls} flex flex-wrap items-center gap-1.5`}>
@@ -309,7 +309,7 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
         </div>
         <label className="block">
           <span className={labelCls}>模型名称</span>
-          <input type="text" value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="deepseek-chat" />
+          <input type="text" value={model} onChange={(e) => setModel(e.target.value)} className={inputCls} placeholder="GLM-5.3-Flash" />
         </label>
         <label className="block">
           <span className={labelCls}>温度（0–1.5，越小越稳定）</span>

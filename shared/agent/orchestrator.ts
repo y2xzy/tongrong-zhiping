@@ -146,7 +146,7 @@ export async function callChatCompletions(
         Authorization: `Bearer ${config.apiKey}`
       },
       body: JSON.stringify({
-        model: config.model || 'deepseek-chat',
+        model: config.model || 'GLM-5.3-Flash',
         temperature: config.temperature ?? 0.3,
         max_tokens: maxTokens,
         messages

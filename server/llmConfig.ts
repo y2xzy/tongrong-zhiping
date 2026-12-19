@@ -6,8 +6,8 @@ export function resolveLLMConfig(config: Partial<LLMConfig> = {}, env = process.
   const clientKey = config.apiKey?.trim();
   const apiKey = clientKey || env.DEEPSEEK_API_KEY?.trim() || '';
   return {
-    baseUrl: (clientKey && config.baseUrl?.trim()) || env.LLM_BASE_URL?.trim() || 'https://api.deepseek.com/v1',
-    model: (clientKey && config.model?.trim()) || env.LLM_MODEL?.trim() || config.model?.trim() || 'deepseek-chat',
+    baseUrl: (clientKey && config.baseUrl?.trim()) || env.LLM_BASE_URL?.trim() || 'https://open.bigmodel.cn/api/paas/v4',
+    model: (clientKey && config.model?.trim()) || env.LLM_MODEL?.trim() || config.model?.trim() || 'GLM-5.3-Flash',
     apiKey,
     temperature: config.temperature ?? 0.3,
     printerBedMm: config.printerBedMm ?? 200

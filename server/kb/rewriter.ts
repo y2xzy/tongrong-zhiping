@@ -1,7 +1,7 @@
 /**
  * 查询改写（LLM，可选增强）：在映射表之上再调一次 DeepSeek 做泛化。
  * 约束（实施提示词 01 §八）：
- *  - POST {LLM_BASE_URL}/chat/completions，model = LLM_MODEL || 'deepseek-chat'，密钥 = DEEPSEEK_API_KEY；
+ *  - POST {LLM_BASE_URL}/chat/completions，model = LLM_MODEL || 'GLM-5.3-Flash'，密钥 = DEEPSEEK_API_KEY；
  *  - temperature 0，max_tokens 160，response_format: { type: 'json_object' }；
  *  - 超时 1500ms；超时 / 报错 / 没密钥 → 返回 []，由调用方回退到「原 query + 映射表结果」，不抛错、不阻塞；
  *  - 进程内 LRU 500 条缓存，key 用 query 原文；
@@ -42,8 +42,8 @@ export class QueryRewriter {
   constructor(options: RewriterOptions) {
     this.enabled = options.enabled && Boolean(options.apiKey);
     this.apiKey = options.apiKey ?? '';
-    this.baseUrl = (options.baseUrl || 'https://api.deepseek.com/v1').replace(/\/+$/, '');
-    this.model = options.model || 'deepseek-chat';
+    this.baseUrl = (options.baseUrl || 'https://open.bigmodel.cn/api/paas/v4').replace(/\/+$/, '');
+    this.model = options.model || 'GLM-5.3-Flash';
     this.timeoutMs = options.timeoutMs && options.timeoutMs > 0 ? options.timeoutMs : REWRITE_TIMEOUT_MS;
     this.maxCache = options.cacheSize && options.cacheSize > 0 ? options.cacheSize : REWRITE_CACHE_SIZE;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));

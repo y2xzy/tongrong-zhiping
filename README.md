@@ -24,7 +24,7 @@
 npm install
 
 # 2. 配置在线大模型（必填）
-# 复制 .env.example 为 .env，在服务端配置 SESSION_SECRET / DEEPSEEK_API_KEY / LLM_BASE_URL / LLM_MODEL
+# 复制 .env.example 为 .env，在服务端配置 SESSION_SECRET / DEEPSEEK_API_KEY / LLM_BASE_URL / LLM_MODEL（当前默认示例为智谱 GLM-5.3-Flash）
 # 也可登录开发者后台在「模型配置」填写 API Key（只提交给开发者接口，服务端 AES-256-GCM 加密保存，页面不回显）
 # 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置；SESSION_SECRET 丢失或变更会导致已保存密钥无法解密
 
