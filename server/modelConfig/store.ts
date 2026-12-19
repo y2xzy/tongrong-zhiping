@@ -480,6 +480,8 @@ function isForbiddenIpv4(host: string): boolean {
     a === 0 ||
     a === 10 ||
     a === 127 ||
+    // 100.64.0.0/10（运营商级 NAT / 共享地址段）：阿里云 ECS 元数据地址 100.100.100.200 就在这个网段里
+    (a === 100 && b >= 64 && b <= 127) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
     (a === 169 && b === 254)
@@ -513,7 +515,7 @@ const DEV_ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
  * 判断模型接口地址主机是否被禁（保存与探查共用同一判断）。
  * - production：回环、内网、链路本地与云元数据地址一律拒绝（行为不变）；
  * - 非 production：仅放行 http 的回环地址（127.0.0.1 / localhost / [::1]）；
- *   内网网段（10/8、172.16/12、192.168/16、169.254/16、fc00::/7、fe80::/10）与 metadata.google.internal 在任何环境都继续拒绝。
+ *   内网网段（10/8、100.64/10、172.16/12、192.168/16、169.254/16、fc00::/7、fe80::/10）与 metadata.google.internal 在任何环境都继续拒绝。
  * env 可注入，便于测试。
  */
 export function isForbiddenModelBaseUrlHost(
@@ -549,7 +551,7 @@ function validateBaseUrlValue(raw: string): string {
   if (isForbiddenModelBaseUrlHost(url.hostname, { protocol: url.protocol })) {
     throw new ModelConfigValidationError(
       'baseUrl',
-      '接口地址不能指向本机、内网或云元数据网段（127/8、10/8、172.16/12、192.168/16、169.254/16、::1、fc00::/7、fe80::/10）。',
+      '接口地址不能指向本机、内网或云元数据网段（127/8、10/8、100.64/10、172.16/12、192.168/16、169.254/16、::1、fc00::/7、fe80::/10）。',
       'BASE_URL_FORBIDDEN'
     );
   }

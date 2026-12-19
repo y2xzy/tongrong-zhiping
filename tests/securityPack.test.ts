@@ -418,9 +418,11 @@ describe('上线安全包（访问控制 / 稳定性 / 工程基线）', () => {
       'http://172.16.0.1/v1',
       'http://192.168.1.10/v1',
       'http://169.254.169.254/latest/meta-data',
+      'http://100.100.100.200/latest/meta-data',
       'http://[fc00::1]/v1',
       'http://[fe80::1]/v1',
       'http://[::ffff:127.0.0.1]/v1',
+      'http://[::ffff:100.100.100.200]/v1',
       'http://metadata.google.internal/v1'
     ];
     const loopbackForbidden = ['http://127.0.0.1:3001/v1', 'http://localhost:3001/v1', 'http://[::1]:3001/v1'];
@@ -452,7 +454,12 @@ describe('上线安全包（访问控制 / 稳定性 / 工程基线）', () => {
         expect(saved.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
       }
 
-      for (const baseUrlValue of ['http://127.0.0.1:3001/v1', 'http://169.254.169.254/v1', 'http://[::1]/v1']) {
+      for (const baseUrlValue of [
+        'http://127.0.0.1:3001/v1',
+        'http://169.254.169.254/v1',
+        'http://100.100.100.200/latest/meta-data',
+        'http://[::1]/v1'
+      ]) {
         const probe = await api('/api/admin/model-config/probe', {
           method: 'POST',
           cookie: adminCookie,
@@ -567,6 +574,23 @@ describe('上线安全包（访问控制 / 稳定性 / 工程基线）', () => {
         cookie: adminCookie,
         body: { baseUrl: 'https://api.new-provider.example/v1' }
       });
+    }
+  });
+
+  it('模型接口地址白名单：100.64.0.0/10（阿里云元数据 100.100.100.200）在开发与生产都拒绝，边界值正确', () => {
+    const dev = { NODE_ENV: 'development' } as NodeJS.ProcessEnv;
+    const prod = { NODE_ENV: 'production' } as NodeJS.ProcessEnv;
+    for (const env of [dev, prod]) {
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.100.100.200', { protocol: 'http:', env })).toBe(true);
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.100.100.200', { protocol: 'https:', env })).toBe(true);
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.100.100.200', { env })).toBe(true);
+      // 网段边界：100.64.0.0 – 100.127.255.255 属于 100.64.0.0/10
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.64.0.0', { env })).toBe(true);
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.127.255.255', { env })).toBe(true);
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.128.0.1', { env })).toBe(false);
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('100.63.255.255', { env })).toBe(false);
+      // IPv4-mapped IPv6 同样按 IPv4 规则判断
+      expect(modelConfigStore.isForbiddenModelBaseUrlHost('::ffff:100.100.100.200', { env })).toBe(true);
     }
   });
 

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { callChatCompletions } from '../shared/agent/orchestrator';
 import { AgentUnavailableError, ModelOutputError } from '../shared/agent/errors';
 
@@ -192,6 +194,60 @@ describe('在线模型超时诊断、错误分类与一次安全重试', () => {
     expect(error).toBeInstanceOf(ModelOutputError);
     expect(error.code).toBe('MODEL_OUTPUT_INVALID');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('出站请求不跟随重定向：303 指向内网地址时不请求跳转目标，归类 HTTP_3XX 且不重试', async () => {
+    const realFetch = globalThis.fetch.bind(globalThis);
+    const hitsA: string[] = [];
+    const hitsB: string[] = [];
+
+    // 服务 B：模拟内网/云元数据地址，返回一段绝不能被当成模型回答的正文
+    const serverB = http.createServer((req, res) => {
+      hitsB.push(`${req.method} ${req.url}`);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { content: '内网响应不应被当成模型回答' } }] }));
+    });
+    await new Promise<void>((resolve) => serverB.listen(0, '127.0.0.1', () => resolve()));
+    const portB = (serverB.address() as AddressInfo).port;
+
+    // 服务 A：公网接口地址，对 /chat/completions 回 303，Location 指向服务 B
+    const serverA = http.createServer((req, res) => {
+      hitsA.push(`${req.method} ${req.url}`);
+      res.writeHead(303, { Location: `http://127.0.0.1:${portB}/internal/chat/completions` });
+      res.end();
+    });
+    await new Promise<void>((resolve) => serverA.listen(0, '127.0.0.1', () => resolve()));
+    const portA = (serverA.address() as AddressInfo).port;
+
+    // 包一层真实 fetch，便于断言 redirect 选项与调用次数（是否重试）
+    const fetchSpy = vi.fn((url: string | URL | Request, init?: RequestInit) => realFetch(url, init));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      const error = await callChatCompletions(
+        { ...config, baseUrl: `http://127.0.0.1:${portA}/v1` },
+        [{ role: 'user', content: 'hi' }],
+        { timeoutMs: 2000, retryBackoffMs: 1, requestId: 'req_redirect_1', feature: 'observation' }
+      ).catch((e) => e);
+
+      expect(error).toBeInstanceOf(AgentUnavailableError);
+      expect(error.code as string).toBe('HTTP_3XX');
+      expect(error.message).toContain('HTTP_3XX');
+      expect(error.message).toContain('重定向');
+      expect(error.message).not.toContain('内网响应不应被当成模型回答');
+      // 不重试：只发了一次请求，且显式关闭跟随重定向
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      expect((fetchSpy.mock.calls[0][1] as RequestInit).redirect).toBe('manual');
+      // A 收到一次请求；跳转目标 B 一个请求都没收到
+      expect(hitsA).toEqual(['POST /v1/chat/completions']);
+      expect(hitsB).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+      serverA.closeAllConnections();
+      serverB.closeAllConnections();
+      await new Promise<void>((resolve) => serverA.close(() => resolve()));
+      await new Promise<void>((resolve) => serverB.close(() => resolve()));
+    }
   });
 
   it('模型配置里的 timeoutMs 会生效', async () => {
