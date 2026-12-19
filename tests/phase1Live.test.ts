@@ -96,11 +96,15 @@ describe('生成活动建议与示例数据', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('throws AgentUnavailableError on HTTP 429 with a clear warn stage', async () => {
-    mockModelSequence([new Response('quota', { status: 429 })]);
+  it('throws AgentUnavailableError on HTTP 429 after one safety retry with a clear warn stage', async () => {
+    const fetchMock = mockModelSequence([
+      new Response('quota', { status: 429 }),
+      new Response('quota', { status: 429 })
+    ]);
     const error = await runChatTurn(request, { llmConfig }).catch((e) => e);
     expect(error).toBeInstanceOf(AgentUnavailableError);
     expect(error.message).toContain('429');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it('refuses to run without any API key', async () => {

@@ -1,9 +1,10 @@
 import type { AgeGroup, ChatIntent, ChatSession } from './types';
 
-/** 班型确认状态机（小班/中班/大班/其他班/没有），挂在每个会话上，按会话隔离。 */
-export type ClassType = 'small' | 'middle' | 'large' | 'other' | 'none';
+/** 班型确认状态机（托班/小班/中班/大班/其他班/没有），挂在每个会话上，按会话隔离。 */
+export type ClassType = 'toddler' | 'small' | 'middle' | 'large' | 'other' | 'none';
 
 export const CLASS_TYPE_LABELS: Record<ClassType, string> = {
+  toddler: '托班',
   small: '小班',
   middle: '中班',
   large: '大班',
@@ -11,7 +12,7 @@ export const CLASS_TYPE_LABELS: Record<ClassType, string> = {
   none: '没有'
 };
 
-export const CLASS_TYPE_OPTIONS: ClassType[] = ['small', 'middle', 'large', 'other', 'none'];
+export const CLASS_TYPE_OPTIONS: ClassType[] = ['toddler', 'small', 'middle', 'large', 'other', 'none'];
 
 export type ClassContextStatus = 'unknown' | 'suggested' | 'confirmed' | 'waiting_for_teacher' | 'paused';
 
@@ -64,6 +65,7 @@ export function isClassType(value: unknown): value is ClassType {
 }
 
 export function classTypeToAgeGroup(classType: ClassType | null | undefined): AgeGroup | null {
+  if (classType === 'toddler') return '2-3';
   if (classType === 'small') return '3-4';
   if (classType === 'middle') return '4-5';
   if (classType === 'large') return '5-6';
@@ -71,6 +73,7 @@ export function classTypeToAgeGroup(classType: ClassType | null | undefined): Ag
 }
 
 export function ageGroupToClassType(ageGroup: AgeGroup | null | undefined): ClassType | null {
+  if (ageGroup === '2-3') return 'toddler';
   if (ageGroup === '3-4') return 'small';
   if (ageGroup === '4-5') return 'middle';
   if (ageGroup === '5-6') return 'large';

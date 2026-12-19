@@ -1,5 +1,5 @@
 import { generateToyCAD, getDefaultMoldParams, MOLD_CATALOG } from '../cad';
-import { enforceLessonEthics, enforceObservationEthics, sanitizeTextAndLog } from '../ethics/guardrail';
+import { enforceLessonEthics, enforceObservationEthics, enforceToyEthics, sanitizeTextAndLog } from '../ethics/guardrail';
 import { attachEvidence, bundleToKnowledgeEntries, formatEvidenceBlock, runEvidenceSearch } from '../evidence';
 import type {
   AgentStageEvent,
@@ -23,11 +23,14 @@ import type {
 import {
   AgentUnavailableError,
   ModelOutputError,
+  ModelOutputTruncatedError,
   NO_API_KEY_MESSAGE,
   QuotaExceededError,
-  TIMEOUT_MESSAGE,
-  toTeacherFacingMessage
+  toTeacherFacingMessage,
+  type ModelErrorCode
 } from './errors';
+import { createModelRequestId, logModelCall, recordReasoningEffortRejected } from './modelDiagnostics';
+import { THINKING_LEVELS, type ThinkingLevel } from '../modelConfig';
 import {
   buildLessonNeedsMoreInfo,
   buildObservationNeedsMoreInfo,
@@ -58,6 +61,8 @@ export interface RunAgentOptions {
   signal?: AbortSignal;
   /** 每次真实模型请求前调用（用于按账号计配额）；抛错会中止本次请求并原样上抛。 */
   onModelCall?: () => void;
+  /** 服务端请求追踪号（只进脱敏模型诊断日志，不含输入正文） */
+  requestId?: string;
 }
 
 const VALID_MOLDS: MoldId[] = [
@@ -105,10 +110,78 @@ export interface CallChatOptions {
   allowReasoningFallback?: boolean;
   /** 每次真实模型请求前调用（用于按账号计配额）；抛错会中止本次请求并原样上抛。 */
   onModelCall?: () => void;
-  /** 单次模型请求超时毫秒数，默认 65000。 */
+  /** 单次模型请求超时毫秒数，默认 65000；若模型配置带 timeoutMs 则优先使用配置值。 */
   timeoutMs?: number;
+  /** 脱敏诊断日志字段 */
+  requestId?: string;
+  feature?: string;
+  /** 测试可注入的退避等待（默认 429 等 300ms，其它可重试错误等 80ms） */
+  retryBackoffMs?: number;
+  /** 按次覆盖思考强度；不传则使用生效配置的 thinkingLevel（默认 low） */
+  reasoningEffort?: ThinkingLevel;
+  /** 按次覆盖是否发送 reasoning_effort；不传则使用生效配置（默认发送） */
+  sendReasoningEffort?: boolean;
 }
 
+type RuntimeLLMConfig = LLMConfig & {
+  timeoutMs?: number;
+  maxTokens?: number;
+  thinkingLevel?: string;
+  sendReasoningEffort?: boolean;
+};
+
+const MAX_MODEL_AUTO_RETRIES = 1;
+const DEFAULT_TIMEOUT_MS = 65000;
+export const DEFAULT_MAX_TOKENS = 8192;
+
+function isThinkingLevel(value: unknown): value is ThinkingLevel {
+  return typeof value === 'string' && (THINKING_LEVELS as readonly string[]).includes(value);
+}
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      reject(new AgentUnavailableError('本次生成已停止。', 'CLIENT_DISCONNECT'));
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function stableModelErrorMessage(code: ModelErrorCode, status: number | null, timeoutSec = 65): string {
+  switch (code) {
+    case 'HTTP_401_403':
+      return '在线模型鉴权失败（HTTP 401/403，错误分类：HTTP_401_403），请让管理员在开发者后台核对 API Key 是否有效。';
+    case 'MODEL_TIMEOUT':
+      return `在线模型响应超时（MODEL_TIMEOUT，已等待 ${timeoutSec} 秒），请检查网络后再点「重试一次」。`;
+    case 'UPSTREAM_TIMEOUT':
+      return `上游模型服务超时（HTTP ${status ?? 504}，错误分类：UPSTREAM_TIMEOUT），请稍后点「重试一次」。`;
+    case 'NETWORK_ERROR':
+      return '未能连接在线模型（NETWORK_ERROR），请检查网络后再点「重试一次」。';
+    case 'CLIENT_DISCONNECT':
+      return '本次生成已停止。';
+    case 'HTTP_429':
+      return '在线模型当前请求较多或额度受限（HTTP 429），已做一次短退避，请稍后点「重试一次」。';
+    case 'HTTP_4XX':
+      return `在线模型请求未被接受（HTTP ${status ?? 400}），请让管理员核对接口地址与模型名称后点「重试一次」。`;
+    case 'HTTP_5XX':
+      return `在线模型服务暂时不可用（HTTP ${status ?? 500}，错误分类：HTTP_5XX），请稍后点「重试一次」。`;
+    default:
+      return '在线模型服务暂时不可用，请稍后点「重试一次」。';
+  }
+}
+
+// 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置（由模型配置存储解析）。
 export function assertLLMReady(config: LLMConfig): void {
   if (!config.apiKey?.trim()) throw new AgentUnavailableError(NO_API_KEY_MESSAGE);
 }
@@ -116,91 +189,329 @@ export function assertLLMReady(config: LLMConfig): void {
 export async function callChatCompletions(
   config: LLMConfig,
   messages: ChatCompletionMessage[],
-  maxTokensOrOptions: number | CallChatOptions = 6144
+  maxTokensOrOptions: number | CallChatOptions = DEFAULT_MAX_TOKENS
 ): Promise<string> {
   assertLLMReady(config);
 
   const opts: CallChatOptions =
     typeof maxTokensOrOptions === 'number' ? { maxTokens: maxTokensOrOptions } : maxTokensOrOptions;
-  const maxTokens = opts.maxTokens ?? 6144;
+  const runtimeConfig = config as RuntimeLLMConfig;
+  const configuredMaxTokens = runtimeConfig.maxTokens;
+  const maxTokens =
+    opts.maxTokens ??
+    (typeof configuredMaxTokens === 'number' && Number.isFinite(configuredMaxTokens) && configuredMaxTokens > 0
+      ? Math.round(configuredMaxTokens)
+      : DEFAULT_MAX_TOKENS);
   const allowReasoningFallback = opts.allowReasoningFallback ?? false;
-  const timeoutMs = opts.timeoutMs ?? 65000;
+  const configuredTimeout = runtimeConfig.timeoutMs;
+  const timeoutMs =
+    opts.timeoutMs ??
+    (typeof configuredTimeout === 'number' && Number.isFinite(configuredTimeout) && configuredTimeout > 0
+      ? configuredTimeout
+      : DEFAULT_TIMEOUT_MS);
+  const timeoutSec = Math.max(1, Math.round(timeoutMs / 1000));
+  const configuredThinking: ThinkingLevel = isThinkingLevel(runtimeConfig.thinkingLevel)
+    ? runtimeConfig.thinkingLevel
+    : 'low';
+  const shouldSendReasoningEffort =
+    opts.sendReasoningEffort ??
+    (typeof runtimeConfig.sendReasoningEffort === 'boolean' ? runtimeConfig.sendReasoningEffort : true);
+  const requestedReasoningEffort: ThinkingLevel =
+    opts.reasoningEffort && isThinkingLevel(opts.reasoningEffort) ? opts.reasoningEffort : configuredThinking;
+  let activeReasoningEffort: ThinkingLevel | null = shouldSendReasoningEffort ? requestedReasoningEffort : null;
 
-  // 配额钩子放在最前面：超限时不发起网络请求。
-  opts.onModelCall?.();
+  const requestId = opts.requestId || createModelRequestId();
+  const feature = opts.feature || 'chat';
+  const modelName = config.model || 'GLM-5.3-Flash';
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
+  let retryCount = 0;
+  let lastHttpStatus: number | null = null;
+  let finalCategory: ModelErrorCode | 'MODEL_OUTPUT_INVALID' | 'MODEL_OUTPUT_TRUNCATED' | 'OK' = 'MODEL_UNAVAILABLE';
+  let lastFinishReason: string | null = null;
+  let lastCompletionTokens: number | null = null;
+  let lastReasoningTokens: number | null = null;
+  let lastContentLen = 0;
+  let lastReasoningEffort: ThinkingLevel | null = activeReasoningEffort;
+  let reasoningEffortRejected = false;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
-  const onParentAbort = () => controller.abort();
-  if (opts.signal) {
-    if (opts.signal.aborted) controller.abort();
-    else opts.signal.addEventListener('abort', onParentAbort, { once: true });
+  const finishLog = () => {
+    logModelCall({
+      requestId,
+      feature,
+      model: modelName,
+      startedAt,
+      durationMs: Date.now() - startedMs,
+      httpStatus: lastHttpStatus,
+      retryCount,
+      finalErrorCategory: finalCategory,
+      finish_reason: lastFinishReason,
+      completion_tokens: lastCompletionTokens,
+      reasoning_tokens: lastReasoningTokens,
+      content_len: lastContentLen,
+      reasoning_effort: lastReasoningEffort,
+      max_tokens: maxTokens,
+      reasoning_effort_rejected: reasoningEffortRejected || undefined
+    });
+  };
+
+  if (opts.signal?.aborted) {
+    finalCategory = 'CLIENT_DISCONNECT';
+    finishLog();
+    throw new AgentUnavailableError(stableModelErrorMessage('CLIENT_DISCONNECT', null, timeoutSec), 'CLIENT_DISCONNECT');
   }
 
-  try {
-    const base = config.baseUrl.replace(/\/+$/, '');
-    const resp = await fetch(`${base}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`
-      },
-      body: JSON.stringify({
-        model: config.model || 'GLM-5.3-Flash',
+  for (let attempt = 0; attempt <= MAX_MODEL_AUTO_RETRIES; attempt += 1) {
+    // 每次真实模型请求前调用配额钩子；超限时不发起该次网络请求。
+    opts.onModelCall?.();
+
+    const controller = new AbortController();
+    let timedOut = false;
+    let parentAborted = false;
+    let rejectRace: ((reason: unknown) => void) | null = null;
+    const abortRace = new Promise<never>((_, reject) => {
+      rejectRace = reject;
+    });
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+      rejectRace?.(new Error('__MODEL_TIMEOUT__'));
+    }, timeoutMs);
+    const onParentAbort = () => {
+      parentAborted = true;
+      controller.abort();
+      rejectRace?.(new Error('__CLIENT_ABORT__'));
+    };
+    if (opts.signal) {
+      if (opts.signal.aborted) onParentAbort();
+      else opts.signal.addEventListener('abort', onParentAbort, { once: true });
+    }
+
+    let resp: Response | null = null;
+    let outcomeError: AgentUnavailableError | ModelOutputError | ModelOutputTruncatedError | null = null;
+    let retryAfterMs: number | null = null;
+    let canRetry = false;
+
+    try {
+      const base = config.baseUrl.replace(/\/+$/, '');
+      const requestBody: Record<string, unknown> = {
+        model: modelName,
         temperature: config.temperature ?? 0.3,
         max_tokens: maxTokens,
         messages
-      }),
-      signal: controller.signal
-    });
+      };
+      if (activeReasoningEffort) requestBody.reasoning_effort = activeReasoningEffort;
+      lastReasoningEffort = activeReasoningEffort;
 
-    if (!resp.ok) {
-      if (resp.status === 401 || resp.status === 403) {
-        // 教师看不到 API Key，也不能自行填写：统一引导管理员在开发者后台核对，不要提示去教师端“设置”
-        throw new AgentUnavailableError(
-          '在线模型的密钥验证未通过。请让管理员在开发者后台「模型配置」核对 API Key（密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置）；若 SESSION_SECRET 丢失或变更，需要重新填写后台密钥。'
-        );
-      }
-      if (resp.status === 429) {
-        throw new AgentUnavailableError('在线模型当前请求较多或额度受限（HTTP 429），请稍后点「重试一次」。');
-      }
-      // 不透传供应商原始错误正文：供应商可能回显密钥片段或请求内容，统一返回稳定文案
-      throw new AgentUnavailableError(
-        `在线模型服务暂时不可用（HTTP ${resp.status}），请稍后点「重试一次」。`
-      );
-    }
+      const fetchPromise = fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
+      });
+      // 避免超时后底层 fetch 迟到的 reject 变成未处理异常。
+      fetchPromise.catch(() => undefined);
 
-    const data = (await resp.json()) as {
-      choices?: Array<{
-        message?: {
-          content?: string | null;
-          reasoning_content?: string | null;
+      if (parentAborted) throw new Error('__CLIENT_ABORT__');
+      if (timedOut) throw new Error('__MODEL_TIMEOUT__');
+      resp = await Promise.race([fetchPromise, abortRace]);
+      lastHttpStatus = resp.status;
+
+      if (!resp.ok) {
+        if (resp.status === 400 && activeReasoningEffort !== null) {
+          // 发送了 reasoning_effort 被供应商以 HTTP 400 拒绝：去掉该参数自动重试一次（仅一次）
+          reasoningEffortRejected = true;
+          recordReasoningEffortRejected(modelName);
+          activeReasoningEffort = null;
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('HTTP_4XX', resp.status, timeoutSec),
+            'HTTP_4XX'
+          );
+          canRetry = true;
+          retryAfterMs = 0;
+        } else if (resp.status === 401 || resp.status === 403) {
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('HTTP_401_403', resp.status, timeoutSec),
+            'HTTP_401_403'
+          );
+        } else if (resp.status === 429) {
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('HTTP_429', resp.status, timeoutSec),
+            'HTTP_429'
+          );
+          canRetry = true;
+          retryAfterMs = opts.retryBackoffMs ?? 300;
+        } else if (resp.status === 408 || resp.status === 504) {
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('UPSTREAM_TIMEOUT', resp.status, timeoutSec),
+            'UPSTREAM_TIMEOUT'
+          );
+          canRetry = true;
+          retryAfterMs = opts.retryBackoffMs ?? 80;
+        } else if (resp.status === 404) {
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('HTTP_4XX', resp.status, timeoutSec),
+            'HTTP_4XX'
+          );
+        } else if (resp.status >= 400 && resp.status < 500) {
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('HTTP_4XX', resp.status, timeoutSec),
+            'HTTP_4XX'
+          );
+        } else {
+          // 不透传供应商原始错误正文：供应商可能回显密钥片段或请求内容，统一返回稳定文案
+          outcomeError = new AgentUnavailableError(
+            stableModelErrorMessage('HTTP_5XX', resp.status, timeoutSec),
+            'HTTP_5XX'
+          );
+          canRetry = true;
+          retryAfterMs = opts.retryBackoffMs ?? 80;
+        }
+      } else {
+        let data: {
+          choices?: Array<{
+            finish_reason?: string | null;
+            message?: {
+              content?: string | null;
+              reasoning_content?: string | null;
+            };
+          }>;
+          usage?: {
+            completion_tokens?: number | null;
+            reasoning_tokens?: number | null;
+            completion_tokens_details?: { reasoning_tokens?: number | null } | null;
+          };
         };
-      }>;
-    };
-    const msg = data?.choices?.[0]?.message;
-    const directContent = msg?.content?.trim();
-    if (directContent) return directContent;
-
-    if (allowReasoningFallback) {
-      const reasoning = msg?.reasoning_content?.trim();
-      if (reasoning && /\{[\s\S]*\}/.test(reasoning)) {
-        return reasoning;
+        try {
+          data = (await Promise.race([resp.json(), abortRace])) as typeof data;
+        } catch (parseError) {
+          if (parentAborted || timedOut) throw parseError;
+          // 响应体不是合法 JSON：属于模型输出格式错误，不做网络重试
+          outcomeError = new ModelOutputError('在线模型返回了无法解析的内容（MODEL_OUTPUT_INVALID），请点「重试一次」。');
+          data = {};
+        }
+        if (!outcomeError) {
+          const choice = data?.choices?.[0];
+          const msg = choice?.message;
+          // finish_reason 缺失时兼容按 stop 处理；只要为 length 即视为截断（不论正文是否为空）
+          const finishReason = typeof choice?.finish_reason === 'string' ? choice.finish_reason : 'stop';
+          lastFinishReason = finishReason;
+          const usage = data?.usage;
+          lastCompletionTokens =
+            typeof usage?.completion_tokens === 'number' && Number.isFinite(usage.completion_tokens)
+              ? Math.round(usage.completion_tokens)
+              : null;
+          const reasoningTokensRaw =
+            usage?.completion_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens ?? null;
+          lastReasoningTokens =
+            typeof reasoningTokensRaw === 'number' && Number.isFinite(reasoningTokensRaw)
+              ? Math.round(reasoningTokensRaw)
+              : null;
+          const rawContent = typeof msg?.content === 'string' ? msg.content : '';
+          lastContentLen = rawContent.length;
+          const directContent = rawContent.trim();
+          if (finishReason === 'length') {
+            // 半截内容（包括非空但不完整的 JSON）一律不得当结果返回，也不进入格式修复重试
+            throw new ModelOutputTruncatedError();
+          }
+          if (directContent) {
+            finalCategory = 'OK';
+            finishLog();
+            return directContent;
+          }
+          if (allowReasoningFallback) {
+            const reasoning = msg?.reasoning_content?.trim();
+            if (reasoning && /\{[\s\S]*\}/.test(reasoning)) {
+              finalCategory = 'OK';
+              finishLog();
+              return reasoning;
+            }
+          }
+          throw new ModelOutputError('在线模型没有返回可用内容，请点「重试一次」。');
+        }
       }
+    } catch (error) {
+      if (error instanceof QuotaExceededError) throw error;
+      if (error instanceof ModelOutputError || error instanceof ModelOutputTruncatedError) {
+        outcomeError = error;
+      } else if (parentAborted || opts.signal?.aborted) {
+        outcomeError = new AgentUnavailableError(
+          stableModelErrorMessage('CLIENT_DISCONNECT', lastHttpStatus, timeoutSec),
+          'CLIENT_DISCONNECT'
+        );
+      } else if (timedOut) {
+        outcomeError = new AgentUnavailableError(
+          stableModelErrorMessage('MODEL_TIMEOUT', lastHttpStatus, timeoutSec),
+          'MODEL_TIMEOUT'
+        );
+        canRetry = true;
+        retryAfterMs = opts.retryBackoffMs ?? 80;
+      } else if (outcomeError) {
+        // 已在上方按 HTTP 状态分类
+      } else {
+        outcomeError = new AgentUnavailableError(
+          stableModelErrorMessage('NETWORK_ERROR', null, timeoutSec),
+          'NETWORK_ERROR'
+        );
+        canRetry = true;
+        retryAfterMs = opts.retryBackoffMs ?? 80;
+      }
+    } finally {
+      clearTimeout(timeout);
+      opts.signal?.removeEventListener('abort', onParentAbort);
     }
 
-    throw new ModelOutputError('在线模型没有返回可用内容，请点「重试一次」。');
-  } catch (error) {
-    if (error instanceof QuotaExceededError) throw error;
-    if (error instanceof AgentUnavailableError || error instanceof ModelOutputError) throw error;
-    if (opts.signal?.aborted) throw error;
-    if (controller.signal.aborted) throw new AgentUnavailableError(TIMEOUT_MESSAGE);
-    const detail = error instanceof Error ? error.message : '网络连接异常';
-    throw new AgentUnavailableError(`连不上在线模型服务：${detail}。请检查网络后点「重试一次」。`);
-  } finally {
-    clearTimeout(timeout);
-    opts.signal?.removeEventListener('abort', onParentAbort);
+    if (!outcomeError) {
+      outcomeError = new AgentUnavailableError('在线模型这次没能完成，请稍后点「重试一次」。', 'MODEL_UNAVAILABLE');
+    }
+    if (outcomeError instanceof AgentUnavailableError) {
+      finalCategory = outcomeError.code;
+    } else if (outcomeError instanceof ModelOutputTruncatedError) {
+      finalCategory = 'MODEL_OUTPUT_TRUNCATED';
+    } else {
+      finalCategory = 'MODEL_OUTPUT_INVALID';
+    }
+
+    if (canRetry && attempt < MAX_MODEL_AUTO_RETRIES && !parentAborted && !opts.signal?.aborted) {
+      retryCount += 1;
+      try {
+        await abortableSleep(retryAfterMs ?? 80, opts.signal);
+      } catch (sleepError) {
+        const cancel =
+          sleepError instanceof AgentUnavailableError
+            ? sleepError
+            : new AgentUnavailableError(
+                stableModelErrorMessage('CLIENT_DISCONNECT', lastHttpStatus, timeoutSec),
+                'CLIENT_DISCONNECT'
+              );
+        finalCategory = 'CLIENT_DISCONNECT';
+        finishLog();
+        throw cancel;
+      }
+      continue;
+    }
+
+    finishLog();
+    if (outcomeError instanceof ModelOutputError || outcomeError instanceof ModelOutputTruncatedError) {
+      // 输出格式/截断不做自动网络重试；截断错误由上层直接展示新的教师文案
+      throw outcomeError;
+    }
+    if (
+      outcomeError.code === 'HTTP_5XX' ||
+      outcomeError.code === 'HTTP_429' ||
+      outcomeError.code === 'NETWORK_ERROR' ||
+      outcomeError.code === 'UPSTREAM_TIMEOUT'
+    ) {
+      throw new AgentUnavailableError(outcomeError.message, outcomeError.code);
+    }
+    throw outcomeError;
   }
+
+  finishLog();
+  throw new AgentUnavailableError('在线模型这次没能完成，请稍后点「重试一次」。', 'MODEL_UNAVAILABLE');
 }
 
 export async function callOpenAICompatible(
@@ -208,18 +519,31 @@ export async function callOpenAICompatible(
   systemPrompt: string,
   userPrompt: string,
   signal?: AbortSignal,
-  onModelCall?: () => void
+  onModelCall?: () => void,
+  extra?: { requestId?: string; feature?: string; timeoutMs?: number }
 ): Promise<string> {
+  const runtimeConfig = config as RuntimeLLMConfig;
+  const configuredMaxTokens =
+    typeof runtimeConfig.maxTokens === 'number' && Number.isFinite(runtimeConfig.maxTokens) && runtimeConfig.maxTokens > 0
+      ? Math.round(runtimeConfig.maxTokens)
+      : DEFAULT_MAX_TOKENS;
   return callChatCompletions(
     config,
     [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt }
     ],
-    { maxTokens: 6144, signal, allowReasoningFallback: true, onModelCall }
+    {
+      maxTokens: configuredMaxTokens,
+      signal,
+      allowReasoningFallback: true,
+      onModelCall,
+      requestId: extra?.requestId,
+      feature: extra?.feature,
+      timeoutMs: extra?.timeoutMs
+    }
   );
 }
-
 /* ------------------------------------------------------------------ */
 /* 严格校验：模型必填字段缺失即视为输出不完整，不再用任何模板补齐内容。 */
 /* ------------------------------------------------------------------ */
@@ -459,6 +783,7 @@ export function buildObservationOutputFromModel(
     childAlias: input.childAlias.trim() || '该幼儿',
     ageGroup: input.ageGroup,
     playZone: input.playZone,
+    ...(input.customScene?.trim() ? { customScene: input.customScene.trim().slice(0, 40) } : {}),
     sceneCategory:
       parsed.sceneCategory === 'daily' || parsed.sceneCategory === 'play'
         ? parsed.sceneCategory
@@ -469,6 +794,20 @@ export function buildObservationOutputFromModel(
         : detectObservationMethod(cleanedText),
     gentleSupportLevel: supportLevel,
     objectiveFacts: requireStringArray(parsed.objectiveFacts, 'objectiveFacts'),
+    developmentInterpretation: requireString(
+      parsed.developmentInterpretation,
+      'developmentInterpretation'
+    ),
+    supportNeeds: requireStringArray(parsed.supportNeeds, 'supportNeeds'),
+    teacherResponse: requireString(parsed.teacherResponse, 'teacherResponse'),
+    supportStrategies: requireStringArray(parsed.supportStrategies, 'supportStrategies'),
+    expectedObservableChanges: requireStringArray(
+      parsed.expectedObservableChanges,
+      'expectedObservableChanges'
+    ),
+    reviewAt: requireString(parsed.reviewAt, 'reviewAt'),
+    // 首次生成固定为“待复盘”，不接受模型自行判定“有效”；由教师后续复盘更新。
+    supportEffectiveness: { status: '待复盘' },
     partenStage,
     childStrengths: requireStringArray(parsed.childStrengths, 'childStrengths'),
     radarScores,
@@ -534,7 +873,7 @@ export function buildToyOutputFromModel(
   );
   const { sanitized: cleanGoal } = sanitizeTextAndLog(input.designGoal);
 
-  return {
+  return enforceToyEthics({
     module: 'toy-3d-studio',
     moldId,
     toyName: typeof parsed.toyName === 'string' && parsed.toyName.trim() ? parsed.toyName.trim() : catalogItem.name,
@@ -551,7 +890,7 @@ export function buildToyOutputFromModel(
       typeof parsed.disclaimer === 'string' && parsed.disclaimer.trim()
         ? parsed.disclaimer.trim()
         : '【3D 玩教具安全提示】导出标准 .STL 图纸与打印说明单后，交给学校机房或打印店线下制作；打印完成后请轻磨边角毛刺，确认光滑无尖锐再投入班级。'
-  };
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -563,11 +902,19 @@ async function generateModuleOutput<T>(
   system: string,
   prompt: string,
   onRetry: (reason: string) => void,
-  validate: (parsed: Record<string, unknown>) => T
+  validate: (parsed: Record<string, unknown>) => T,
+  feature: string
 ): Promise<T> {
   let retryPrompt = prompt;
   for (let attempt = 0; ; attempt++) {
-    const raw = await callOpenAICompatible(options.llmConfig, system, retryPrompt, options.signal, options.onModelCall);
+    const raw = await callOpenAICompatible(
+      options.llmConfig,
+      system,
+      retryPrompt,
+      options.signal,
+      options.onModelCall,
+      { requestId: options.requestId, feature }
+    );
     const parsed = repairAndParseJson(raw);
     let reason: string;
     if (!parsed) {
@@ -597,10 +944,11 @@ function lessonFacts(input: LessonInput): string[] {
 }
 
 function observationFacts(input: ObservationInput): string[] {
+  const sceneLabel = input.customScene?.trim() || input.playZone;
   return [
     `观察对象：${input.childAlias.trim() || '该幼儿'}`,
     `年龄段：${ageGroupLabel(input.ageGroup)}`,
-    `场景：${input.playZone}`,
+    `场景：${input.customScene?.trim() ? `${sceneLabel}（教师自定义场景）` : sceneLabel}`,
     `记录要点：${input.selectedTags.length > 0 ? input.selectedTags.join('、') : '以原文日常记录为准'}`
   ];
 }
@@ -760,7 +1108,8 @@ export async function runAgentModule(
         sysPrompt,
         userPrompt,
         (reason) => emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' }),
-        (parsed) => buildLessonOutputFromModel(parsed, payload.input, citations)
+        (parsed) => buildLessonOutputFromModel(parsed, payload.input, citations),
+        'lesson-optimizer'
       );
     } else if (payload.module === 'observation-tracker') {
       finalOutput = await generateModuleOutput(
@@ -768,7 +1117,8 @@ export async function runAgentModule(
         sysPrompt,
         userPrompt,
         (reason) => emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' }),
-        (parsed) => buildObservationOutputFromModel(parsed, payload.input, citations)
+        (parsed) => buildObservationOutputFromModel(parsed, payload.input, citations),
+        'observation-tracker'
       );
     } else {
       finalOutput = await generateModuleOutput(
@@ -776,7 +1126,8 @@ export async function runAgentModule(
         sysPrompt,
         userPrompt,
         (reason) => emit({ stage: 3, name: names[2], status: 'running', summary: reason + '，正在请求模型修复…' }),
-        (parsed) => buildToyOutputFromModel(parsed, payload.input, citations, bedSizeMm)
+        (parsed) => buildToyOutputFromModel(parsed, payload.input, citations, bedSizeMm),
+        'toy-3d-studio'
       );
     }
   } catch (error) {
@@ -802,12 +1153,7 @@ export async function runAgentModule(
   } else if (finalOutput.module === 'observation-tracker') {
     finalOutput = enforceObservationEthics(finalOutput);
   } else {
-    const s1 = sanitizeTextAndLog(finalOutput.educationalValue);
-    finalOutput = {
-      ...finalOutput,
-      educationalValue: s1.sanitized,
-      ethicsLog: [...finalOutput.ethicsLog, ...s1.logs]
-    };
+    finalOutput = enforceToyEthics(finalOutput);
   }
 
   // P1-3：依据协议字段在伦理/去标签护栏之后仍完整保留

@@ -116,6 +116,7 @@ export class QueryRewriter {
         model: this.model,
         temperature: 0,
         max_tokens: 160,
+        reasoning_effort: 'low',
         response_format: { type: 'json_object' },
         messages: [{ role: 'user', content: REWRITE_PROMPT_HEAD + query }]
       }),

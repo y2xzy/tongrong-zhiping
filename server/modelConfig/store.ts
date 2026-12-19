@@ -5,6 +5,7 @@ import {
   DEFAULT_MODEL_TUNING,
   MODEL_CONFIG_LIMITS,
   THINKING_LEVELS,
+  THINKING_PROBE_LEVELS,
   CONTEXT_LENGTH_OPTIONS,
   type EffectiveLLMConfig,
   type ModelConfigAuditEntry,
@@ -12,7 +13,9 @@ import {
   type ModelConfigPublic,
   type ModelProbeCapabilities,
   type StoredApiKeyState,
-  type ThinkingLevel
+  type ThinkingLevel,
+  type ThinkingLevelProbeResult,
+  type ThinkingProbeLevel
 } from '../../shared/modelConfig';
 import type { LLMConfig } from '../../shared/types';
 import { resolveLLMConfig } from '../llmConfig';
@@ -41,6 +44,7 @@ export interface StoredModelConfig {
   maxTokens: number;
   thinkingLevel: ThinkingLevel;
   contextLength: number;
+  sendReasoningEffort: boolean;
   /** AES-256-GCM 密文（格式 v1:iv.tag.cipher），仅服务端持有；不返回前端、不写审计 */
   apiKeyEncrypted?: string | null;
   apiKeyUpdatedAt?: string | null;
@@ -61,11 +65,18 @@ export class ModelConfigValidationError extends Error {
 let state: StoredModelConfig | null = null;
 let loadedDataDir: string | null = null;
 const snapshots = new Map<number, EffectiveLLMConfig>();
+let lastProbeCapabilities: {
+  model: string;
+  baseUrl: string;
+  supportedThinkingLevels: ThinkingLevel[];
+  thinkingProbeResults: ThinkingLevelProbeResult[];
+} | null = null;
 
 export function resetModelConfigForTests(): void {
   state = null;
   loadedDataDir = null;
   snapshots.clear();
+  lastProbeCapabilities = null;
 }
 
 function envBaseline(): StoredModelConfig {
@@ -80,11 +91,13 @@ function envBaseline(): StoredModelConfig {
     timeoutMs: DEFAULT_MODEL_TUNING.timeoutMs,
     maxTokens: DEFAULT_MODEL_TUNING.maxTokens,
     thinkingLevel: DEFAULT_MODEL_TUNING.thinkingLevel,
-    contextLength: DEFAULT_MODEL_TUNING.contextLength
+    contextLength: DEFAULT_MODEL_TUNING.contextLength,
+    sendReasoningEffort: DEFAULT_MODEL_TUNING.sendReasoningEffort
   };
 }
 
 const API_KEY_ENC_PREFIX = 'v1:';
+const LEGACY_THINKING_LEVEL = 'medium';
 
 function encryptionKey(): Buffer | null {
   const secret = process.env.SESSION_SECRET?.trim();
@@ -159,6 +172,7 @@ function loadState(): StoredModelConfig {
   if (state && loadedDataDir === dir) return state;
   loadedDataDir = dir;
   snapshots.clear();
+  lastProbeCapabilities = null;
   const baseline = envBaseline();
   try {
     const file = getModelConfigFile();
@@ -169,6 +183,7 @@ function loadState(): StoredModelConfig {
         typeof raw.apiKeyEncrypted === 'string' && raw.apiKeyEncrypted.startsWith(API_KEY_ENC_PREFIX)
           ? raw.apiKeyEncrypted
           : null;
+      const legacyMedium = raw.thinkingLevel === LEGACY_THINKING_LEVEL;
       state = {
         version: typeof raw.version === 'number' && raw.version >= 0 ? raw.version : 0,
         updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
@@ -181,15 +196,39 @@ function loadState(): StoredModelConfig {
         temperature: typeof raw.temperature === 'number' ? raw.temperature : baseline.temperature,
         timeoutMs: typeof raw.timeoutMs === 'number' ? raw.timeoutMs : baseline.timeoutMs,
         maxTokens: typeof raw.maxTokens === 'number' ? raw.maxTokens : baseline.maxTokens,
-        thinkingLevel: (THINKING_LEVELS as readonly string[]).includes(String(raw.thinkingLevel))
-          ? (raw.thinkingLevel as ThinkingLevel)
-          : baseline.thinkingLevel,
+        thinkingLevel: legacyMedium
+          ? 'low'
+          : (THINKING_LEVELS as readonly string[]).includes(String(raw.thinkingLevel))
+            ? (raw.thinkingLevel as ThinkingLevel)
+            : baseline.thinkingLevel,
         contextLength: (CONTEXT_LENGTH_OPTIONS as readonly number[]).includes(Number(raw.contextLength))
           ? Number(raw.contextLength)
           : baseline.contextLength,
+        sendReasoningEffort: typeof raw.sendReasoningEffort === 'boolean' ? raw.sendReasoningEffort : baseline.sendReasoningEffort,
         apiKeyEncrypted,
         apiKeyUpdatedAt: apiKeyEncrypted && typeof raw.apiKeyUpdatedAt === 'string' ? raw.apiKeyUpdatedAt : null
       };
+      if (legacyMedium) {
+        const migratedAt = new Date().toISOString();
+        const previousVersion = state.version;
+        state.version = previousVersion + 1;
+        state.updatedAt = migratedAt;
+        state.updatedBy = { id: 'system', username: 'system', displayName: '系统迁移' };
+        try {
+          persist(state);
+        } catch {
+          // 即使磁盘暂时不可写，本次运行仍使用迁移后的 low，不阻断服务
+        }
+        appendAudit({
+          at: migratedAt,
+          byUserId: 'system',
+          byUsername: 'system',
+          action: 'migrate',
+          version: state.version,
+          changedFields: ['thinkingLevel'],
+          note: `存量思考强度 ${LEGACY_THINKING_LEVEL} 已自动迁移为 low（当前可选档位为 ${THINKING_LEVELS.join(' / ')}）`
+        });
+      }
       snapshots.set(state.version, buildEffective(state));
       return state;
     }
@@ -213,7 +252,8 @@ function buildEffective(cfg: StoredModelConfig): EffectiveLLMConfig {
     timeoutMs: cfg.timeoutMs,
     maxTokens: cfg.maxTokens,
     thinkingLevel: cfg.thinkingLevel,
-    contextLength: cfg.contextLength
+    contextLength: cfg.contextLength,
+    sendReasoningEffort: cfg.sendReasoningEffort
   };
 }
 
@@ -233,6 +273,7 @@ function persist(cfg: StoredModelConfig): void {
     maxTokens: cfg.maxTokens,
     thinkingLevel: cfg.thinkingLevel,
     contextLength: cfg.contextLength,
+    sendReasoningEffort: cfg.sendReasoningEffort,
     apiKeyEncrypted: cfg.apiKeyEncrypted ?? null,
     apiKeyUpdatedAt: cfg.apiKeyUpdatedAt ?? null
   };
@@ -293,6 +334,7 @@ export function getPublicModelConfig(): ModelConfigPublic {
     maxTokens: cfg.maxTokens,
     thinkingLevel: cfg.thinkingLevel,
     contextLength: cfg.contextLength,
+    sendReasoningEffort: cfg.sendReasoningEffort,
     source: fromStore ? 'store' : 'env'
   };
 }
@@ -323,6 +365,7 @@ export interface SaveModelConfigInput {
   maxTokens?: unknown;
   thinkingLevel?: unknown;
   contextLength?: unknown;
+  sendReasoningEffort?: unknown;
 }
 
 function validateApiKey(v: unknown): string {
@@ -404,7 +447,7 @@ export function saveModelConfig(
   }
   if (input.thinkingLevel !== undefined) {
     if (typeof input.thinkingLevel !== 'string' || !(THINKING_LEVELS as readonly string[]).includes(input.thinkingLevel)) {
-      throw new ModelConfigValidationError('thinkingLevel', '思考强度只能是 low / medium / high。');
+      throw new ModelConfigValidationError('thinkingLevel', `思考强度只能是 ${THINKING_LEVELS.join(' / ')}。`);
     }
     next.thinkingLevel = input.thinkingLevel as ThinkingLevel;
   }
@@ -414,6 +457,33 @@ export function saveModelConfig(
     }
     next.contextLength = input.contextLength;
   }
+  if (input.sendReasoningEffort !== undefined) {
+    if (typeof input.sendReasoningEffort !== 'boolean') {
+      throw new ModelConfigValidationError('sendReasoningEffort', '是否发送思考强度参数必须是布尔值。');
+    }
+    next.sendReasoningEffort = input.sendReasoningEffort;
+  }
+
+  // 保存时拒绝已实测不被模型接受的思考强度档位（关闭发送参数时档位不进入请求，不拦截）
+  if (
+    next.sendReasoningEffort &&
+    lastProbeCapabilities &&
+    lastProbeCapabilities.baseUrl === next.baseUrl &&
+    lastProbeCapabilities.model === next.model
+  ) {
+    const probeEntry = lastProbeCapabilities.thinkingProbeResults.find((p) => p.level === next.thinkingLevel);
+    if (!probeEntry || !probeEntry.accepted) {
+      const detail = probeEntry?.httpStatus
+        ? `HTTP ${probeEntry.httpStatus}`
+        : probeEntry?.outcome === 'timeout'
+          ? '请求超时'
+          : '未通过实测';
+      throw new ModelConfigValidationError(
+        'thinkingLevel',
+        `该模型实测不接受思考强度 ${next.thinkingLevel}（${detail}），请选择实测支持的档位，或关闭“发送思考强度参数”。`
+      );
+    }
+  }
 
   const fields: Array<keyof StoredModelConfig> = [
     'model',
@@ -422,7 +492,8 @@ export function saveModelConfig(
     'timeoutMs',
     'maxTokens',
     'thinkingLevel',
-    'contextLength'
+    'contextLength',
+    'sendReasoningEffort'
   ];
   const changedFields: string[] = fields
     .filter((f) => next[f] !== current[f])
@@ -452,6 +523,99 @@ export function saveModelConfig(
     changedFields
   });
   return getPublicModelConfig();
+}
+
+const PROBE_QUESTION = '只回复一个数字：1';
+const PROBE_MAX_TOKENS = 16;
+
+function reasoningTokensFromUsage(json: unknown): number | null {
+  if (!json || typeof json !== 'object') return null;
+  const usage = (json as Record<string, unknown>).usage;
+  if (!usage || typeof usage !== 'object') return null;
+  const u = usage as Record<string, unknown>;
+  const details = u.completion_tokens_details;
+  if (details && typeof details === 'object') {
+    const rt = (details as Record<string, unknown>).reasoning_tokens;
+    if (typeof rt === 'number' && Number.isFinite(rt)) return Math.max(0, Math.round(rt));
+  }
+  if (typeof u.reasoning_tokens === 'number' && Number.isFinite(u.reasoning_tokens)) {
+    return Math.max(0, Math.round(u.reasoning_tokens));
+  }
+  return null;
+}
+
+/** 行为探查：用固定极短问题分别携带 low / high / max / medium 各发一次小额度请求，只记录元数据。 */
+async function probeThinkingLevels(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<ThinkingLevelProbeResult[]> {
+  const results: ThinkingLevelProbeResult[] = [];
+  for (const level of THINKING_PROBE_LEVELS) {
+    const started = Date.now();
+    try {
+      const resp = await fetchImpl(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: PROBE_QUESTION }],
+          max_tokens: PROBE_MAX_TOKENS,
+          temperature: 0,
+          reasoning_effort: level,
+          stream: false
+        }),
+        signal: AbortSignal.timeout(Math.min(timeoutMs, 12000))
+      });
+      const latencyMs = Date.now() - started;
+      if (resp.ok) {
+        let reasoningTokens: number | null = null;
+        try {
+          reasoningTokens = reasoningTokensFromUsage(await resp.json());
+        } catch {
+          // 响应体兼容性不影响“HTTP 接受”的判定
+        }
+        results.push({
+          level: level as ThinkingProbeLevel,
+          accepted: true,
+          outcome: 'accepted',
+          latencyMs,
+          reasoningTokens,
+          httpStatus: resp.status
+        });
+      } else {
+        try {
+          await resp.text();
+        } catch {
+          // ignore body drain error
+        }
+        const timeoutish = resp.status === 408 || resp.status === 504;
+        results.push({
+          level: level as ThinkingProbeLevel,
+          accepted: false,
+          outcome: timeoutish ? 'timeout' : resp.status >= 400 && resp.status < 500 ? 'rejected' : 'error',
+          latencyMs,
+          reasoningTokens: null,
+          httpStatus: resp.status
+        });
+      }
+    } catch (err) {
+      const latencyMs = Date.now() - started;
+      const name = err instanceof Error ? err.name : '';
+      const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+      results.push({
+        level: level as ThinkingProbeLevel,
+        accepted: false,
+        outcome: isTimeout ? 'timeout' : 'network_error',
+        latencyMs,
+        reasoningTokens: null,
+        httpStatus: null
+      });
+    }
+  }
+  return results;
 }
 
 /**
@@ -552,7 +716,8 @@ export async function probeModelConfig(
           auth: 'failed',
           model,
           latencyMs,
-          message: `密钥无效或没有权限（HTTP ${resp.status}）`,
+          errorCategory: 'HTTP_401_403',
+          message: `密钥无效或没有权限（HTTP ${resp.status}，错误分类：HTTP_401_403）`,
           ...unverifiedCapabilities()
         };
       } else if (resp.status === 404) {
@@ -562,7 +727,8 @@ export async function probeModelConfig(
           auth: 'ok',
           model,
           latencyMs,
-          message: `接口地址或模型名称不对（HTTP 404）`,
+          errorCategory: 'HTTP_4XX',
+          message: `接口地址或模型名称不对（HTTP 404，错误分类：HTTP_4XX）`,
           ...unverifiedCapabilities()
         };
       } else if (resp.status === 429) {
@@ -572,7 +738,19 @@ export async function probeModelConfig(
           auth: 'ok',
           model,
           latencyMs,
-          message: '服务可达，但当前触发限流（HTTP 429）',
+          errorCategory: 'HTTP_429',
+          message: '服务可达，但当前触发限流（HTTP 429，错误分类：HTTP_429）',
+          ...unverifiedCapabilities()
+        };
+      } else if (resp.status === 408 || resp.status === 504) {
+        result = {
+          ok: false,
+          connectivity: 'failed',
+          auth: 'unknown',
+          model,
+          latencyMs,
+          errorCategory: 'UPSTREAM_TIMEOUT',
+          message: `上游服务超时（HTTP ${resp.status}，错误分类：UPSTREAM_TIMEOUT）`,
           ...unverifiedCapabilities()
         };
       } else {
@@ -582,26 +760,39 @@ export async function probeModelConfig(
           auth: 'unknown',
           model,
           latencyMs,
-          message: `服务返回异常（HTTP ${resp.status}）`,
+          errorCategory: resp.status >= 500 ? 'HTTP_5XX' : 'HTTP_4XX',
+          message: `服务返回异常（HTTP ${resp.status}，错误分类：${resp.status >= 500 ? 'HTTP_5XX' : 'HTTP_4XX'}）`,
           ...unverifiedCapabilities()
         };
       }
     } catch (err) {
       const latencyMs = Date.now() - started;
       const name = err instanceof Error ? err.name : '';
-      const message = name === 'TimeoutError' || name === 'AbortError' ? '连接超时，请检查网络或接口地址' : '连接失败，请检查接口地址或网络';
+      const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+      const message = isTimeout
+        ? '连接超时（MODEL_TIMEOUT），请检查网络、代理或接口地址'
+        : '连接失败（NETWORK_ERROR），请检查网络、DNS、防火墙或接口地址';
       result = {
         ok: false,
         connectivity: 'failed',
         auth: 'unknown',
         model,
         latencyMs,
+        errorCategory: isTimeout ? 'MODEL_TIMEOUT' : 'NETWORK_ERROR',
         message,
         ...unverifiedCapabilities()
       };
     }
   }
 
+  if (result.ok) {
+    lastProbeCapabilities = {
+      model,
+      baseUrl,
+      supportedThinkingLevels: [...result.supportedThinkingLevels],
+      thinkingProbeResults: result.thinkingProbeResults.map((p) => ({ ...p }))
+    };
+  }
   appendAudit({
     at: new Date().toISOString(),
     byUserId: actor.id,
@@ -609,7 +800,18 @@ export async function probeModelConfig(
     action: 'probe',
     version: cfg.version,
     changedFields: [],
-    probeResult: result
+    probeResult: {
+      ok: result.ok,
+      connectivity: result.connectivity,
+      auth: result.auth,
+      model: result.model,
+      latencyMs: result.latencyMs,
+      message: result.message,
+      supportedThinkingLevels: [...result.supportedThinkingLevels],
+      supportedContextLengths: [...result.supportedContextLengths],
+      thinkingProbeResults: result.thinkingProbeResults.map((p) => ({ ...p })),
+      capabilitySource: result.source
+    }
   });
   return result;
 }
@@ -617,6 +819,7 @@ export async function probeModelConfig(
 const UNVERIFIED_CAPABILITIES: ModelProbeCapabilities = {
   supportedThinkingLevels: [],
   supportedContextLengths: [],
+  thinkingProbeResults: [],
   source: 'unverified',
   note: '供应商接口未返回模型能力元数据，无法确认实际支持的思考强度与上下文长度档位（不凭空声称支持范围，当前仅按后台配置档位生效）。'
 };
@@ -625,38 +828,44 @@ function unverifiedCapabilities(): ModelProbeCapabilities {
   return {
     ...UNVERIFIED_CAPABILITIES,
     supportedThinkingLevels: [...UNVERIFIED_CAPABILITIES.supportedThinkingLevels],
-    supportedContextLengths: [...UNVERIFIED_CAPABILITIES.supportedContextLengths]
+    supportedContextLengths: [...UNVERIFIED_CAPABILITIES.supportedContextLengths],
+    thinkingProbeResults: []
   };
 }
 
-/** 从供应商 /models 元数据中保守读取能力；读不到就返回未确认，不猜测。 */
-async function discoverCapabilities(
+type ModelMetadata = {
+  metadataThinkingLevels: string[];
+  supportedContextLengths: number[];
+};
+
+/** 保留 /models 元数据读取：用于上下文长度等供应商公开能力；失败不阻断行为探查。 */
+async function readModelMetadata(
   baseUrl: string,
   model: string,
   apiKey: string,
   fetchImpl: typeof fetch,
   timeoutMs: number
-): Promise<ModelProbeCapabilities> {
+): Promise<ModelMetadata> {
   try {
     const resp = await fetchImpl(`${baseUrl}/models`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(Math.min(timeoutMs, 8000))
     });
-    if (!resp.ok) return unverifiedCapabilities();
+    if (!resp.ok) return { metadataThinkingLevels: [], supportedContextLengths: [] };
     const json = (await resp.json()) as unknown;
     const root = json && typeof json === 'object' ? (json as Record<string, unknown>) : {};
     const list = Array.isArray(root.data) ? root.data : Array.isArray(json) ? (json as unknown[]) : [];
     const items = list.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'));
     const meta = items.find((item) => item.id === model) ?? items[0] ?? root;
-    if (!meta || typeof meta !== 'object') return unverifiedCapabilities();
+    if (!meta || typeof meta !== 'object') return { metadataThinkingLevels: [], supportedContextLengths: [] };
 
     const thinkingRaw =
       meta.supported_thinking_levels ?? meta.thinking_levels ?? meta.reasoning_effort_levels ?? meta.thinkingLevels;
     const rawThinking = Array.isArray(thinkingRaw) ? thinkingRaw : typeof thinkingRaw === 'string' ? [thinkingRaw] : [];
-    const supportedThinkingLevels = THINKING_LEVELS.filter((lv) =>
-      rawThinking.some((v) => typeof v === 'string' && v.toLowerCase() === lv)
-    );
+    const metadataThinkingLevels = rawThinking
+      .filter((v): v is string => typeof v === 'string')
+      .map((v) => v.toLowerCase());
 
     const contextListRaw =
       meta.supported_context_lengths ?? meta.context_lengths ?? meta.contextLengths ?? meta.context_length_options;
@@ -670,26 +879,58 @@ async function discoverCapabilities(
         meta.context_length ?? meta.context_window ?? meta.max_context_length ?? meta.max_model_len ?? meta.contextLength;
       const contextNum = typeof contextNumRaw === 'number' ? contextNumRaw : Number(contextNumRaw);
       if (Number.isFinite(contextNum) && contextNum > 0) {
-        // 元数据只给出一个上限时，只列出不超过该上限的后台可选档位
         supportedContextLengths = CONTEXT_LENGTH_OPTIONS.filter((len) => len <= contextNum);
       }
     }
-
-    if (supportedThinkingLevels.length === 0 && supportedContextLengths.length === 0) {
-      return unverifiedCapabilities();
-    }
-    const parts: string[] = [];
-    if (supportedThinkingLevels.length > 0) parts.push(`已确认支持 ${supportedThinkingLevels.join(' / ')} 思考强度`);
-    if (supportedContextLengths.length > 0) parts.push(`已确认支持 ${supportedContextLengths.map((n) => `${n / 1000}K`).join(' / ')} 上下文`);
-    return {
-      supportedThinkingLevels,
-      supportedContextLengths,
-      source: 'provider_metadata',
-      note: `${parts.join('；')}（来自供应商模型元数据）。`
-    };
+    return { metadataThinkingLevels, supportedContextLengths };
   } catch {
-    return unverifiedCapabilities();
+    return { metadataThinkingLevels: [], supportedContextLengths: [] };
   }
+}
+
+/** 实测能力：/models 元数据 + 四档 reasoning_effort 行为探查；只有实测被接受的档位才列为支持。 */
+async function discoverCapabilities(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+  timeoutMs: number
+): Promise<ModelProbeCapabilities> {
+  const metadata = await readModelMetadata(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+  const thinkingProbeResults = await probeThinkingLevels(baseUrl, model, apiKey, fetchImpl, timeoutMs);
+  const supportedThinkingLevels = THINKING_LEVELS.filter((lv) =>
+    thinkingProbeResults.some((p) => p.level === lv && p.accepted)
+  );
+  const rejectedLevels = thinkingProbeResults.filter((p) => !p.accepted).map((p) => p.level);
+  const gotHttpResponse = thinkingProbeResults.some((p) => p.httpStatus !== null);
+
+  const parts: string[] = [];
+  if (supportedThinkingLevels.length > 0) {
+    parts.push(`行为实测已接受思考强度：${supportedThinkingLevels.join(' / ')}`);
+  } else {
+    parts.push('行为实测未发现被接受的思考强度档位');
+  }
+  for (const lv of rejectedLevels) {
+    const entry = thinkingProbeResults.find((p) => p.level === lv);
+    const detail = entry?.httpStatus ? `HTTP ${entry.httpStatus}` : entry?.outcome === 'timeout' ? '超时' : '网络错误';
+    parts.push(`${lv} 未通过实测（${detail}）`);
+  }
+  if (metadata.supportedContextLengths.length > 0) {
+    parts.push(`元数据已确认上下文档位：${metadata.supportedContextLengths.map((n) => `${n / 1000}K`).join(' / ')}`);
+  }
+  if (metadata.metadataThinkingLevels.length > 0) {
+    parts.push(`元数据列出的思考档位：${metadata.metadataThinkingLevels.join(' / ')}（仅作参考，以行为实测为准）`);
+  }
+  if (metadata.supportedContextLengths.length === 0) {
+    parts.push('元数据未返回可确认的上下文长度档位');
+  }
+  return {
+    supportedThinkingLevels,
+    supportedContextLengths: metadata.supportedContextLengths,
+    thinkingProbeResults,
+    source: gotHttpResponse ? 'behavior_probe' : 'unverified',
+    note: `${parts.join('；')}。`
+  };
 }
 
 /** 供调用方类型兼容：取一个不含任何密钥的占位 LLMConfig（前端已不再保存密钥）。 */

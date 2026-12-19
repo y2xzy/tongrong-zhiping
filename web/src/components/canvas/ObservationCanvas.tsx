@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import frameworkData from '@shared/data/assessment_framework.json';
-import type { DomainKey, ObservationIEPPlan, ObservationOutput, Toy3DInput } from '@shared/types';
+import type { DomainKey, ObservationIEPPlan, ObservationOutput, SupportEffectivenessStatus, Toy3DInput } from '@shared/types';
+import { ageGroupLabel, observationSceneLabel } from '@shared/agent/rules';
 import {
   ArrowRight,
   Bookmark,
@@ -64,6 +65,13 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
   const [copiedScript, setCopiedScript] = useState(false);
   const favorited = isPlanSaved?.(observation) ?? false;
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [reviewStatus, setReviewStatus] = useState<SupportEffectivenessStatus>(
+    observation.supportEffectiveness?.status && observation.supportEffectiveness.status !== '待复盘'
+      ? observation.supportEffectiveness.status
+      : '待复盘'
+  );
+  const [reviewEvidence, setReviewEvidence] = useState(observation.supportEffectiveness?.evidence ?? '');
+  const REVIEW_OPTIONS: SupportEffectivenessStatus[] = ['有效', '部分有效', '未见变化', '需要调整'];
 
   // Sync local UI states whenever switching to a different observation session/result (Fixes BUG-11)
   useEffect(() => {
@@ -72,7 +80,13 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
     setDraftText('');
     setDetailsOpen(false);
     setCommAudience('parent');
-  }, [observation.childAlias, observation.playZone, observation.stateAndStageSummary]);
+    setReviewStatus(
+      observation.supportEffectiveness?.status && observation.supportEffectiveness.status !== '待复盘'
+        ? observation.supportEffectiveness.status
+        : '待复盘'
+    );
+    setReviewEvidence(observation.supportEffectiveness?.evidence ?? '');
+  }, [observation.childAlias, observation.playZone, observation.stateAndStageSummary, observation.createdAt]);
 
   const activeTabInfo = IEP_TABS.find((t) => t.key === activeTab) ?? IEP_TABS[0];
 
@@ -98,8 +112,26 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
     })
   );
 
-  const ageLabel =
-    observation.ageGroup === '3-4' ? '小班（3–4岁）' : observation.ageGroup === '4-5' ? '中班（4–5岁）' : '大班（5–6岁）';
+  const ageLabel = ageGroupLabel(observation.ageGroup);
+  const sceneLabel = observationSceneLabel(observation);
+  const supportStatus = observation.supportEffectiveness?.status ?? '待复盘';
+
+  const handleSaveReview = () => {
+    if (reviewStatus === '待复盘') {
+      onToast('请选择复盘结果：有效、部分有效、未见变化或需要调整');
+      return;
+    }
+    const evidence = reviewEvidence.trim().slice(0, 200);
+    onUpdateObservation({
+      ...observation,
+      supportEffectiveness: {
+        status: reviewStatus,
+        ...(evidence ? { evidence } : {}),
+        reviewedAt: new Date().toISOString()
+      }
+    });
+    onToast('已记录这次支持有效性复盘，下一次记录可以参考');
+  };
 
   const displayedScript =
     commAudience === 'grandparent'
@@ -152,7 +184,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
             观察记录 → 初步分析 → <strong className="text-[#2B6E57]">支持方案</strong>
           </span>
           <span className="text-[#53635C]">
-            {ageLabel} · {observation.playZone} · {observation.observationMethod ?? '日常观察'}
+            {ageLabel} · {sceneLabel} · {observation.observationMethod ?? '日常观察'}
           </span>
         </div>
 
@@ -210,7 +242,7 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
             <button type="button" onClick={() => { exportObservationToWord(observation); onToast(`已导出《${observation.childAlias}-因材施教支持单.doc》`); }} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
               <Download className="h-3.5 w-3.5 text-secondary" aria-hidden="true" />导出支持单 (.doc)
             </button>
-            <button type="button" onClick={() => onCreateToyFromBrief({ sourceModule: 'observation-tracker', sourceTitle: `${observation.childAlias} · ${observation.playZone}`, ageGroup: observation.suggestedToyBrief.ageGroup, targetDomains: observation.suggestedToyBrief.targetDomains, designGoal: observation.suggestedToyBrief.goal, constraints: observation.suggestedToyBrief.constraints, preferredMoldId: observation.suggestedToyBrief.moldId })} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
+            <button type="button" onClick={() => onCreateToyFromBrief({ sourceModule: 'observation-tracker', sourceTitle: `${observation.childAlias} · ${sceneLabel}`, ageGroup: observation.suggestedToyBrief.ageGroup, targetDomains: observation.suggestedToyBrief.targetDomains, designGoal: observation.suggestedToyBrief.goal, constraints: observation.suggestedToyBrief.constraints, preferredMoldId: observation.suggestedToyBrief.moldId })} className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] text-ink hover:bg-brand-soft/45">
               <ArrowRight className="h-3.5 w-3.5 text-warm" aria-hidden="true" />生成 3D 玩教具图纸
             </button>
           </div>
@@ -245,6 +277,138 @@ export const ObservationCanvas: React.FC<ObservationCanvasProps> = ({
           <div className="grid grid-cols-[88px_minmax(0,1fr)] gap-3 rounded-lg bg-brand-soft/45 px-3 py-3 @max-[360px]:grid-cols-1">
             <div className="text-[13px] font-semibold text-brand">下一步行动</div>
             <p className="text-[14px] leading-relaxed text-ink">{firstStepText}</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Observation chain: facts -> interpretation -> needs -> teacher response -> strategies -> changes -> review */}
+      <section className="space-y-3 rounded-2xl border border-[rgba(43,110,87,0.18)] bg-[#F7FBF9] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-[16px] font-bold text-[#1C2B25]">从客观事实到下一步支持（一条完整观察链）</h3>
+          <span className="rounded-full bg-white px-2.5 py-1 text-[12px] font-semibold text-[#2B6E57]">不贴标签 · 不诊断</span>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl bg-white/80 p-3">
+            <div className="text-[12.5px] font-semibold text-[#2B6E57]">1. 客观行为事实</div>
+            {(observation.objectiveFacts ?? []).length > 0 ? (
+              <ul className="mt-1 space-y-1 text-[13.5px] leading-relaxed text-[#1C2B25]">
+                {observation.objectiveFacts.map((f, i) => <li key={i}>• {f}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-1 text-[13.5px] text-[#72827B]">这条较早的记录没有单独保存客观事实，请看下方详细记录。</p>
+            )}
+          </div>
+          <div className="rounded-xl bg-white/80 p-3">
+            <div className="text-[12.5px] font-semibold text-[#367699]">2. 学习与发展解释</div>
+            <p className="mt-1 text-[13.5px] leading-relaxed text-[#1C2B25]">
+              {observation.developmentInterpretation || observation.stateAndStageSummary}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/80 p-3">
+            <div className="text-[12.5px] font-semibold text-[#367699]">3. 参与障碍或支持需要</div>
+            {(observation.supportNeeds ?? []).length > 0 ? (
+              <ul className="mt-1 space-y-1 text-[13.5px] leading-relaxed text-[#1C2B25]">
+                {observation.supportNeeds.map((item, i) => <li key={i}>• {item}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-1 text-[13.5px] leading-relaxed text-[#1C2B25]">{observation.stateAndStageSummary}</p>
+            )}
+          </div>
+          <div className="rounded-xl bg-white/80 p-3">
+            <div className="text-[12.5px] font-semibold text-[#2B6E57]">4. 教师当下回应</div>
+            <p className="mt-1 text-[13.5px] leading-relaxed text-[#1C2B25]">
+              {observation.teacherResponse || '记录时还没写老师当时怎么回应，可在下一次观察时补上。'}
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/80 p-3">
+            <div className="text-[12.5px] font-semibold text-[#2B6E57]">5. 可执行支持策略</div>
+            {(observation.supportStrategies ?? []).length > 0 ? (
+              <ol className="mt-1 list-decimal space-y-1 pl-5 text-[13.5px] leading-relaxed text-[#1C2B25]">
+                {(observation.supportStrategies ?? []).map((item, i) => <li key={i}>{item}</li>)}
+              </ol>
+            ) : (
+              <p className="mt-1 text-[13.5px] leading-relaxed text-[#1C2B25]">请看下方一日五场景做法与明天进班清单。</p>
+            )}
+          </div>
+          <div className="rounded-xl bg-white/80 p-3">
+            <div className="text-[12.5px] font-semibold text-[#C96432]">6. 预期可观察变化</div>
+            {(observation.expectedObservableChanges ?? []).length > 0 ? (
+              <ul className="mt-1 space-y-1 text-[13.5px] leading-relaxed text-[#1C2B25]">
+                {(observation.expectedObservableChanges ?? []).map((item, i) => <li key={i}>• {item}</li>)}
+              </ul>
+            ) : (
+              <p className="mt-1 text-[13.5px] text-[#72827B]">旧记录未保存预期变化。</p>
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-[rgba(28,43,37,0.1)] bg-white p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[14px] font-bold text-[#1C2B25]">7. 复盘时间和支持有效性</div>
+              <div className="text-[12.5px] text-[#53635C]">
+                建议复盘时间：{observation.reviewAt || '未填写'}；首次生成固定为“待复盘”，不提前判定有效。
+              </div>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-[12.5px] font-semibold ${
+                supportStatus === '待复盘'
+                  ? 'bg-[#F5F1E7] text-[#53635C]'
+                  : supportStatus === '有效'
+                    ? 'bg-[#E5F2EC] text-[#2B6E57]'
+                    : supportStatus === '部分有效'
+                      ? 'bg-[#EAF3F7] text-[#285E7B]'
+                      : supportStatus === '未见变化'
+                        ? 'bg-[#FBF3E2] text-[#8A5A12]'
+                        : 'bg-[#FCF0E8] text-[#A2471B]'
+              }`}
+            >
+              当前：{supportStatus}
+            </span>
+          </div>
+          {supportStatus !== '待复盘' && observation.supportEffectiveness?.reviewedAt && (
+            <div className="text-[12.5px] text-[#53635C]">
+              上次复盘：{new Date(observation.supportEffectiveness.reviewedAt).toLocaleDateString('zh-CN')}
+              {observation.supportEffectiveness.evidence ? ` · ${observation.supportEffectiveness.evidence}` : ''}
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2" role="group" aria-label="选择支持有效性复盘结果">
+            {REVIEW_OPTIONS.map((status) => (
+              <button
+                key={status}
+                type="button"
+                aria-pressed={reviewStatus === status}
+                onClick={() => setReviewStatus(status)}
+                className={`min-h-[34px] rounded-lg border px-3 text-[13px] font-medium ${
+                  reviewStatus === status
+                    ? 'border-[#2B6E57] bg-[#E5F2EC] text-[#153329] font-semibold'
+                    : 'border-[rgba(28,43,37,0.12)] bg-[#FBF8F2] text-[#53635C]'
+                }`}
+              >
+                {status}
+              </button>
+            ))}
+          </div>
+          <label className="block space-y-1">
+            <span className="text-[12.5px] font-medium text-[#53635C]">简短证据（选填，例如“今天提醒一次后能自己把积木放进筐”）</span>
+            <textarea
+              rows={2}
+              maxLength={200}
+              value={reviewEvidence}
+              onChange={(e) => setReviewEvidence(e.target.value)}
+              className="w-full rounded-xl border border-[rgba(28,43,37,0.14)] bg-[#FBF8F2] p-2.5 text-[14px]"
+              placeholder="写下您后来看到的具体变化，不用写评价或分数"
+            />
+          </label>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleSaveReview}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#2B6E57] px-4 text-[13px] font-semibold text-white hover:bg-[#215744]"
+            >
+              <Save className="h-3.5 w-3.5" aria-hidden="true" />
+              保存这次复盘
+            </button>
           </div>
         </div>
       </section>

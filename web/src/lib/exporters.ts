@@ -5,6 +5,7 @@ import type {
   StructuredSupportBlocks,
   Toy3DOutput
 } from '@shared/types';
+import { ageGroupLabel, observationSceneLabel } from '@shared/agent/rules';
 
 export function downloadTextFile(filename: string, content: string, mime = 'text/plain;charset=utf-8'): void {
   const blob = new Blob([content], { type: mime });
@@ -49,7 +50,7 @@ ${bodyHtml}
 }
 
 export function exportLessonToWord(lesson: LessonOutput): void {
-  const ageLabel = lesson.ageGroup === '3-4' ? '小班（3-4岁）' : lesson.ageGroup === '4-5' ? '中班（4-5岁）' : '大班（5-6岁）';
+  const ageLabel = ageGroupLabel(lesson.ageGroup).replace('–', '-');
   const sectionsHtml = lesson.optimizedSections
     .map(
       (sec) => `
@@ -89,10 +90,10 @@ export function exportLessonToWord(lesson: LessonOutput): void {
 }
 
 export function exportObservationToWord(obs: ObservationOutput): void {
-  const ageLabel = obs.ageGroup === '3-4' ? '小班（3-4岁）' : obs.ageGroup === '4-5' ? '中班（4-5岁）' : '大班（5-6岁）';
+  const ageLabel = ageGroupLabel(obs.ageGroup).replace('–', '-');
   const body = `
     <h1>游戏观察与因材施教支持单 · ${escapeHtml(obs.childAlias)}</h1>
-    <p class="note">年龄段：${ageLabel} ｜ 观察区角：${escapeHtml(obs.playZone)} ｜ 支持级别：${escapeHtml(obs.tierLabel)}</p>
+    <p class="note">年龄段：${ageLabel} ｜ 观察区角：${escapeHtml(observationSceneLabel(obs))} ｜ 支持级别：${escapeHtml(obs.tierLabel)}</p>
     <div class="box">
       <strong>一、发展状态与当前阶段（${escapeHtml(obs.partenStage.stageName)}）</strong><br/>
       ${escapeHtml(obs.stateAndStageSummary)}<br/><br/>

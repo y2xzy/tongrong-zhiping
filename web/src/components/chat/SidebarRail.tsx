@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import type { AgeGroup, ChatSession, SessionCategory } from '@shared/types';
 import {
+  BarChart3,
   Blocks,
   BookOpen,
   Bookmark,
@@ -24,7 +25,7 @@ import {
 import { BrandMark } from '../common/BrandMark';
 import type { AuthUser } from '../../lib/authClient';
 
-export type ActiveWorkspaceView = 'chat' | 'assistant' | 'archive' | 'saved-plans' | 'admin-users';
+export type ActiveWorkspaceView = 'chat' | 'assistant' | 'archive' | 'saved-plans' | 'teacher-development' | 'admin-users';
 
 interface SidebarRailProps {
   open: boolean;
@@ -97,13 +98,15 @@ function resolveAgeGroup(session: ChatSession): AgeGroup {
 }
 
 function inferAgeGroupFromTitle(title: string): AgeGroup {
-  if (/小班|托班|[3３]-[4４]岁/.test(title)) return '3-4';
+  if (/托班|2\s*[-–]?\s*3\s*岁|两岁/.test(title)) return '2-3';
+  if (/小班|[3３]-[4４]岁/.test(title)) return '3-4';
   if (/中班|[4４]-[5５]岁/.test(title)) return '4-5';
   if (/大班|[5５]-[6６]岁/.test(title)) return '5-6';
   return '4-5';
 }
 
 function ageGroupBadge(ageGroup: AgeGroup): string {
+  if (ageGroup === '2-3') return '托';
   if (ageGroup === '3-4') return '小';
   if (ageGroup === '5-6') return '大';
   return '中';
@@ -371,6 +374,21 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
 
           <button
             type="button"
+            aria-current={activeView === 'teacher-development' ? 'page' : undefined}
+            onClick={() => {
+              onSelectView('teacher-development');
+              onCloseMobile();
+            }}
+            className={`flex min-h-10 w-full items-center gap-2.5 rounded-lg px-3 text-left text-sm font-normal transition-colors ${
+              activeView === 'teacher-development' ? 'border border-[rgba(28,43,37,0.10)] bg-[#FFFFFF] text-[#1C2B25]' : 'text-[#1C2B25] hover:bg-[#E7E1D5]'
+            }`}
+          >
+            <BarChart3 className="h-4 w-4 shrink-0 text-[#367699]" aria-hidden="true" />
+            <span className="truncate">我的专业发展</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               onQuickOpen3DLibrary();
               onCloseMobile();
@@ -493,7 +511,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
             aria-label="打开设置"
           >
             <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${aiReady ? 'bg-[#2B6E57]' : 'bg-[#C96432]'}`} />
-            <span className="truncate">{aiReady ? '在线推理已就绪' : '未配置模型密钥'}</span>
+            <span className="truncate">{aiReady ? '在线模型已配置（连通需测试）' : '未配置模型密钥'}</span>
             <Settings className="h-3 w-3 shrink-0" aria-hidden="true" />
           </button>
         </div>

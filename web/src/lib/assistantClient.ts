@@ -16,6 +16,7 @@ export interface PlanTurnInput {
   activeArtifact?: CanvasArtifact | null;
   ageGroupHint?: AgeGroup;
   sceneHint?: PlayZone;
+  customScene?: string;
   childAliasHint?: string;
   allowCreateCompanionActivity?: boolean;
   /** 已由教师确认（或模型高置信度判定）的班型上下文 */
@@ -86,6 +87,7 @@ export async function planAssistantTurn(input: PlanTurnInput): Promise<PlanTurnR
         activeArtifact: input.activeArtifact ?? null,
         ageGroupHint: input.ageGroupHint,
         sceneHint: input.sceneHint,
+        customScene: input.customScene,
         childAliasHint: input.childAliasHint,
         allowCreateCompanionActivity: input.allowCreateCompanionActivity,
         classContext: input.classContext

@@ -1,6 +1,7 @@
 import { enforceObservationEthics } from '../../../shared/ethics/guardrail';
 import { evidenceSearchFromKbTool } from '../../../shared/evidence';
 import { hasSubstantiveObservationContent } from '../../../shared/agent/inputGuards';
+import { observationSceneLabel } from '../../../shared/agent/rules';
 import { runAgentModule } from '../../../shared/agent/orchestrator';
 import type { AgeGroup, ObservationInput, PlayZone } from '../../../shared/types';
 import {
@@ -17,6 +18,10 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
   const ageGroup = args.ageGroup;
   const playZone = args.playZone;
   const rawText = args.rawText;
+  const customScene =
+    typeof args.customScene === 'string' && args.customScene.trim()
+      ? args.customScene.trim().slice(0, 40)
+      : undefined;
   const tagsRaw = args.selectedTags === undefined ? [] : args.selectedTags;
 
   const missingFields: string[] = [];
@@ -27,7 +32,7 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
   }
   if (!isAgeGroup(ageGroup)) {
     missingFields.push('ageGroup');
-    labels.push('班型（小班 3-4 岁 / 中班 4-5 岁 / 大班 5-6 岁）');
+    labels.push('班型（托班 2-3 岁 / 小班 3-4 岁 / 中班 4-5 岁 / 大班 5-6 岁）');
   }
   if (!isPlayZone(playZone)) {
     missingFields.push('playZone');
@@ -53,6 +58,7 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
     childAlias,
     ageGroup: ageGroup as AgeGroup,
     playZone: playZone as PlayZone,
+    ...(customScene ? { customScene } : {}),
     rawText: text,
     selectedTags
   };
@@ -65,7 +71,8 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
         evidenceSearch: evidenceSearchFromKbTool(ctx.kbSearch),
         signal: ctx.signal,
         onStageEvent: ctx.onStageEvent,
-        onModelCall: ctx.onModelCall
+        onModelCall: ctx.onModelCall,
+        requestId: ctx.requestId
       }
     );
     if (output.module !== 'observation-tracker') {
@@ -86,7 +93,7 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
         childAlias: artifact.childAlias,
         ageGroup: artifact.ageGroup,
         playZone: artifact.playZone,
-        title: `${artifact.childAlias} · ${artifact.playZone}`,
+        title: `${artifact.childAlias} · ${observationSceneLabel(artifact)}`,
         supportTier: artifact.supportTier,
         summary: artifact.stateAndStageSummary,
         evidenceStatus: artifact.evidenceStatus,

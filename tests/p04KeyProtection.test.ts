@@ -602,8 +602,8 @@ describe('P0-4 生产密钥保护复核', () => {
     });
     expect(devProbe.status).toBe(200);
     expect(devProbe.json.probe.ok).toBe(true);
-    // 探查会先请求 /chat/completions，再尝试读取 /models 元数据；只应各发一次
-    expect(calls.filter((c) => c.url.endsWith('/chat/completions')).length).toBe(1);
+    // 探查会先发 1 次连通性探测，再对 low/high/max/medium 四档各做一次行为探查，并读取一次 /models 元数据
+    expect(calls.filter((c) => c.url.endsWith('/chat/completions')).length).toBe(5);
     expect(calls.filter((c) => c.url.endsWith('/models')).length).toBe(1);
     vi.unstubAllGlobals();
 

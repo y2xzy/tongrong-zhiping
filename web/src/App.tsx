@@ -22,6 +22,7 @@ import type {
 import { executeChatTurn } from './lib/agentClient';
 import { fetchMe, logout, type AuthUser } from './lib/authClient';
 import { shouldConsiderAssistant } from '@shared/assistant/trigger';
+import { ageGroupLabel, ageGroupShortLabel, observationSceneLabel } from '@shared/agent/rules';
 import { extractSceneChildAlias } from '@shared/childAlias';
 import { isTerminalRunStatus } from '@shared/assistant/types';
 import type { AssistantRun, AssistantRunEvent, AssistantRunStatus, AssistantStepState } from '@shared/assistant/types';
@@ -92,6 +93,7 @@ import type { PendingAssistantTurn } from '@shared/types';
 import { ArtifactCanvas } from './components/canvas/ArtifactCanvas';
 import { ChatWorkspace } from './components/chat/ChatWorkspace';
 import { SidebarRail, type ActiveWorkspaceView } from './components/chat/SidebarRail';
+import { TeacherDevelopmentView } from './components/workspace/TeacherDevelopmentView';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { SettingsModal } from './components/common/SettingsModal';
 import { ToastBar, type ToastItem } from './components/common/ToastBar';
@@ -151,6 +153,7 @@ interface LastSendOpts {
   /** 仅向导里老师本次明确选择的班型；会写入当前会话 classContext，不写入全局默认班型 */
   classChoice?: ClassType;
   sceneHint?: PlayZone;
+  customScene?: string;
   childAliasHint?: string;
   specialNeedsNote?: string;
   allowCreateCompanionActivity?: boolean;
@@ -1313,6 +1316,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           activeArtifact: sessionSnapshot?.activeArtifact ?? null,
           ageGroupHint: confirmedAgeGroup,
           sceneHint: opts.sceneHint,
+          customScene: opts.customScene,
           childAliasHint: effectiveChildAlias || undefined,
           allowCreateCompanionActivity: opts.allowCreateCompanionActivity,
           classContext
@@ -1381,6 +1385,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           preferredIntent: opts.intent,
           ageGroupHint: confirmedAgeGroup,
           sceneHint: opts.sceneHint,
+          customScene: opts.customScene,
           childAliasHint: effectiveChildAlias || undefined,
           specialNeedsNote: opts.specialNeedsNote,
           allowCreateCompanionActivity: opts.allowCreateCompanionActivity,
@@ -1541,6 +1546,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           text: pending.text,
           intent: pending.intent ?? 'auto',
           sceneHint: pending.sceneHint,
+          customScene: pending.customScene,
           childAliasHint: pending.childAliasHint || effectiveAlias || undefined,
           specialNeedsNote: pending.specialNeedsNote,
           overrideSessionId: targetId
@@ -1552,7 +1558,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       const tipMsg: ChatMessage = {
         id: `msg-${Date.now()}-a`,
         role: 'assistant',
-        content: '我还在等您确认班型：请点上面卡片里的「小班 / 中班 / 大班 / 其他班 / 没有」，这样我才能接着帮您安排。',
+        content: '我还在等您确认班型：请点上面卡片里的「托班（2–3岁） / 小班 / 中班 / 大班 / 其他班 / 没有」，这样我才能接着帮您安排。',
         createdAt: Date.now()
       };
       setSessions((prev) =>
@@ -1592,6 +1598,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           text: opts.text,
           intent: opts.intent,
           sceneHint: opts.sceneHint,
+          customScene: opts.customScene,
           childAliasHint: effectiveAlias || undefined,
           specialNeedsNote: opts.specialNeedsNote,
           createdAt: Date.now()
@@ -1655,6 +1662,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         text: pending.text,
         intent: pending.intent ?? 'auto',
         sceneHint: pending.sceneHint,
+        customScene: pending.customScene,
         childAliasHint: pending.childAliasHint,
         specialNeedsNote: pending.specialNeedsNote,
         overrideSessionId: sessionId
@@ -1711,12 +1719,12 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         {
           id: `msg-${Date.now()}-a`,
           role: 'assistant',
-          content: `欢迎来到「玩教具小工坊」！已为 ${built.output.ageGroup === '3-4' ? '小班' : built.output.ageGroup === '5-6' ? '大班' : '中班'}备好融合玩教具《${built.output.toyName}》：${built.output.educationalValue}（${built.output.cadResult.safety.badgeText}）。点右侧「查看图纸」「下载打印说明」或「生成配套活动」就能直接用。`,
+          content: `欢迎来到「玩教具小工坊」！已为 ${ageGroupShortLabel(built.output.ageGroup)}备好融合玩教具《${built.output.toyName}》：${built.output.educationalValue}（${built.output.cadResult.safety.badgeText}）。点右侧「查看图纸」「下载打印说明」或「生成配套活动」就能直接用。`,
           createdAt: Date.now(),
           artifact: built.output,
           followUps: [
             `生成《${built.output.toyName}》配套活动方案`,
-            `换成${built.output.ageGroup === '3-4' ? '小班防吞加厚大一点' : built.output.ageGroup === '5-6' ? '大班合作探索用' : '中班轮流分享用'}的尺寸`
+            `换成${ageGroupShortLabel(built.output.ageGroup)}尺寸（防吞加厚/好抓握）`
           ]
         }
       ]
@@ -1860,6 +1868,13 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     openCanvasSafely();
   };
 
+  const archiveIndex = (obs: ObservationOutput) => archives.findIndex(a =>
+    a.childAlias === obs.childAlias && a.playZone === obs.playZone && a.ageGroup === obs.ageGroup &&
+    (a.fullOutput?.customScene ?? '') === (obs.customScene ?? '') &&
+    a.summary === obs.stateAndStageSummary && (!a.fullOutput ||
+      JSON.stringify(a.fullOutput.objectiveFacts) === JSON.stringify(obs.objectiveFacts))
+  );
+
   const handleUpdateArtifact = (nextArtifact: CanvasArtifact) => {
     setSessions(prev => prev.map(s => {
       if (s.id !== workspaceSession.id || !s.activeArtifact) return s;
@@ -1874,21 +1889,35 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         } : m)
       };
     }));
+    // 已存入成长档案的观察记录：复盘更新（如支持有效性）同步回档案，避免档案停留在“待复盘”
+    if (nextArtifact.module === 'observation-tracker') {
+      const existingIdx = archiveIndex(nextArtifact);
+      if (existingIdx >= 0) {
+        const updatedArchives = archives.map((a, idx) =>
+          idx === existingIdx
+            ? {
+                ...a,
+                fullOutput: nextArtifact as ObservationOutput,
+                summary: (nextArtifact as ObservationOutput).stateAndStageSummary
+              }
+            : a
+        );
+        setArchives(updatedArchives);
+        saveChildArchives(updatedArchives);
+      }
+    }
   };
 
-  const archiveIndex = (obs: ObservationOutput) => archives.findIndex(a =>
-    a.childAlias === obs.childAlias && a.playZone === obs.playZone && a.ageGroup === obs.ageGroup &&
-    a.summary === obs.stateAndStageSummary && (!a.fullOutput ||
-      JSON.stringify(a.fullOutput.objectiveFacts) === JSON.stringify(obs.objectiveFacts))
-  );
   const isObservationSaved = (obs: ObservationOutput) => archiveIndex(obs) >= 0;
 
   const handleSaveObservationArchive = (obs: ObservationOutput) => {
-    const dateLabel = new Date().toLocaleDateString('sv-SE') + '（' + obs.playZone + '）';
+    const dateLabel = new Date().toLocaleDateString('sv-SE') + '（' + observationSceneLabel(obs) + '）';
+    const nowIso = new Date().toISOString();
+    const stampedObs: ObservationOutput = obs.createdAt ? obs : { ...obs, createdAt: nowIso };
     const existingIdx = archiveIndex(obs);
     if (existingIdx >= 0) {
       const updated = archives.map((a, idx) =>
-        idx === existingIdx ? { ...a, fullOutput: obs } : a
+        idx === existingIdx ? { ...a, fullOutput: stampedObs } : a
       );
       setArchives(updated);
       saveChildArchives(updated);
@@ -1902,11 +1931,13 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       dateLabel,
       ageGroup: obs.ageGroup,
       playZone: obs.playZone,
+      ...(obs.customScene ? { customScene: obs.customScene } : {}),
+      createdAt: nowIso,
       supportTier: obs.supportTier,
       partenStageName: obs.partenStage.stageName,
       radarScores: obs.radarScores,
       summary: obs.stateAndStageSummary,
-      fullOutput: obs
+      fullOutput: stampedObs
     };
     const next = [...archives, rec];
     setArchives(next);
@@ -2187,6 +2218,10 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
                 onToast={(m) => showToast(m)}
               />
             </Suspense>
+          )}
+
+          {activeView === 'teacher-development' && (
+            <TeacherDevelopmentView onBack={() => setActiveView('chat')} />
           )}
 
           {activeView === 'admin-users' && user.role === 'developer' && (

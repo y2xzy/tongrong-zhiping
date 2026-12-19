@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MOLD_CATALOG } from '@shared/cad';
 import type { LessonOutput, Toy3DInput } from '@shared/types';
+import { ageGroupLabel } from '@shared/agent/rules';
 import {
   ArrowRight,
   Bookmark,
@@ -100,8 +101,7 @@ export const LessonCanvas: React.FC<LessonCanvasProps> = ({
     }
   };
 
-  const ageLabel =
-    lesson.ageGroup === '3-4' ? '小班（3–4岁）' : lesson.ageGroup === '4-5' ? '中班（4–5岁）' : '大班（5–6岁）';
+  const ageLabel = ageGroupLabel(lesson.ageGroup);
 
   return (
     <div className="space-y-6 @container">

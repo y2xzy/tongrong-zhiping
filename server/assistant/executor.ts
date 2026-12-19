@@ -43,6 +43,7 @@ import {
 } from '../../shared/privacy/dataPolicy';
 import { appendPrivacyAudit } from '../privacy/audit';
 import { normalizeWriteArgs } from './toolContent';
+import { createModelRequestId } from '../../shared/agent/modelDiagnostics';
 
 export { buildSummaryReply, translateSkipReason } from './runEvents';
 
@@ -334,6 +335,7 @@ export async function runPlan(options: RunPlanOptions): Promise<AssistantRun> {
   const toolMap: Record<AssistantToolName, AssistantTool> = { ...assistantTools, ...(options.tools ?? {}) };
   const llmConfig = options.llmConfig ?? resolveLLMConfig({});
   const onModelCall = options.onModelCall ?? (() => undefined);
+  const modelRequestId = createModelRequestId();
   const now = () => new Date().toISOString();
   const stepTimeoutMs = options.stepTimeoutMs ?? STEP_TIMEOUT_MS;
   const retryDelayMs = options.retryDelayMs ?? STEP_RETRY_BASE_DELAY_MS;
@@ -592,6 +594,7 @@ export async function runPlan(options: RunPlanOptions): Promise<AssistantRun> {
             void emitAndPersist({ event: 'stage', data: { ...ev, stepId: planStep.id } }).catch(() => undefined);
           },
           onModelCall,
+          requestId: modelRequestId,
           ...(options.kbSearch ? { kbSearch: options.kbSearch } : {})
         };
 

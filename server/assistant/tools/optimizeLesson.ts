@@ -51,7 +51,8 @@ export const optimizeLesson: AssistantTool = async (args, ctx) => {
         evidenceSearch: evidenceSearchFromKbTool(ctx.kbSearch),
         signal: ctx.signal,
         onStageEvent: ctx.onStageEvent,
-        onModelCall: ctx.onModelCall
+        onModelCall: ctx.onModelCall,
+        requestId: ctx.requestId
       }
     );
     if (output.module !== 'lesson-optimizer') {

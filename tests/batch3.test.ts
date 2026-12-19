@@ -270,10 +270,10 @@ describe('模型连通性探查能力发现：只报供应商元数据确认的�
     return store;
   }
 
-  it('供应商 /models 返回元数据时，返回实际支持的思考强度和上下文长度（过滤非法档位）', async () => {
+  it('行为实测判定思考强度档位：/models 元数据只作上下文与参考，不把元数据档位当作已支持', async () => {
     process.env.DEEPSEEK_API_KEY = 'sk-probe-secret';
     const store = await loadStore();
-    const fetchImpl = vi.fn(async (url: any) => {
+    const fetchImpl = vi.fn(async (url: any, init?: any) => {
       if (String(url).endsWith('/models')) {
         return new Response(
           JSON.stringify({
@@ -288,45 +288,80 @@ describe('模型连通性探查能力发现：只报供应商元数据确认的�
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
       }
-      return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }), {
-        status: 200,
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (!body.reasoning_effort) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (body.reasoning_effort === 'low') {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '1' }, finish_reason: 'stop' }],
+            usage: { completion_tokens: 2, completion_tokens_details: { reasoning_tokens: 0 } }
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response(JSON.stringify({ error: { message: 'invalid reasoning_effort' } }), {
+        status: 400,
         headers: { 'Content-Type': 'application/json' }
       });
     }) as unknown as typeof fetch;
 
     const result = await store.probeModelConfig({ model: 'deepseek-chat' }, actor, { fetchImpl });
     expect(result.ok).toBe(true);
-    expect(result.source).toBe('provider_metadata');
-    expect(result.supportedThinkingLevels).toEqual(['low', 'high']);
+    expect(result.source).toBe('behavior_probe');
+    expect(result.supportedThinkingLevels).toEqual(['low']);
     expect(result.supportedContextLengths).toEqual([8000, 16000, 32000]);
-    expect(result.note).toContain('供应商模型元数据');
-    expect(JSON.stringify(result)).not.toContain('sk-probe-secret');
+    expect(result.thinkingProbeResults.map((p) => p.level)).toEqual(['low', 'high', 'max', 'medium']);
+    expect(result.thinkingProbeResults.map((p) => p.accepted)).toEqual([true, false, false, false]);
+    const highProbe = result.thinkingProbeResults.find((p) => p.level === 'high');
+    expect(highProbe?.outcome).toBe('rejected');
+    expect(highProbe?.httpStatus).toBe(400);
+    expect(typeof result.thinkingProbeResults[0].latencyMs).toBe('number');
+    expect(result.note).toContain('行为实测已接受思考强度：low');
+    expect(result.note).toContain('元数据已确认上下文档位');
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain('sk-probe-secret');
+    expect(serialized).not.toContain('只回复一个数字');
   });
 
-  it('供应商未返回能力元数据时返回 unverified 与空数组，不编造支持档位', async () => {
+  it('供应商未返回能力元数据时，仍按行为实测判定档位，元数据上下文为空', async () => {
     process.env.DEEPSEEK_API_KEY = 'sk-probe-secret';
     const store = await loadStore();
-    const fetchImpl = vi.fn(async (url: any) => {
+    const fetchImpl = vi.fn(async (url: any, init?: any) => {
       if (String(url).endsWith('/models')) {
         return new Response(JSON.stringify({ data: [{ id: 'deepseek-chat' }] }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         });
       }
-      return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      if (!body.reasoning_effort) {
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'pong' } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (body.reasoning_effort === 'low') {
+        return new Response(JSON.stringify({ choices: [{ message: { content: '1' } }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      return new Response('unsupported reasoning_effort', { status: 400 });
     }) as unknown as typeof fetch;
 
     const result = await store.probeModelConfig({ model: 'deepseek-chat' }, actor, { fetchImpl });
     expect(result.ok).toBe(true);
-    expect(result.source).toBe('unverified');
-    expect(result.supportedThinkingLevels).toEqual([]);
+    expect(result.source).toBe('behavior_probe');
+    expect(result.supportedThinkingLevels).toEqual(['low']);
     expect(result.supportedContextLengths).toEqual([]);
-    expect(result.note).toContain('未返回');
+    expect(result.note).toContain('元数据未返回');
+    expect(result.note).toContain('high 未通过实测');
   });
-
   it('探查优先使用草稿里待保存的 API Key，未填写时回退已保存密钥或服务端环境变量，且不泄露', async () => {
     process.env.DEEPSEEK_API_KEY = 'sk-env-only';
     process.env.SESSION_SECRET = 'x'.repeat(32);

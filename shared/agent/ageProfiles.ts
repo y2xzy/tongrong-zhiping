@@ -14,6 +14,17 @@ export interface AgeProfile {
 
 // 各年龄段的发展梯度参数：只提供“确定性参照”，不生成任何方案文案。
 export const AGE_PROFILES: Record<AgeGroup, AgeProfile> = {
+  '2-3': {
+    classLabel: '托班（2–3岁）',
+    ageText: '2–3 岁托班阶段（默认按 2–3 岁处理，可在班级设置中后续调整）',
+    maxListenMinutes: 2,
+    instructionStepText: '每次只给 1 个动作词配实物/手势示范（如“拿”“放”），成人先做一遍再邀请模仿',
+    lessonFocusNote: '托班重在依恋安全感、生活照料衔接、感官探索与大件防吞咽保护，不要求排队等待、轮流规则或长时间静坐。',
+    socialExpectation: '以自我中心和平行摆弄为主，同伴靠近需要成人看护，不期望主动分享或轮流',
+    languageExpectation: '允许指认、点头、手势或 1–2 字单词回应，不强迫开口说短句',
+    radarBias: 0.4,
+    parentToneTip: '托班孩子才两岁多，先吃好睡好、有安全感最重要，回家多抱抱、多用短词慢慢说，不着急练规矩。'
+  },
   '3-4': {
     classLabel: '小班（3–4岁）',
     ageText: '3–4 岁小班阶段',

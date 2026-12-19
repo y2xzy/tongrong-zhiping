@@ -25,12 +25,16 @@ import { createFeedbackAdminRouter, createFeedbackRouter } from './feedback/rout
 import { createPrivacyAdminRouter, createPrivacyRouter } from './privacy/router';
 import { redactSensitiveText } from './privacy/audit';
 import { purgeExpiredExports } from './assistant/tools/exportDoc';
-import { NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
+import { AgentUnavailableError, NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
+import { createModelRequestId } from '../shared/agent/modelDiagnostics';
+import { callChatCompletions } from '../shared/agent/orchestrator';
+import { createTeacherDevelopmentRouter } from './teacherDevelopment/router';
 import { getStartupState } from './startupState';
 import { SINGLE_INSTANCE_MODE } from './singleInstance';
 import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MODEL_KEY_PRIORITY_HINT = '后台加密密钥 > 服务端环境变量 > 未配置';
 
 export { mapAgentError } from './errorMap';
 
@@ -122,6 +126,7 @@ export function createApp(): express.Express {
 
   // 账号工作区（服务端存储 + 账号隔离）与开发者后台（模型配置、工作区概览）
   app.use('/api/workspace', createWorkspaceRouter());
+  app.use('/api/teacher-development', requireStartupReady, createTeacherDevelopmentRouter());
   app.use('/api/memory', createMemoryRouter());
   app.use('/api/feedback', createFeedbackRouter());
   app.use('/api/admin/feedback', createFeedbackAdminRouter());
@@ -133,9 +138,9 @@ export function createApp(): express.Express {
 
   app.post('/api/test-llm', requireAuth, requireDeveloper, async (req: Request, res: Response) => {
     // 密钥边界：只使用服务端生效配置（后台加密保存的密钥优先，环境变量兜底），忽略请求体里的 apiKey
-    const { apiKey, baseUrl: endpoint, model } = getEffectiveLLMConfig();
+    const effective = getEffectiveLLMConfig();
+    const { apiKey, model } = effective;
     void req;
-    const baseUrl = endpoint.replace(/\/+$/, '');
 
     if (!apiKey) {
       res.status(400).json({ ok: false, code: 'NO_API_KEY', message: NO_API_KEY_MESSAGE });
@@ -143,65 +148,58 @@ export function createApp(): express.Express {
     }
 
     const startedAt = Date.now();
+    const requestId = createModelRequestId();
     try {
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`
-        },
-        body: JSON.stringify({
-          model,
-          max_tokens: 512,
-          messages: [{ role: 'user', content: '仅回复OK' }]
-        })
-      });
-
-      if (!resp.ok) {
-        const txt = await resp.text().catch(() => '');
-        const isQuota = resp.status === 429 || /insufficient_quota|rate.?limit/i.test(txt);
-        const isAuth = resp.status === 401 || resp.status === 403;
-        const friendlyMessage = isQuota
-          ? '接口额度或频率受限（HTTP 429），请稍后再试，或在开发者后台「模型配置」更换密钥。'
-          : isAuth
-            ? 'API 密钥验证未通过，请到开发者后台「模型配置」核对 API Key（密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置）。'
-            : `在线模型暂未连通（HTTP ${resp.status}），请检查接口地址与模型名后重试。`;
-        res.status(isQuota ? 429 : isAuth ? 401 : 502).json({ ok: false, message: friendlyMessage });
-        return;
-      }
-
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string | null; reasoning_content?: string | null } }>;
-      };
-      const msg = data?.choices?.[0]?.message;
-      const reply = msg?.content?.trim() || msg?.reasoning_content?.trim() || '';
-      if (!reply) {
-        res.status(502).json({ ok: false, message: '接口连通但模型返回空内容，请检查模型名是否正确。' });
-        return;
-      }
-
+      await callChatCompletions(
+        effective,
+        [{ role: 'user', content: '仅回复OK' }],
+        {
+          maxTokens: 512,
+          reasoningEffort: 'low',
+          timeoutMs: Math.min(effective.timeoutMs || 20000, 20000),
+          allowReasoningFallback: true,
+          requestId,
+          feature: 'test-llm'
+        }
+      );
+      const latencyMs = Date.now() - startedAt;
       res.json({
         ok: true,
-        latencyMs: Date.now() - startedAt,
+        latencyMs,
         model,
-        message: `连通测试成功（${model}，耗时 ${Date.now() - startedAt} ms）`
+        message: `连通测试成功（${model}，耗时 ${latencyMs} ms）`
       });
-    } catch {
-      res.status(502).json({
-        ok: false,
-        message: '连不上在线模型服务，请检查网络或接口地址后重试。'
-      });
+    } catch (err) {
+      const mapped = mapAgentError(err);
+      const status =
+        mapped.code === 'HTTP_401_403' ? 401 : mapped.code === 'HTTP_429' ? 429 : mapped.status === 504 ? 504 : 502;
+      const message =
+        mapped.code === 'HTTP_401_403'
+          ? `${mapped.message}（来源优先级：${MODEL_KEY_PRIORITY_HINT}）`
+          : mapped.message;
+      res.status(status).json({ ok: false, code: mapped.code, message });
     }
   });
 
   app.post('/api/ocr', requireAuth, async (req: Request, res: Response) => {
-    const { imageDataUrl, sceneHint } = (req.body ?? {}) as {
+    const body = (req.body ?? {}) as {
       imageDataUrl?: string;
       sceneHint?: 'lesson' | 'observation';
+      purpose?: string;
+      imagePurpose?: string;
     };
+    const imageDataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '';
+    const sceneHint = body.sceneHint === 'observation' ? 'observation' : 'lesson';
+    const rawPurpose = body.purpose ?? body.imagePurpose;
+    const purpose: 'activity' | 'document' | 'auto' =
+      rawPurpose === 'activity' || rawPurpose === 'document' || rawPurpose === 'auto' ? rawPurpose : 'auto';
 
     if (!imageDataUrl) {
-      res.status(400).json({ ok: false, message: '缺少图片数据' });
+      res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '缺少图片数据' });
+      return;
+    }
+    if (!/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(imageDataUrl) || imageDataUrl.length > 5_800_000) {
+      res.status(400).json({ ok: false, code: 'BAD_IMAGE', message: '图片格式不支持或图片过大，请压缩后再试。' });
       return;
     }
 
@@ -211,56 +209,275 @@ export function createApp(): express.Express {
     const visionModel = process.env.VISION_MODEL || 'gpt-4o-mini';
 
     if (!visionKey || !visionUrl) {
+      if (purpose === 'activity') {
+        res.json({
+          ok: false,
+          code: 'VISION_NOT_CONFIGURED',
+          route: 'vision_behavior',
+          purpose,
+          source: 'manual',
+          allowLocalOcr: false,
+          fallbackToManual: true,
+          message:
+            '当前没有配置视觉识图接口，活动照片不会用文字识别（OCR）硬凑，也不会回填乱码。请直接用文字或语音描述孩子当时的具体表现。'
+        });
+        return;
+      }
+      if (purpose === 'document') {
+        res.json({
+          ok: false,
+          code: 'VISION_NOT_CONFIGURED',
+          route: 'ocr',
+          purpose,
+          source: 'manual',
+          allowLocalOcr: true,
+          fallbackToManual: true,
+          message: '当前未配置云端文字识别接口，可尝试本地文字识别并人工校对；识别失败不会覆盖您已输入的内容。'
+        });
+        return;
+      }
       res.json({
         ok: false,
+        code: 'VISION_NOT_CONFIGURED',
+        route: 'manual_required',
+        purpose,
+        source: 'manual',
+        allowLocalOcr: false,
+        needsPurposeConfirm: true,
         fallbackToManual: true,
-        message: '未配置多模态视觉识图接口，已为您开启“图片并排人工校对”模式，可对照左侧照片核对并微调文本。'
+        message:
+          '当前没有配置视觉识图接口，无法自动判断照片用途。请先选择“活动照片”（用文字或语音描述）或“教案或观察记录照片”（文字识别）。'
       });
       return;
     }
 
-    try {
-      const prompt =
-        sceneHint === 'observation'
-          ? '请准确识别这张幼儿园游戏观察记录照片中的全部手写或印刷文字，保持原意分段输出纯文本，不要添加主观评语。'
-          : '请准确识别这张幼儿园教案照片中的全部手写或印刷文字（活动目标、准备、过程等），按段落输出纯文本。';
-
-      const resp = await fetch(`${visionUrl}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${visionKey}`
-        },
-        body: JSON.stringify({
-          model: visionModel,
-          messages: [
-            {
-              role: 'user',
-              content: [
-                { type: 'text', text: prompt },
-                { type: 'image_url', image_url: { url: imageDataUrl } }
-              ]
-            }
-          ]
-        })
-      });
-
-      if (!resp.ok) {
-        throw new Error(`识图服务 HTTP ${resp.status}`);
+    const configuredVisionTimeout = Number(process.env.VISION_TIMEOUT_MS);
+    const timeoutMs =
+      Number.isFinite(configuredVisionTimeout) && configuredVisionTimeout > 0 ? configuredVisionTimeout : 25000;
+    let activeController: AbortController | null = null;
+    let clientClosed = false;
+    const onClientClose = () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        activeController?.abort();
       }
+    };
+    res.on('close', onClientClose);
 
-      const data = (await resp.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const text = data?.choices?.[0]?.message?.content?.trim() || '';
-      res.json({ ok: true, text });
-    } catch (err) {
-      res.json({
-        ok: false,
-        fallbackToManual: true,
-        message: err instanceof Error ? redactSensitiveText(err.message).slice(0, 200) : '识图接口调用失败，请对照照片手动校对文字'
-      });
+    const promptFor = (p: 'activity' | 'document' | 'auto', retryNote = ''): string => {
+      if (p === 'activity') {
+        return `请只看这张幼儿园活动现场照片，用客观大白话描述可观察到的行为事实：孩子做了什么动作、用了什么材料、和谁有互动、持续或重复的情况。不要识别或写出任何姓名、正脸身份信息，不要做医学诊断或贴标签，不要输出文字识别（OCR）结果，不要编造照片里看不到的内容。只输出描述正文。${retryNote}`;
+      }
+      if (p === 'document') {
+        const hint =
+          sceneHint === 'observation'
+            ? '这是一张幼儿园观察记录照片，请准确识别其中全部手写或印刷文字，保持原意分段输出纯文本，不要添加主观评语。'
+            : '这是一张幼儿园教案照片，请准确识别其中全部手写或印刷文字（活动目标、准备、过程等），按段落输出纯文本。';
+        return `${hint} 只输出识别出的正文。${retryNote}`;
+      }
+      return `先判断这张图片属于哪一类：如果主要是纸面文字（教案、观察记录本、表格），第一行只输出 DOCUMENT，换行后准确识别全部手写或印刷文字并分段输出；如果是幼儿园活动现场照片，第一行只输出 ACTIVITY，换行后用客观大白话描述可观察到的孩子动作、材料、互动，不要识别文字、不要贴标签或做诊断、不要编造。${retryNote}`;
+    };
+
+    const classifyHttpStatus = (status: number): { code: string; message: string; retryable: boolean } => {
+      if (status === 401 || status === 403) {
+        return { code: 'HTTP_401_403', message: '识图服务密钥验证未通过（HTTP_401_403）。', retryable: false };
+      }
+      if (status === 429) {
+        return { code: 'HTTP_429', message: '识图服务当前请求较多或额度受限（HTTP 429）。', retryable: true };
+      }
+      if (status === 408 || status === 504) {
+        return { code: 'UPSTREAM_TIMEOUT', message: '识图服务上游超时（UPSTREAM_TIMEOUT）。', retryable: true };
+      }
+      if (status >= 500) {
+        return { code: 'HTTP_5XX', message: `识图服务暂时不可用（HTTP ${status}）。`, retryable: true };
+      }
+      return { code: 'HTTP_4XX', message: `识图请求未被接受（HTTP ${status}）。`, retryable: false };
+    };
+
+    const baseFailure = () => ({
+      ok: false as const,
+      route: purpose === 'activity' ? 'vision_behavior' : purpose === 'document' ? 'ocr' : 'manual_required',
+      purpose,
+      source: 'manual' as const,
+      allowLocalOcr: purpose === 'document',
+      fallbackToManual: true
+    });
+
+    let finalCode = 'MODEL_UNAVAILABLE';
+    let finalMessage = '识图接口调用失败，请直接用文字或语音描述，已输入的内容不会被覆盖。';
+    const requestId = createModelRequestId();
+    const logVisionCall = (started: number, httpStatus: number | null, attempt: number, category: string) => {
+      // 只记录脱敏元数据：requestId、第几次尝试、耗时、HTTP 状态与错误分类；不写图片、提示词、密钥或响应正文
+      console.info(
+        `[vision-call] ${JSON.stringify({
+          requestId,
+          attempt: attempt + 1,
+          durationMs: Date.now() - started,
+          httpStatus,
+          finalErrorCategory: category
+        })}`
+      );
+    };
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const started = Date.now();
+      // 每次尝试独立 AbortController 与独立超时窗口：上一次超时不会吞掉下一次尝试的时间
+      const controller = new AbortController();
+      activeController = controller;
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs);
+      let httpStatus: number | null = null;
+      let retryable = false;
+      let backoffMs = 80;
+      try {
+        const resp = await fetch(`${visionUrl}/chat/completions`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${visionKey}`
+          },
+          body: JSON.stringify({
+            model: visionModel,
+            messages: [
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: promptFor(purpose, attempt > 0 ? '上次没有返回可用结果，请严格按上述要求重新输出。' : '') },
+                  { type: 'image_url', image_url: { url: imageDataUrl } }
+                ]
+              }
+            ]
+          }),
+          signal: controller.signal
+        });
+        httpStatus = resp.status;
+
+        if (!resp.ok) {
+          const classified = classifyHttpStatus(resp.status);
+          finalCode = classified.code;
+          finalMessage = classified.message;
+          retryable = classified.retryable;
+          backoffMs = resp.status === 429 ? 300 : 80;
+        } else {
+          const data = (await resp.json()) as { choices?: Array<{ message?: { content?: string } }> };
+          const raw = data?.choices?.[0]?.message?.content?.trim() || '';
+          if (!raw) {
+            finalCode = 'MODEL_OUTPUT_INVALID';
+            finalMessage = '识图服务没有返回可用内容（MODEL_OUTPUT_INVALID）。';
+            retryable = false;
+          } else if (purpose === 'document') {
+            clearTimeout(timer);
+            activeController = null;
+            res.off('close', onClientClose);
+            logVisionCall(started, httpStatus, attempt, 'OK');
+            res.json({
+              ok: true,
+              text: raw,
+              route: 'ocr',
+              purpose,
+              source: 'cloud-vision',
+              allowLocalOcr: false,
+              cached: false,
+              requestId
+            });
+            return;
+          } else if (purpose === 'activity') {
+            clearTimeout(timer);
+            activeController = null;
+            res.off('close', onClientClose);
+            logVisionCall(started, httpStatus, attempt, 'OK');
+            res.json({
+              ok: true,
+              text: raw,
+              route: 'vision_behavior',
+              purpose,
+              source: 'cloud-vision',
+              allowLocalOcr: false,
+              cached: false,
+              requestId
+            });
+            return;
+          } else {
+            const firstLineEnd = raw.search(/\r?\n/);
+            const firstLine = (firstLineEnd >= 0 ? raw.slice(0, firstLineEnd) : raw).trim().toUpperCase();
+            const rest = firstLineEnd >= 0 ? raw.slice(firstLineEnd).trim() : '';
+            if (firstLine.startsWith('DOCUMENT')) {
+              clearTimeout(timer);
+              activeController = null;
+              res.off('close', onClientClose);
+              logVisionCall(started, httpStatus, attempt, 'OK');
+              res.json({
+                ok: true,
+                text: rest || raw,
+                route: 'ocr',
+                purpose: 'document',
+                source: 'cloud-vision',
+                allowLocalOcr: false,
+                cached: false,
+                requestId
+              });
+              return;
+            }
+            if (firstLine.startsWith('ACTIVITY')) {
+              clearTimeout(timer);
+              activeController = null;
+              res.off('close', onClientClose);
+              logVisionCall(started, httpStatus, attempt, 'OK');
+              res.json({
+                ok: true,
+                text: rest || raw,
+                route: 'vision_behavior',
+                purpose: 'activity',
+                source: 'cloud-vision',
+                allowLocalOcr: false,
+                cached: false,
+                requestId
+              });
+              return;
+            }
+            finalCode = 'MODEL_OUTPUT_INVALID';
+            finalMessage = '无法判断这张照片的用途（MODEL_OUTPUT_INVALID），请手动选择照片用途后再试。';
+            retryable = false;
+          }
+        }
+      } catch {
+        if (clientClosed) {
+          finalCode = 'CLIENT_DISCONNECT';
+          finalMessage = '本次识图已取消（CLIENT_DISCONNECT），已输入的内容保持不变。';
+          retryable = false;
+        } else if (timedOut) {
+          finalCode = 'MODEL_TIMEOUT';
+          finalMessage = `识图服务响应超时（MODEL_TIMEOUT，已等待 ${Math.round(timeoutMs / 1000)} 秒）。`;
+          retryable = true;
+        } else {
+          finalCode = 'NETWORK_ERROR';
+          finalMessage = '连接识图服务失败（NETWORK_ERROR）。';
+          retryable = true;
+        }
+      }
+      clearTimeout(timer);
+      activeController = null;
+      // 每次尝试只记录脱敏元数据，不写提示词、图片内容、API Key 或返回正文
+      logVisionCall(started, httpStatus, attempt, finalCode);
+      if (clientClosed) break;
+      if (!retryable || attempt === 1) break;
+      await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      if (clientClosed) break;
     }
+
+    res.off('close', onClientClose);
+    if (clientClosed) {
+      // 客户端已断开，不再写响应
+      return;
+    }
+    res.json({
+      ...baseFailure(),
+      code: finalCode,
+      message: `${finalMessage}${purpose === 'document' ? ' 可手动校对文字，识别失败不会覆盖您已输入的内容。' : ' 请直接用文字或语音描述，已输入的内容不会被覆盖。'}`
+    });
   });
 
   app.post('/api/run-module', requireAuth, async (req: Request, res: Response) => {
@@ -279,6 +496,7 @@ export function createApp(): express.Express {
     }
 
     // 模型配置只认服务端生效版本（请求开始时取一次快照）：请求体里的 llmConfig/apiKey 一律忽略。
+    const requestId = createModelRequestId();
     const effectiveConfig = getEffectiveLLMConfig();
     // 系统提示词由开发者后台在服务端统一维护，忽略客户端提交的任何 customPrompts。
     const customPrompts = getEffectiveSystemPrompts();
@@ -308,7 +526,8 @@ export function createApp(): express.Express {
           customPrompts,
           evidenceSearch,
           signal: reqAbort.signal,
-          onModelCall
+          onModelCall,
+          requestId
         });
         res.json({ ok: true, ...result });
       } catch (err) {
@@ -336,7 +555,8 @@ export function createApp(): express.Express {
         evidenceSearch,
         onStageEvent: (ev) => sendEvent('stage', ev),
         signal: reqAbort.signal,
-        onModelCall
+        onModelCall,
+        requestId
       });
       sendEvent('result', result);
     } catch (err) {
@@ -365,6 +585,7 @@ export function createApp(): express.Express {
     }
 
     // 模型配置只认服务端生效版本（请求开始时取一次快照）：请求体里的 llmConfig/apiKey 一律忽略。
+    const requestId = createModelRequestId();
     const effectiveConfig = getEffectiveLLMConfig();
     // 系统提示词由开发者后台在服务端统一维护，忽略客户端提交的任何 customPrompts。
     const customPrompts = getEffectiveSystemPrompts();
@@ -394,7 +615,8 @@ export function createApp(): express.Express {
           customPrompts,
           evidenceSearch,
           signal: reqAbort.signal,
-          onModelCall
+          onModelCall,
+          requestId
         });
         res.json({ ok: true, ...result });
       } catch (err) {
@@ -422,7 +644,8 @@ export function createApp(): express.Express {
         evidenceSearch,
         onStageEvent: (ev) => sendEvent('stage', ev),
         signal: reqAbort.signal,
-        onModelCall
+        onModelCall,
+        requestId
       });
       sendEvent('result', result);
     } catch (err) {

@@ -6,10 +6,11 @@ import { callChatCompletions } from '../../shared/agent/orchestrator';
 export const CLASS_INFER_SYSTEM_PROMPT = `你是幼儿园老师的“带班信息识别员”。从老师的话里判断他目前带的班型，只输出 JSON，不要解释。
 
 classType 只能是下列之一：
+- "toddler"：托班（2-3 岁）
 - "small"：小班（3-4 岁）
 - "middle"：中班（4-5 岁）
 - "large"：大班（5-6 岁）
-- "other"：其他班（混龄班、托班、学前班、特教班、资源班等非标准班型，把老师说的班名填进 className，2-12 字）
+- "other"：其他班（混龄班、学前班、特教班、资源班等非标准班型，把老师说的班名填进 className，2-12 字）
 - "none"：明确说自己没有固定班级 / 不带班（如园长、巡回指导教师、保育员）
 - null：话里没有提到任何班型信息
 
@@ -19,14 +20,15 @@ classType 只能是下列之一：
 - evidence：一句话写出依据（不超过 30 字）
 
 【只输出下面这一个 JSON】
-{"classType":"small"|"middle"|"large"|"other"|"none"|null,"className":string|null,"classCount":number|null,"confidence":0.0,"evidence":""}`;
+{"classType":"toddler"|"small"|"middle"|"large"|"other"|"none"|null,"className":string|null,"classCount":number|null,"confidence":0.0,"evidence":""}`;
 
-const VALID_TYPES: ClassType[] = ['small', 'middle', 'large', 'other', 'none'];
+const VALID_TYPES: ClassType[] = ['toddler', 'small', 'middle', 'large', 'other', 'none'];
 
 export interface InferClassContextOptions {
   llmConfig: LLMConfig;
   signal?: AbortSignal;
   onModelCall?: () => void;
+  requestId?: string;
 }
 
 function regexFallback(message: string): ClassContextSuggestion | null {
@@ -35,10 +37,13 @@ function regexFallback(message: string): ClassContextSuggestion | null {
   if (/没有固定(的)?班|不带班|不固定带班|没有班级/.test(message)) {
     return { classType: 'none', className: null, classCount, confidence: 0.95, evidence: '老师明确说没有固定班级' };
   }
+  if (/(托班|2\s*[-–—~到至]\s*3\s*岁|两岁|2\s*岁)/.test(message)) {
+    return { classType: 'toddler', className: null, classCount, confidence: 0.92, evidence: '话里提到托班/2-3岁' };
+  }
   if (/(小班)/.test(message)) return { classType: 'small', className: null, classCount, confidence: 0.92, evidence: '话里提到小班' };
   if (/(中班)/.test(message)) return { classType: 'middle', className: null, classCount, confidence: 0.92, evidence: '话里提到中班' };
   if (/(大班)/.test(message)) return { classType: 'large', className: null, classCount, confidence: 0.92, evidence: '话里提到大班' };
-  const other = /(混龄班|混龄|托班|学前班|特教班|资源班|融合班)/.exec(message);
+  const other = /(混龄班|混龄|学前班|特教班|资源班|融合班)/.exec(message);
   if (other) {
     return { classType: 'other', className: other[1], classCount, confidence: 0.9, evidence: `话里提到${other[1]}` };
   }
@@ -104,9 +109,12 @@ export async function inferClassContext(
       ],
       {
         maxTokens: 200,
+        reasoningEffort: 'low',
         timeoutMs: 15000,
         signal: options.signal,
-        onModelCall: options.onModelCall
+        onModelCall: options.onModelCall,
+        requestId: options.requestId,
+        feature: 'class-infer'
       }
     );
     const parsed = repairAndParseJson<unknown>(raw);

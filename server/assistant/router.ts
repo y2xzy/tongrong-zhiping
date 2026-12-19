@@ -8,6 +8,7 @@ import { getEffectiveLLMConfig } from '../modelConfig/store';
 import { mapAgentError } from '../errorMap';
 import { classContextToAgeGroup, normalizeClassContext } from '../../shared/classContext';
 import { runChatTurn } from '../../shared/agent/chatEngine';
+import { createModelRequestId } from '../../shared/agent/modelDiagnostics';
 import { makeEvidenceSearchForUser } from '../kb/evidenceService';
 import { MAX_MESSAGE_CHARS } from '../../shared/assistant/limits';
 import { shouldConsiderAssistant } from '../../shared/assistant/trigger';
@@ -325,9 +326,10 @@ export function createAssistantRouter(): Router {
       }
       if (quotaExceededResponse(res, user)) return;
       const history = sanitizeHistory(body.history);
+      const requestId = createModelRequestId();
       const suggestion = await inferClassContext(
         { message, history },
-        { llmConfig: getEffectiveLLMConfig(), onModelCall: makeOnModelCall(user) }
+        { llmConfig: getEffectiveLLMConfig(), onModelCall: makeOnModelCall(user), requestId }
       );
       res.json({ ok: true, suggestion });
     } catch {
@@ -379,11 +381,16 @@ export function createAssistantRouter(): Router {
         typeof body.childAliasHint === 'string' && body.childAliasHint.trim()
           ? body.childAliasHint.trim().slice(0, 20)
           : undefined;
+      const customScene =
+        typeof body.customScene === 'string' && body.customScene.trim()
+          ? body.customScene.trim().slice(0, 40)
+          : undefined;
       const allowCreateCompanionActivity = body.allowCreateCompanionActivity === true;
 
       if (quotaExceededResponse(res, user)) return;
       const onModelCall = makeOnModelCall(user);
       const llmConfig = getEffectiveLLMConfig();
+      const requestId = createModelRequestId();
 
       const reqAbort = new AbortController();
       res.on('close', () => {
@@ -395,6 +402,7 @@ export function createAssistantRouter(): Router {
         preferredIntent: 'auto',
         ageGroupHint,
         sceneHint,
+        ...(customScene ? { customScene } : {}),
         childAliasHint,
         allowCreateCompanionActivity,
         history,
@@ -406,7 +414,8 @@ export function createAssistantRouter(): Router {
           llmConfig,
           evidenceSearch: makeEvidenceSearchForUser(user.id),
           signal: reqAbort.signal,
-          onModelCall
+          onModelCall,
+          requestId
         });
         if (reqAbort.signal.aborted || res.writableEnded) return;
         res.json({ ok: true, mode: 'single', chat });
@@ -441,8 +450,18 @@ export function createAssistantRouter(): Router {
         }
 
         const planned = await planAssistantTurn(
-          { message, history, activeArtifact, ageGroupHint, sceneHint, childAliasHint, classContext, memoryContext: relevantMemory },
-          { llmConfig, signal: reqAbort.signal, onModelCall }
+          {
+            message,
+            history,
+            activeArtifact,
+            ageGroupHint,
+            sceneHint,
+            ...(customScene ? { customScene } : {}),
+            childAliasHint,
+            classContext,
+            memoryContext: relevantMemory
+          },
+          { llmConfig, signal: reqAbort.signal, onModelCall, requestId }
         );
         if (reqAbort.signal.aborted || res.writableEnded) return;
 

@@ -115,6 +115,7 @@ interface ChatWorkspaceProps {
     intent: ChatIntent;
     classChoice?: ClassType;
     sceneHint?: PlayZone;
+    customScene?: string;
     childAliasHint?: string;
     specialNeedsNote?: string;
     photoDataUrl?: string;
@@ -264,6 +265,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
       intent: payload.mode === 'observation' ? 'observation-tracker' : 'lesson-optimizer',
       ...(classChoice ? { classChoice } : {}),
       sceneHint: payload.sceneHint,
+      customScene: payload.customScene,
       childAliasHint: payload.childAliasHint,
       specialNeedsNote: payload.specialNeedsNote,
       photoDataUrl: payload.photoDataUrl,
@@ -566,7 +568,8 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                   '班级可以先做的一件事',
                   '家园沟通建议'
                 ];
-                const isErrorReply = msg.content.startsWith('【网络或服务异常】');
+                const isErrorReply =
+                  msg.content.startsWith('【网络或服务异常】') || msg.content.startsWith('【暂时没能处理】');
 
                 return (
                   <div key={msg.id} className="flex items-start gap-3 animate-gentle-up">
@@ -634,9 +637,9 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                           <div className="flex items-center gap-2">
                             <AlertCircle className="h-5 w-5 text-[#C96432] shrink-0" aria-hidden="true" />
                             <div>
-                              <span>{msg.content.replace('【网络或服务异常】', '').trim()}</span>
+                              <span>{msg.content.replace(/^【(网络或服务异常|暂时没能处理)】/, '').trim()}</span>
                               <p className="mt-1 text-[12.5px] text-[#72827B]">
-                                本轮没有使用任何模板内容，右侧也不会出现半截方案。
+                                原输入已保留；点击右侧会重新连接模型并仅手动重试一次，不会重复生成档案、收藏或导出，也不会写入半成品。
                               </p>
                             </div>
                           </div>
@@ -646,7 +649,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg bg-[#C96432] px-3 text-[13px] font-semibold text-white hover:bg-[#AE4F22]"
                           >
                             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                            重试一次
+                            重新连接模型并重试一次
                           </button>
                         </div>
                       ) : (

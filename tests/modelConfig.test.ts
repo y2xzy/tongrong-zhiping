@@ -258,7 +258,7 @@ describe('模型配置密钥边界：支持后台加密保存，响应只返回�
     const invalidThinking = await api('/api/admin/model-config', {
       method: 'PUT',
       cookie: adminCookie,
-      body: { thinkingLevel: 'max' }
+      body: { thinkingLevel: 'medium' }
     });
     expect(invalidThinking.status).toBe(400);
     const invalidContext = await api('/api/admin/model-config', {

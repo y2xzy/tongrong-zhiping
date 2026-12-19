@@ -4,11 +4,13 @@ import {
   CONTEXT_LENGTH_OPTIONS,
   THINKING_LEVELS,
   thinkingLevelLabel,
+  thinkingProbeLevelLabel,
   type ModelConfigAuditEntry,
   type ModelConfigProbeResult,
   type ModelConfigPublic,
   type ThinkingLevel
 } from '@shared/modelConfig';
+import type { ModelRuntimeDiagnostics } from '@shared/agent/modelDiagnostics';
 import {
   ModelConfigApiError,
   getModelConfig,
@@ -41,7 +43,8 @@ const FIELD_LABELS: Record<string, string> = {
   timeoutMs: '超时时间',
   maxTokens: '最大输出长度',
   thinkingLevel: '思考强度',
-  contextLength: '上下文长度'
+  contextLength: '上下文长度',
+  sendReasoningEffort: '发送思考强度参数'
 };
 
 /** 开发者后台 · 模型配置（服务端持久化、脱敏展示、连通性探查、版本与审计）。 */
@@ -56,9 +59,11 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
   const [model, setModel] = useState('');
   const [temperature, setTemperature] = useState('0.3');
   const [timeoutMs, setTimeoutMs] = useState('60000');
-  const [maxTokens, setMaxTokens] = useState('4096');
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('medium');
+  const [maxTokens, setMaxTokens] = useState('8192');
+  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('low');
   const [contextLength, setContextLength] = useState<number>(16000);
+  const [sendReasoningEffort, setSendReasoningEffort] = useState(true);
+  const [diagnostics, setDiagnostics] = useState<ModelRuntimeDiagnostics | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -73,6 +78,7 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
     setMaxTokens(String(cfg.maxTokens));
     setThinkingLevel(cfg.thinkingLevel);
     setContextLength(cfg.contextLength);
+    setSendReasoningEffort(cfg.sendReasoningEffort !== false);
   };
 
   const refresh = useCallback(async () => {
@@ -81,6 +87,7 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
     try {
       const bundle = await getModelConfig();
       setConfig(bundle.config);
+      setDiagnostics(bundle.diagnostics ?? null);
       fillForm(bundle.config);
       const entries = await getModelConfigAudit(12).catch(() => []);
       setAudit(entries);
@@ -105,7 +112,8 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
       timeoutMs: Math.round(Number(timeoutMs)),
       maxTokens: Math.round(Number(maxTokens)),
       thinkingLevel,
-      contextLength
+      contextLength,
+      sendReasoningEffort
     };
   };
 
@@ -326,11 +334,15 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
         <label className="block">
           <span className={labelCls}>思考强度</span>
           <select value={thinkingLevel} onChange={(e) => setThinkingLevel(e.target.value as ThinkingLevel)} className={inputCls}>
-            {THINKING_LEVELS.map((lv) => (
-              <option key={lv} value={lv}>
-                {thinkingLevelLabel(lv)}
-              </option>
-            ))}
+            {THINKING_LEVELS.map((lv) => {
+              const result = probe?.thinkingProbeResults?.find((p) => p.level === lv);
+              const status = result ? (result.accepted ? ' · 已实测支持' : ' · 该模型不接受') : '';
+              return (
+                <option key={lv} value={lv}>
+                  {thinkingLevelLabel(lv)}{status}
+                </option>
+              );
+            })}
           </select>
         </label>
         <label className="block">
@@ -343,8 +355,40 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
             ))}
           </select>
         </label>
+        <label className="flex items-start gap-2 rounded-xl border border-[rgba(28,43,37,0.12)] bg-white p-3 text-[13px] leading-5 text-[#53635C] sm:col-span-2">
+          <input
+            type="checkbox"
+            checked={sendReasoningEffort}
+            onChange={(e) => setSendReasoningEffort(e.target.checked)}
+            className="mt-0.5 h-4 w-4 accent-[#2B6E57]"
+          />
+          <span>
+            <strong className="text-[#1C2B25]">发送思考强度参数（reasoning_effort，默认开启）</strong>
+            <br />
+            开启后请求体携带所选档位（low / high / max）。若模型不认该参数并返回 HTTP 400，服务端会自动去掉该参数重试一次；
+            如果反复被拒或供应商不支持，可关闭此开关（请求体将不发送 reasoning_effort）。
+          </span>
+        </label>
       </div>
 
+      {(diagnostics?.reasoningEffortRejected ||
+        (probe?.ok &&
+          (probe.thinkingProbeResults ?? []).filter((p) => p.level === 'low' || p.level === 'high' || p.level === 'max').length > 0 &&
+          (probe.thinkingProbeResults ?? [])
+            .filter((p) => p.level === 'low' || p.level === 'high' || p.level === 'max')
+            .every((p) => !p.accepted))) && (
+        <div
+          className="flex items-start gap-2 rounded-xl border border-[#C96432]/35 bg-[#FCF0E8] p-3 text-[13.5px] text-[#1C2B25]"
+          role="alert"
+        >
+          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#C96432]" aria-hidden="true" />
+          <span>
+            <strong>当前模型不接受思考强度参数，建议关闭发送。</strong>
+            {diagnostics?.reasoningEffortRejectedModel ? `（最近触发模型：${diagnostics.reasoningEffortRejectedModel}）` : ''}
+            关闭上方的“发送思考强度参数”后保存配置即可。
+          </span>
+        </div>
+      )}
       {error && (
         <div className="flex items-start gap-2 rounded-xl border border-[#C96432]/30 bg-[#FCF0E8] p-3 text-[13.5px] text-[#1C2B25]" role="alert">
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#C96432]" aria-hidden="true" />
@@ -372,22 +416,41 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
               {probe.latencyMs > 0 ? ` · 耗时 ${probe.latencyMs} ms` : ''}
             </p>
             {!probe.ok && <p className="mt-0.5 text-[12.5px] text-[#53635C]">探查结果不会改动已保存的配置。</p>}
-            <div className="mt-2 space-y-1 rounded-lg bg-white/70 p-2.5 text-[12.5px] leading-5 text-[#53635C]">
+            <div className="mt-2 space-y-1.5 rounded-lg bg-white/70 p-2.5 text-[12.5px] leading-5 text-[#53635C]">
               <div>
-                <span className="font-semibold text-[#1C2B25]">实际支持的思考强度：</span>
-                {probe.source === 'provider_metadata' && probe.supportedThinkingLevels.length > 0
+                <span className="font-semibold text-[#1C2B25]">思考强度行为实测（固定极短问题，每次小额度请求）：</span>
+                <ul className="mt-1 space-y-0.5">
+                  {(probe.thinkingProbeResults ?? []).map((item) => (
+                    <li key={item.level}>
+                      <span>{thinkingProbeLevelLabel(item.level)}：</span>
+                      <strong className={item.accepted ? 'text-[#2B6E57]' : 'text-[#A34A1F]'}>
+                        {item.accepted
+                          ? '已实测支持'
+                          : item.outcome === 'rejected'
+                            ? '该模型不接受'
+                            : '该模型不接受（实测未完成）'}
+                      </strong>
+                      <span>
+                        {' '}· 耗时 {item.latencyMs} ms · reasoning_tokens {item.reasoningTokens ?? '—'}
+                        {item.httpStatus ? ` · HTTP ${item.httpStatus}` : ''}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <span className="font-semibold text-[#1C2B25]">已实测支持的思考强度：</span>
+                {probe.supportedThinkingLevels.length > 0
                   ? probe.supportedThinkingLevels.map((lv) => `${lv}（${thinkingLevelLabel(lv)}）`).join('、')
-                  : '未确认（供应商未返回能力元数据，不凭空声称支持档位）'}
+                  : '暂无（只把行为实测被接受的档位视为支持）'}
               </div>
               <div>
-                <span className="font-semibold text-[#1C2B25]">实际支持的上下文长度：</span>
-                {probe.source === 'provider_metadata' && probe.supportedContextLengths.length > 0
+                <span className="font-semibold text-[#1C2B25]">供应商元数据确认的上下文长度：</span>
+                {probe.supportedContextLengths.length > 0
                   ? probe.supportedContextLengths.map((len) => `${len / 1000}K`).join('、')
-                  : '未确认（供应商未返回能力元数据，不凭空声称支持档位）'}
+                  : '未确认（元数据未返回可确认的上下文档位）'}
               </div>
-              {probe.source === 'unverified' && probe.note !== undefined && (
-                <div className="text-[#72827B]">{probe.note}</div>
-              )}
+              {probe.note && <div className="text-[#72827B]">{probe.note}</div>}
             </div>
           </div>
         </div>
@@ -430,12 +493,15 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
             {audit.map((entry) => (
               <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
                 <span className="text-[#1C2B25]">
-                  <strong>{entry.action === 'save' ? '保存配置' : '测试连通性'}</strong>
+                  <strong>
+                    {entry.action === 'save' ? '保存配置' : entry.action === 'migrate' ? '配置迁移' : '测试连通性'}
+                  </strong>
                   <span className="ml-1.5 text-[#53635C]">
                     v{entry.version} · {entry.byUsername || '开发者'}
-                    {entry.action === 'save' && entry.changedFields.length > 0
+                    {(entry.action === 'save' || entry.action === 'migrate') && entry.changedFields.length > 0
                       ? ` · 变更：${entry.changedFields.map((f) => FIELD_LABELS[f] || f).join('、')}`
                       : ''}
+                    {entry.note ? ` · ${entry.note}` : ''}
                     {entry.action === 'probe' && entry.probeResult ? ` · ${entry.probeResult.ok ? '成功' : '失败'}` : ''}
                   </span>
                 </span>

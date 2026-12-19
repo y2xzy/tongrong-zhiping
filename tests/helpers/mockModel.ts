@@ -91,6 +91,21 @@ export function observationModelJson(overrides: Record<string, unknown> = {}): R
       '【同伴交往】小宇独自把积木排成一长排，持续 15 分钟',
       '【语言沟通】老师叫名字两次没有抬头'
     ],
+    developmentInterpretation:
+      '小宇能持续 15 分钟专注排列积木，说明他对顺序和空间排列有兴趣；叫名字未回应可能与当时专注操作有关，需要先靠近示范再观察回应。',
+    supportNeeds: ['需要成人靠近并用简短动作示范引起注意', '需要保留一人份材料，降低同伴靠近时的紧张'],
+    teacherResponse: '老师蹲下与他平视，指着积木说“该收啦”，并递给他收纳筐。',
+    supportStrategies: [
+      '先保留一人份积木，避免直接收走',
+      '用两步视觉步骤卡提示“再搭一块—收进筐”',
+      '安排一名温和同伴在旁边平行搭建，不强迫分享'
+    ],
+    expectedObservableChanges: [
+      '老师靠近示范后 10 秒内能抬头或看向老师',
+      '收玩具时能在步骤卡提示下把积木放进筐里'
+    ],
+    reviewAt: '3 天后建构区游戏时复盘，看是否能在提醒后抬头回应并配合收纳',
+    supportEffectiveness: { status: '待复盘' },
     partenStage: {
       stageName: '独自游戏',
       explanation: '目前更愿意自己操作材料，同伴靠近时会先护住积木。'

@@ -15,7 +15,7 @@ interface ClassAskCardProps {
   disabled?: boolean;
 }
 
-const STANDARD_OPTIONS: ClassType[] = ['small', 'middle', 'large', 'other', 'none'];
+const STANDARD_OPTIONS: ClassType[] = ['toddler', 'small', 'middle', 'large', 'other', 'none'];
 
 /**
  * 班型确认卡片：模型只提出建议，最终由教师点选确认。

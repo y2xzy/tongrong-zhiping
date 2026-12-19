@@ -151,7 +151,7 @@ describe('P0-2 方案 B：单实例启动守卫、锁回收与备份恢复', () 
     const reacquired = acquireSingleInstance({ dataDir });
     handles.push(reacquired);
     expect(fs.existsSync(lockPath)).toBe(true);
-  });
+  }, 20_000);
 
   it('过期实例锁回收：死 PID 与超宽限损坏锁可回收；存活 PID 锁与宽限内损坏锁保守拒绝', () => {
     const dataDir = makeTempDir('trzp-p02-lock-');

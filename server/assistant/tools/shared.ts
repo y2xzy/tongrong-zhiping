@@ -22,6 +22,8 @@ export interface AssistantToolContext {
   llmConfig: LLMConfig; // 服务端配置
   onStageEvent: (e: AgentStageEvent) => void; // 执行器会补 stepId 再发 SSE
   onModelCall: () => void;
+  /** 服务端请求追踪号（仅进脱敏模型诊断日志） */
+  requestId?: string;
   /** 知识库检索统一入口：只允许走服务端知识库（KbService），不直接读知识库 JSON，也不走旧 shared/rag */
   kbSearch?: (input: {
     query: string;
@@ -48,7 +50,7 @@ export type AssistantTool = (
   ctx: AssistantToolContext
 ) => Promise<AssistantToolResult>;
 
-export const AGE_GROUPS: AgeGroup[] = ['3-4', '4-5', '5-6'];
+export const AGE_GROUPS: AgeGroup[] = ['2-3', '3-4', '4-5', '5-6'];
 
 export const PLAY_ZONES: PlayZone[] = [
   '入园问好',
@@ -58,6 +60,8 @@ export const PLAY_ZONES: PlayZone[] = [
   '游戏活动',
   '同伴交往',
   '集体活动',
+  '活动转换',
+  '户外',
   '生活过渡环节',
   '建构区',
   '角色区',
@@ -102,7 +106,7 @@ export function toStepError(error: unknown): AssistantStepError {
     return { code: 'QUOTA_EXCEEDED', message: error.message, retryable: false };
   }
   if (error instanceof AgentUnavailableError) {
-    return { code: 'MODEL_UNAVAILABLE', message: error.message, retryable: true };
+    return { code: error.code, message: error.message, retryable: error.code !== 'CLIENT_DISCONNECT' };
   }
   if (error instanceof ModelOutputError) {
     return { code: 'MODEL_OUTPUT', message: error.message, retryable: true };

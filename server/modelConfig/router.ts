@@ -14,6 +14,7 @@ import {
   probeModelConfig,
   saveModelConfig
 } from './store';
+import { getModelRuntimeDiagnostics } from '../../shared/agent/modelDiagnostics';
 
 function fail(res: Response, status: number, code: string, message: string): void {
   res.status(status).json({ ok: false, code, message });
@@ -35,7 +36,8 @@ export function createModelConfigRouter(): Router {
       res.json({
         ok: true,
         config,
-        options: { thinkingLevels: [...THINKING_LEVELS], contextLengths: [...CONTEXT_LENGTH_OPTIONS] }
+        options: { thinkingLevels: [...THINKING_LEVELS], contextLengths: [...CONTEXT_LENGTH_OPTIONS] },
+        diagnostics: getModelRuntimeDiagnostics()
       });
     } catch {
       fail(res, 500, 'INTERNAL_ERROR', '模型配置读取失败，请稍后再试。');
@@ -47,7 +49,7 @@ export function createModelConfigRouter(): Router {
       const user = getAuthUser(req);
       const body = (req.body ?? {}) as Record<string, unknown>;
       const config = saveModelConfig(body, { id: user.id, username: user.username, displayName: user.displayName });
-      res.json({ ok: true, config });
+      res.json({ ok: true, config, diagnostics: getModelRuntimeDiagnostics() });
     } catch (err) {
       if (err instanceof ModelConfigValidationError) {
         fail(res, 400, err.code, err.message);
@@ -67,7 +69,7 @@ export function createModelConfigRouter(): Router {
         username: user.username,
         displayName: user.displayName
       });
-      res.json({ ok: true, probe });
+      res.json({ ok: true, probe, diagnostics: getModelRuntimeDiagnostics() });
     } catch (err) {
       if (err instanceof ModelConfigValidationError) {
         fail(res, 400, err.code, err.message);

@@ -143,8 +143,11 @@ describe('4-Stage Agent Orchestrator（纯在线 + 严格校验）', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('maps HTTP 429 to AgentUnavailableError and keeps a warn stage', async () => {
-    mockModelReply(new Response('quota exceeded', { status: 429 }));
+  it('maps HTTP 429 to AgentUnavailableError after one safety retry and keeps a warn stage', async () => {
+    const fetchMock = mockModelSequence([
+      new Response('quota exceeded', { status: 429 }),
+      new Response('quota exceeded', { status: 429 })
+    ]);
     const events: AgentStageEvent[] = [];
     await expect(
       runAgentModule(
@@ -160,6 +163,7 @@ describe('4-Stage Agent Orchestrator（纯在线 + 严格校验）', () => {
         { llmConfig, onStageEvent: (e) => events.push(e) }
       )
     ).rejects.toBeInstanceOf(AgentUnavailableError);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(events.some((e) => e.status === 'warn' && e.summary.includes('429'))).toBe(true);
   });
 

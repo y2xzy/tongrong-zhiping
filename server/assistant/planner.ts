@@ -15,13 +15,13 @@ export const PLANNER_SYSTEM_PROMPT = `你是“童融智评”教研总控的计
 
 【可用工具】
 1. analyzeObservation — 分析幼儿观察记录。
-   args: { childAlias: string, ageGroup: '3-4'|'4-5'|'5-6', playZone: string, rawText: string, selectedTags?: string[] }
+   args: { childAlias: string, ageGroup: '2-3'|'3-4'|'4-5'|'5-6', playZone: string, rawText: string, selectedTags?: string[] }
    必须知道：孩子化名、班型、发生场景、观察原文（至少 15 字的具体表现）。缺任何一项就放进 missing，不能编造。
 2. optimizeLesson — 评估并优化一份老师已有的教案。
-   args: { title: string, ageGroup: '3-4'|'4-5'|'5-6', rawText: string, needsFocus?: string[] }
+   args: { title: string, ageGroup: '2-3'|'3-4'|'4-5'|'5-6', rawText: string, needsFocus?: string[] }
    rawText 必须是老师的原教案正文。老师没有给原教案就放进 missing，绝不凭空编一份教案。
 3. generateToy — 生成 3D 玩教具方案与图纸。
-   args: { sourceModule: 'lesson-optimizer'|'observation-tracker'|'standalone', sourceTitle: string, ageGroup: '3-4'|'4-5'|'5-6', targetDomains: ('language'|'social'|'emotion'|'cognition'|'sensory')[], designGoal: string, constraints?: string }
+   args: { sourceModule: 'lesson-optimizer'|'observation-tracker'|'standalone', sourceTitle: string, ageGroup: '2-3'|'3-4'|'4-5'|'5-6', targetDomains: ('language'|'social'|'emotion'|'cognition'|'sensory')[], designGoal: string, constraints?: string }
    targetDomains 至少 1 项。
 4. searchKnowledge — 查知识库（政策法规、评估观察、课程与活动、理论、案例）找依据。
    args: { query: string, category?: 'policy'|'observation'|'curriculum'|'theory'|'case', topK?: number }
@@ -30,7 +30,7 @@ export const PLANNER_SYSTEM_PROMPT = `你是“童融智评”教研总控的计
    args: { childAlias?: string, limit?: number }
    只读查询，不需要确认。
 6. saveArchive — 把一段观察或成果存进成长档案（需要教师先确认才会写入）。
-   args: { childAlias: string, ageGroup: '3-4'|'4-5'|'5-6', playZone: string, summary: string }
+   args: { childAlias: string, ageGroup: '2-3'|'3-4'|'4-5'|'5-6', playZone: string, summary: string }
    缺孩子化名/班型/场景/摘要时放进 missing。
 7. savePlan — 收藏一份班级方案（需要教师先确认才会写入）。
    args: { title: string, summary: string, category?: 'daily'|'play'|'lesson'|'toy' }
@@ -39,7 +39,7 @@ export const PLANNER_SYSTEM_PROMPT = `你是“童融智评”教研总控的计
    args: { title: string, content: string, format?: 'md' }
    缺标题或正文时放进 missing。
 
-【playZone 只能从这些值里选】入园问好、进餐、午睡、盥洗如厕、游戏活动、同伴交往、集体活动、生活过渡环节、建构区、角色区、美工区、户外感统、绘本阅读。
+【playZone 只能从这些值里选】入园问好、进餐、午睡、盥洗如厕、游戏活动、同伴交往、集体活动、活动转换、户外、生活过渡环节、建构区、角色区、美工区、户外感统、绘本阅读。如果老师说的是自定义场景（如“种植角”“木工坊”），不要硬塞进以上枚举，可在 playZone 填最接近的一项，并在参数里另加 customScene 保存老师原词。
 
 【跨步骤引用】下游步骤要用上一步的结果时，把对应参数值写成引用对象：
   {"$ref":"s1.artifact"}          上一步已生成的画布成果
@@ -77,6 +77,7 @@ export interface PlanAssistantTurnInput {
   activeArtifact?: CanvasArtifact | null;
   ageGroupHint?: AgeGroup;
   sceneHint?: PlayZone;
+  customScene?: string;
   childAliasHint?: string;
   /** 已由教师确认（或模型高置信度判定）的班型上下文 */
   classContext?: ClassContext;
@@ -88,6 +89,7 @@ export interface PlanAssistantTurnOptions {
   llmConfig: LLMConfig;
   signal?: AbortSignal;
   onModelCall?: () => void;
+  requestId?: string;
 }
 
 export type PlanAssistantTurnResult =
@@ -154,7 +156,9 @@ export function buildPlannerUserPrompt(input: PlanAssistantTurnInput): string {
   } else if (input.classContext?.classType) {
     hints.push(`待确认班型建议：${CLASS_TYPE_LABELS[input.classContext.classType]}；老师尚未确认，缺班型时请放进 missing 询问`);
   }
-  if (input.sceneHint) hints.push(`场景提示：${input.sceneHint}`);
+  if (input.customScene?.trim()) {
+    hints.push(`自定义场景：${input.customScene.trim().slice(0, 30)}${input.sceneHint ? `（可参考的枚举：${input.sceneHint}，但不要改掉自定义场景原词）` : ''}`);
+  } else if (input.sceneHint) hints.push(`场景提示：${input.sceneHint}`);
   if (input.childAliasHint?.trim()) hints.push(`孩子化名提示：${input.childAliasHint.trim()}`);
   if (hints.length > 0) {
     lines.push('【提示信息】');
@@ -191,10 +195,13 @@ export async function planAssistantTurn(
       ],
       {
         maxTokens: PLANNER_MAX_TOKENS,
+        reasoningEffort: 'low',
         timeoutMs: PLANNER_TIMEOUT_MS,
         signal: options.signal,
         allowReasoningFallback: true,
-        onModelCall: options.onModelCall
+        onModelCall: options.onModelCall,
+        requestId: options.requestId,
+        feature: 'assistant-plan'
       }
     );
 

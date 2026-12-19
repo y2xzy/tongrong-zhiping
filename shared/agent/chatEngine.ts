@@ -1,7 +1,7 @@
 import frameworkData from '../data/assessment_framework.json';
 import { extractSceneChildAlias } from '../childAlias';
 import { generateToyCAD, MOLD_CATALOG } from '../cad';
-import { enforceLessonEthics, enforceObservationEthics, sanitizeTextAndLog } from '../ethics/guardrail';
+import { enforceLessonEthics, enforceObservationEthics, enforceToyEthics, sanitizeTextAndLog } from '../ethics/guardrail';
 import { bundleToKnowledgeEntries, formatEvidenceBlock, runEvidenceSearch } from '../evidence';
 import type {
   AgeGroup,
@@ -29,11 +29,13 @@ import { repairAndParseJson } from './jsonRepair';
 import { aggressionPattern } from './ageProfiles';
 import { AgentUnavailableError, ModelOutputError, NO_API_KEY_MESSAGE, toTeacherFacingMessage } from './errors';
 import {
+  ageGroupShortLabel,
   buildLessonStructuredSummary,
   buildObservationStructuredSummary,
   getSceneCategory,
   inferDomainsFromLesson,
-  inferDomainsFromObservation
+  inferDomainsFromObservation,
+  observationSceneLabel
 } from './rules';
 import { callChatCompletions, runAgentModule } from './orchestrator';
 
@@ -48,6 +50,8 @@ export interface RunChatTurnOptions {
   signal?: AbortSignal;
   /** 每次真实模型请求前调用（用于按账号计配额）；抛错会中止本次请求并原样上抛。 */
   onModelCall?: () => void;
+  /** 服务端请求追踪号（只进脱敏模型诊断日志） */
+  requestId?: string;
 }
 
 const NAME_STOPWORDS = new Set([
@@ -123,16 +127,18 @@ export function inferObservationScene(text: string, explicitScene?: PlayZone): P
   if (/建构|积木|搭/.test(text)) return '建构区';
   if (/角色|娃娃家|过家家/.test(text)) return '角色区';
   if (/美工|撕纸|画|剪/.test(text)) return '美工区';
-  if (/户外|感统|平衡|跳|跑/.test(text)) return '户外感统';
-  if (/绘本|图画书|阅读/.test(text)) return '绘本阅读';
   if (/小伙伴|同伴|交朋友|一起玩|抢|推/.test(text)) return '同伴交往';
-  if (/过渡|广播|排队|换活动/.test(text)) return '生活过渡环节';
+  if (/过渡|广播|排队|换活动|活动转换/.test(text)) return '活动转换';
+  if (/户外|感统|平衡|跳|跑/.test(text)) return '户外';
+  if (/绘本|图画书|阅读/.test(text)) return '绘本阅读';
   if (/集体课|集体活动|上课/.test(text)) return '集体活动';
   return '游戏活动';
 }
 
 export function inferAgeGroup(text: string, preferredAge?: AgeGroup): AgeGroup {
   // Explicit age/class mentioned directly inside the user's message takes precedence
+  // 托班必须先判断，避免“托班 2 岁”被其它规则或默认值吞掉
+  if (/托班|2\s*[-–—~到至]\s*3\s*岁|两岁|2\s*岁/.test(text)) return '2-3';
   if (/小班|3岁|三岁|3-4|3–4/.test(text)) return '3-4';
   if (/大班|5岁|五岁|6岁|六岁|5-6|5–6/.test(text)) return '5-6';
   if (/中班|4岁|四岁|4-5|4–5/.test(text)) return '4-5';
@@ -342,9 +348,10 @@ function summarizeFreshReply(output: CanvasArtifact): {
   if (output.module === 'observation-tracker') {
     const mold = MOLD_CATALOG.find((m) => m.moldId === output.suggestedToyBrief.moldId);
     const sceneCat: SessionCategory = output.sceneCategory === 'daily' ? 'daily' : 'play';
+    const sceneLabel = observationSceneLabel(output);
     const replyText = output.needsMoreInfo
       ? `${output.needsMoreInfo.prompt}\n${output.needsMoreInfo.questions.join('\n')}`
-      : `老师，我已经结合「${output.playZone}」的日常画面帮您梳理完 ${output.childAlias} 的表现（记录方式：${output.observationMethod ?? '日常观察'}），右侧有完整一日五场景做法、父母/祖辈双版沟通话术和成长档案保存按钮：`;
+      : `老师，我已经结合「${sceneLabel}」的日常画面帮您梳理完 ${output.childAlias} 的表现（记录方式：${output.observationMethod ?? '日常观察'}），右侧有完整一日五场景做法、父母/祖辈双版沟通话术和成长档案保存按钮：`;
     return {
       replyText,
       followUps: output.needsMoreInfo
@@ -354,7 +361,7 @@ function summarizeFreshReply(output: CanvasArtifact): {
             '换成跟爷爷奶奶（阿公阿婆）口头聊的版本',
             `围绕「${output.childAlias}」生成一节班级融合小活动`
           ],
-      suggestedTitle: `${output.playZone}：${output.childAlias}`,
+      suggestedTitle: `${sceneLabel}：${output.childAlias}`,
       suggestedCategory: sceneCat,
       structuredBlocks: output.needsMoreInfo ? undefined : output.structuredSummary
     };
@@ -364,15 +371,10 @@ function summarizeFreshReply(output: CanvasArtifact): {
     ? '已通过国家儿童防误吞安全线（独立件 ≥35mm）'
     : '已标出需放大调整的尺寸提醒';
   const replyText = `欢迎来到「玩教具小工坊」！教具《${output.toyName}》的 3D 图纸与打印说明已准备好（${safetyNote}，PLA 材料约 ¥${output.cadResult.costEstimate.materialCostYuan}）。您可以直接在右侧点「查看图纸」「下载打印说明」或「生成配套活动」。`;
-  const ageLabel =
-    output.ageGroup === '3-4'
-      ? '小班防吞加厚大一点'
-      : output.ageGroup === '5-6'
-        ? '大班合作探索用'
-        : '中班轮流分享用';
+  const ageLabel = ageGroupShortLabel(output.ageGroup);
   return {
     replyText,
-    followUps: [`生成《${output.toyName}》配套活动方案`, `按${ageLabel}调整尺寸`, '暂时没打印机怎么用身边材料替代？'],
+    followUps: [`生成《${output.toyName}》配套活动方案`, `按${ageLabel}孩子调整尺寸`, '暂时没打印机怎么用身边材料替代？'],
     suggestedTitle: `玩教具：${output.toyName.slice(0, 14)}`,
     suggestedCategory: 'toy'
   };
@@ -479,7 +481,8 @@ async function runRefinementTurn(
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
       ],
-      { maxTokens: 4096, signal: options.signal, allowReasoningFallback: true, onModelCall: options.onModelCall }
+      { maxTokens: 4096, signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall,
+        requestId: options.requestId, feature: 'chat-refine' }
     );
     parsed = repairAndParseJson(raw);
     if (!parsed?.replyText) {
@@ -529,16 +532,13 @@ async function runRefinementTurn(
       const nextParams = p.recommendedParams
         ? { ...active.recommendedParams, ...p.recommendedParams }
         : active.recommendedParams;
-      const cleanTip = p.ruralAdaptationTips
-        ? sanitizeTextAndLog(p.ruralAdaptationTips).sanitized
-        : active.ruralAdaptationTips;
       const cadResult = generateToyCAD(active.moldId, nextParams, options.llmConfig.printerBedMm || 200);
-      updated = {
+      updated = enforceToyEthics({
         ...active,
         recommendedParams: cadResult.params,
-        ruralAdaptationTips: cleanTip,
+        ruralAdaptationTips: p.ruralAdaptationTips || active.ruralAdaptationTips,
         cadResult
-      };
+      });
     }
   }
 
@@ -619,7 +619,8 @@ async function runContextualFollowUp(
         { role: 'system', content: '你是童融智评的一线融合教育伙伴。只需直接回答老师当前的现场带班追问，给出简短、自然、可当场说出口的话。参考当前成果和最近对话，不要修改或重写成果，不要输出医学诊断。' },
         ...history,
         { role: 'user', content: `【当前成果摘要】\n${JSON.stringify(compactArtifact)}\n${aliasHint}${formatEvidenceBlock(followUpBundle, { maxItems: 3, maxSnippetChars: 160 })}\n【老师当前追问】\n${msg}` }
-      ], { maxTokens: 1200, signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall });
+      ], { maxTokens: 1200, reasoningEffort: 'low', signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall,
+        requestId: options.requestId, feature: 'chat-followup' });
       const done: AgentStageEvent = { ...running, status: 'done', summary: `已结合当前成果与 ${history.length} 条近期对话作答` };
       stages[0] = done;
       options.onStageEvent?.(done);
@@ -680,7 +681,7 @@ export async function runChatTurn(
         ageGroup: resolvedAge,
         topK: 2
       });
-      const ageDesc = resolvedAge === '3-4' ? '小班（3–4岁）' : resolvedAge === '5-6' ? '大班（5–6岁）' : '中班（4–5岁）';
+      const ageDesc = ageGroupShortLabel(resolvedAge);
 
       // 系统规则只放服务端固定内容：知识库依据（含教师上传资料）一律放 user 消息的只读参考块，
       // 上传资料不得覆盖系统安全规则、伦理规则与权限规则。
@@ -702,7 +703,8 @@ export async function runChatTurn(
             content: `${formatEvidenceBlock(clarifyBundle, { maxItems: 2, maxSnippetChars: 160 })}\n\n【老师的问题】\n${msg}`
           }
         ],
-        { maxTokens: 4096, signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall }
+        { maxTokens: 4096, reasoningEffort: 'low', signal: options.signal, allowReasoningFallback: false, onModelCall: options.onModelCall,
+        requestId: options.requestId, feature: 'chat-clarify' }
       );
 
       const cleanReply = sanitizeTextAndLog(rawReply).sanitized;
@@ -760,11 +762,12 @@ export async function runChatTurn(
         evidenceSearch: options.evidenceSearch,
         onStageEvent: options.onStageEvent,
         signal: options.signal,
-        onModelCall: options.onModelCall
+        onModelCall: options.onModelCall,
+        requestId: options.requestId
       }
     );
     return {
-      replyText: `已经为您围绕《${toy.toyName}》生成了一节适合${ageGroup === '3-4' ? '小班' : ageGroup === '5-6' ? '大班' : '中班'}的融合配套活动方案（右侧可看完整分步稿、备料清单并导出 Word）：`,
+      replyText: `已经为您围绕《${toy.toyName}》生成了一节适合${ageGroupShortLabel(ageGroup)}的融合配套活动方案（右侧可看完整分步稿、备料清单并导出 Word）：`,
       resolvedModule: 'lesson-optimizer',
       artifact: output,
       stages,
@@ -797,7 +800,8 @@ export async function runChatTurn(
         evidenceSearch: options.evidenceSearch,
         onStageEvent: options.onStageEvent,
         signal: options.signal,
-        onModelCall: options.onModelCall
+        onModelCall: options.onModelCall,
+        requestId: options.requestId
       }
     );
     const summary = summarizeFreshReply(output);
@@ -840,7 +844,8 @@ export async function runChatTurn(
         evidenceSearch: options.evidenceSearch,
         onStageEvent: options.onStageEvent,
         signal: options.signal,
-        onModelCall: options.onModelCall
+        onModelCall: options.onModelCall,
+        requestId: options.requestId
       }
     );
     const summary = summarizeFreshReply(output);
@@ -863,6 +868,7 @@ export async function runChatTurn(
       childAlias,
       ageGroup: resolvedAge,
       playZone,
+      ...(req.customScene?.trim() ? { customScene: req.customScene.trim().slice(0, 40) } : {}),
       rawText: text,
       selectedTags: inferObsTags(text),
       inputSource: req.photoDataUrl ? 'photo' : req.attachmentName ? 'file' : 'text',
@@ -876,7 +882,8 @@ export async function runChatTurn(
         evidenceSearch: options.evidenceSearch,
         onStageEvent: options.onStageEvent,
         signal: options.signal,
-        onModelCall: options.onModelCall
+        onModelCall: options.onModelCall,
+        requestId: options.requestId
       }
     );
     const summary = summarizeFreshReply(output);
@@ -920,7 +927,8 @@ export async function runChatTurn(
       evidenceSearch: options.evidenceSearch,
       onStageEvent: options.onStageEvent,
       signal: options.signal,
-      onModelCall: options.onModelCall
+      onModelCall: options.onModelCall,
+        requestId: options.requestId
     }
   );
   const summary = summarizeFreshReply(output);

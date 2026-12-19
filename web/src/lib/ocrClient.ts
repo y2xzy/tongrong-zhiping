@@ -1,44 +1,266 @@
+import { fnv1aHash, type ImagePurpose } from './imageCompress';
+
+export type { ImagePurpose } from './imageCompress';
+
 export interface OcrResult {
   ok: boolean;
   text: string;
   source: 'cloud-vision' | 'local-tesseract' | 'manual';
+  route: 'ocr' | 'vision_behavior' | 'manual_required';
+  purpose: ImagePurpose;
+  allowLocalOcr: boolean;
+  cached: boolean;
+  code?: string;
   message: string;
 }
 
-export async function recognizePhotoText(
+export interface RecognizePhotoOptions {
+  purpose?: ImagePurpose;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  onProgress?: (label: string, percent: number) => void;
+  skipCache?: boolean;
+}
+
+const OCR_CACHE_LIMIT = 20;
+const ocrCache = new Map<string, OcrResult>();
+
+export function clearOcrCache(): void {
+  ocrCache.clear();
+}
+
+function cacheKey(imageDataUrl: string, sceneHint: 'lesson' | 'observation', purpose: ImagePurpose): string {
+  return `${sceneHint}|${purpose}|${fnv1aHash(imageDataUrl)}`;
+}
+
+function writeCache(key: string, result: OcrResult): void {
+  if (!result.ok) return;
+  ocrCache.set(key, result);
+  if (ocrCache.size > OCR_CACHE_LIMIT) {
+    const oldest = ocrCache.keys().next().value;
+    if (oldest) ocrCache.delete(oldest);
+  }
+}
+
+function makeResult(partial: Partial<OcrResult> & Pick<OcrResult, 'ok' | 'text' | 'source' | 'route' | 'purpose' | 'allowLocalOcr' | 'message'>): OcrResult {
+  return { cached: false, ...partial };
+}
+
+/**
+ * 统一图片处理入口：
+ * - activity：只走视觉行为描述；无视觉接口或超时/失败时提示用文字/语音，绝不调用 Tesseract 回填乱码。
+ * - document：走云端 OCR；云端不可用/失败时可回退浏览器 Tesseract。
+ * - auto：交给服务端视觉分类；无视觉接口时明确要求教师手动选用途，不私自 OCR。
+ * 独立超时（默认 30s）、可取消、同图同用途结果内存缓存；失败一律不改动教师已输入文字。
+ */
+export async function recognizePhoto(
   imageDataUrl: string,
   sceneHint: 'lesson' | 'observation',
-  onProgress?: (label: string, percent: number) => void
+  options: RecognizePhotoOptions = {}
 ): Promise<OcrResult> {
-  onProgress?.('正在尝试识别照片文字...', 12);
+  const purpose: ImagePurpose = options.purpose ?? 'auto';
+  const timeoutMs = options.timeoutMs ?? 30000;
+  const onProgress = options.onProgress;
+  const key = cacheKey(imageDataUrl, sceneHint, purpose);
+
+  if (!options.skipCache) {
+    const hit = ocrCache.get(key);
+    if (hit) {
+      const label =
+        hit.route === 'vision_behavior'
+          ? '已用缓存的活动照片描述'
+          : hit.route === 'ocr'
+            ? '已用缓存的老照片文字'
+            : '已用缓存的识图结果';
+      onProgress?.(label, 100);
+      return { ...hit, cached: true, message: `${hit.message}（使用缓存，不会重复请求）` };
+    }
+  }
+
+  if (options.signal?.aborted) {
+    return makeResult({
+      ok: false,
+      text: '',
+      source: 'manual',
+      route: purpose === 'activity' ? 'vision_behavior' : purpose === 'document' ? 'ocr' : 'manual_required',
+      purpose,
+      allowLocalOcr: purpose === 'document',
+      code: 'CLIENT_DISCONNECT',
+      message: '已取消本次图片处理，已输入的内容保持不变。'
+    });
+  }
+
+  onProgress?.(
+    purpose === 'activity'
+      ? '正在请视觉模型描述活动照片中的可观察行为...'
+      : purpose === 'document'
+        ? '正在识别教案/观察记录照片中的文字...'
+        : '正在自动判断照片用途...',
+    12
+  );
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let clientCancelled = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  const onAbort = () => {
+    clientCancelled = true;
+    controller.abort();
+  };
+  if (options.signal) {
+    if (options.signal.aborted) onAbort();
+    else options.signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  let cloudFailure: OcrResult | null = null;
+  let allowDocumentLocalFallback = false;
 
   try {
     const resp = await fetch('/api/ocr', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageDataUrl, sceneHint })
+      body: JSON.stringify({ imageDataUrl, sceneHint, purpose }),
+      signal: controller.signal
     });
-    if (resp.ok) {
-      const data = (await resp.json()) as { ok: boolean; text?: string; message?: string };
-      if (data.ok && data.text?.trim()) {
-        onProgress?.('识字完成', 100);
-        return {
-          ok: true,
-          text: data.text.trim(),
-          source: 'cloud-vision',
-          message: '已完成云端识字提取，请核对后直接发送。'
-        };
-      }
+    const data = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      text?: string;
+      code?: string;
+      route?: string;
+      allowLocalOcr?: boolean;
+      needsPurposeConfirm?: boolean;
+      message?: string;
+    };
+    if (data.ok && data.text?.trim()) {
+      const route =
+        data.route === 'vision_behavior' || purpose === 'activity'
+          ? 'vision_behavior'
+          : data.route === 'ocr' || purpose === 'document'
+            ? 'ocr'
+            : 'manual_required';
+      const result = makeResult({
+        ok: true,
+        text: data.text.trim(),
+        source: 'cloud-vision',
+        route,
+        purpose: route === 'vision_behavior' ? 'activity' : purpose === 'document' ? 'document' : data.route === 'ocr' ? 'document' : 'activity',
+        allowLocalOcr: false,
+        code: data.code,
+        message:
+          route === 'vision_behavior'
+            ? '已生成活动照片的客观行为描述，请核对或补充后发送（不会把照片文字当观察记录）。'
+            : '已完成照片文字识别，请核对后在下方修改再发送。'
+      });
+      writeCache(key, result);
+      onProgress?.('图片处理完成', 100);
+      return result;
+    }
+
+    const code = data.code || '';
+    const route: OcrResult['route'] =
+      data.route === 'vision_behavior' || data.route === 'ocr' || data.route === 'manual_required'
+        ? data.route
+        : purpose === 'activity'
+          ? 'vision_behavior'
+          : purpose === 'document'
+            ? 'ocr'
+            : 'manual_required';
+    cloudFailure = makeResult({
+      ok: false,
+      text: '',
+      source: 'manual',
+      route,
+      purpose: data.needsPurposeConfirm ? 'auto' : purpose,
+      allowLocalOcr: data.allowLocalOcr === true,
+      code: code || 'VISION_NOT_CONFIGURED',
+      message:
+        data.message ||
+        (purpose === 'activity'
+          ? '当前无法识别活动照片，请直接用文字或语音描述孩子当时的表现，已输入的内容不会被覆盖。'
+          : '照片处理没有成功，请直接用文字或语音描述，已输入的内容不会被覆盖。')
+    });
+
+    if (purpose === 'document' && data.allowLocalOcr !== false && (code === 'VISION_NOT_CONFIGURED' || data.allowLocalOcr === true)) {
+      allowDocumentLocalFallback = true;
     }
   } catch {
-    // Fall back to local browser OCR
+    if (clientCancelled || options.signal?.aborted) {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+      return makeResult({
+        ok: false,
+        text: '',
+        source: 'manual',
+        route: purpose === 'activity' ? 'vision_behavior' : purpose === 'document' ? 'ocr' : 'manual_required',
+        purpose,
+        allowLocalOcr: false,
+        code: 'CLIENT_DISCONNECT',
+        message: '已取消本次图片处理，已输入的内容保持不变。'
+      });
+    }
+    const code = timedOut ? 'MODEL_TIMEOUT' : 'NETWORK_ERROR';
+    cloudFailure = makeResult({
+      ok: false,
+      text: '',
+      source: 'manual',
+      route: purpose === 'activity' ? 'vision_behavior' : purpose === 'document' ? 'ocr' : 'manual_required',
+      purpose,
+      allowLocalOcr: purpose === 'document',
+      code,
+      message: timedOut
+        ? `识图请求超过 ${Math.round(timeoutMs / 1000)} 秒未返回（MODEL_TIMEOUT）。${
+            purpose === 'activity'
+              ? '请直接用文字或语音描述活动照片，已输入的内容不会被覆盖。'
+              : '请稍后重试或直接用文字描述，已输入的内容不会被覆盖。'
+          }`
+        : purpose === 'activity'
+          ? '连接识图服务失败（NETWORK_ERROR）。活动照片不会用文字识别硬凑，请直接用文字或语音描述孩子当时的表现。'
+          : '连接识图服务失败（NETWORK_ERROR）。请稍后重试或直接用文字描述，已输入的内容不会被覆盖。'
+    });
+    if (purpose === 'document' && !timedOut) allowDocumentLocalFallback = true;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', onAbort);
   }
 
-  // Browser-side Tesseract OCR (lazy loaded on first photo upload)
+  // 仅“教案或观察记录照片”允许本地 OCR 兜底；活动照片/自动分类绝不调用 Tesseract。
+  if (purpose !== 'document' || !allowDocumentLocalFallback || clientCancelled || options.signal?.aborted) {
+    onProgress?.('未改动已输入文字', 100);
+    return (
+      cloudFailure ??
+      makeResult({
+        ok: false,
+        text: '',
+        source: 'manual',
+        route: purpose === 'activity' ? 'vision_behavior' : 'manual_required',
+        purpose,
+        allowLocalOcr: false,
+        message: '当前无法处理这张照片，请直接用文字或语音描述，已输入的内容不会被覆盖。'
+      })
+    );
+  }
+
+  // Browser-side Tesseract OCR (lazy loaded on first document photo fallback)
+  let worker: { recognize: (image: string) => Promise<{ data?: { text?: string } }>; terminate: () => Promise<unknown> } | null = null;
   try {
     onProgress?.('正在加载本地中文识字引擎（首次需几秒）...', 25);
     const { createWorker } = await import('tesseract.js');
-    const worker = await createWorker('chi_sim+eng', 1, {
+    if (options.signal?.aborted) {
+      return makeResult({
+        ok: false,
+        text: '',
+        source: 'manual',
+        route: 'ocr',
+        purpose,
+        allowLocalOcr: true,
+        code: 'CLIENT_DISCONNECT',
+        message: '已取消本次图片处理，已输入的内容保持不变。'
+      });
+    }
+    worker = await createWorker('chi_sim+eng', 1, {
       logger: (m: { status?: string; progress?: number }) => {
         if (typeof m.progress === 'number') {
           const pct = Math.min(96, Math.max(30, Math.round(30 + m.progress * 65)));
@@ -47,35 +269,51 @@ export async function recognizePhotoText(
       }
     });
 
-    try {
-      const ret = await worker.recognize(imageDataUrl);
-      const rawText = (ret.data?.text || '')
-        .replace(/[ \t]+/g, ' ')
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
+    const ret = await worker.recognize(imageDataUrl);
+    const rawText = (ret.data?.text || '')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
 
-      if (rawText.length >= 4) {
-        onProgress?.('识字完成', 100);
-        return {
-          ok: true,
-          text: rawText,
-          source: 'local-tesseract',
-          message: '已自动提取照片文字（若有少数错别字可直接修改后发送）。'
-        };
-      }
-    } finally {
-      await worker.terminate();
+    if (rawText.length >= 4) {
+      onProgress?.('识字完成', 100);
+      const result = makeResult({
+        ok: true,
+        text: rawText,
+        source: 'local-tesseract',
+        route: 'ocr',
+        purpose,
+        allowLocalOcr: true,
+        message: '已用本地识字提取照片文字，可能有错别字，请核对后再发送（不会自动覆盖您原来的文字）。'
+      });
+      writeCache(key, result);
+      return result;
     }
   } catch {
     // Graceful manual side-by-side fallback
+  } finally {
+    if (worker) await worker.terminate().catch(() => undefined);
   }
 
-  return {
+  onProgress?.('未改动已输入文字', 100);
+  return makeResult({
     ok: false,
     text: '',
     source: 'manual',
-    message: '照片已载入！若当前网络无法加载字库，请对照缩略图在下方打字或用语音口述即可。'
-  };
+    route: 'ocr',
+    purpose,
+    allowLocalOcr: true,
+    message: '照片已载入，但这次没有提取到可用文字。请对照照片在下方打字或语音口述，已输入的内容不会被覆盖。'
+  });
+}
+
+/** 兼容旧调用：默认按教案/观察记录文档 OCR 处理；新代码请直接用 recognizePhoto 明确用途。 */
+export async function recognizePhotoText(
+  imageDataUrl: string,
+  sceneHint: 'lesson' | 'observation',
+  onProgress?: (label: string, percent: number) => void
+): Promise<OcrResult> {
+  return recognizePhoto(imageDataUrl, sceneHint, { purpose: 'document', onProgress });
 }
 
 /**

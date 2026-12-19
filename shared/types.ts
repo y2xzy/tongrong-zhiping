@@ -9,7 +9,7 @@ export type ModuleId =
 
 export type RegistryModuleId = ModuleId | 'digital-human-lessons' | 'printer-direct-link';
 
-export type AgeGroup = '3-4' | '4-5' | '5-6';
+export type AgeGroup = '2-3' | '3-4' | '4-5' | '5-6';
 
 export type DomainKey = 'language' | 'social' | 'emotion' | 'cognition' | 'sensory';
 
@@ -22,6 +22,8 @@ export type PlayZone =
   | '同伴交往'
   | '集体活动'
   | '生活过渡环节'
+  | '活动转换'
+  | '户外'
   | '建构区'
   | '角色区'
   | '美工区'
@@ -176,8 +178,18 @@ export interface ObservationInput {
   playZone: PlayZone;
   rawText: string;
   selectedTags: string[];
+  /** 教师自定义场景原文：独立字段保存，不写进 PlayZone 枚举 */
+  customScene?: string;
   inputSource?: 'text' | 'file' | 'photo';
   photoDataUrl?: string;
+}
+
+export type SupportEffectivenessStatus = '待复盘' | '有效' | '部分有效' | '未见变化' | '需要调整';
+
+export interface SupportEffectiveness {
+  status: SupportEffectivenessStatus;
+  evidence?: string;
+  reviewedAt?: string;
 }
 
 export interface ObservationIEPPlan {
@@ -197,10 +209,28 @@ export interface ObservationOutput extends EvidenceAttachment {
   childAlias: string;
   ageGroup: AgeGroup;
   playZone: PlayZone;
+  /** 教师自定义场景原文（独立字段，不写入 playZone 枚举） */
+  customScene?: string;
+  /** 首次生成时间（ISO 8601），用于成长档案与专业发展分析按时间范围统计 */
+  createdAt?: string;
   sceneCategory?: SceneCategory;
   observationMethod?: string;
   gentleSupportLevel?: GentleSupportLevel;
   objectiveFacts: string[];
+  /** 学习与发展解释：基于客观事实解释孩子此刻的学习与发展，不做诊断 */
+  developmentInterpretation: string;
+  /** 参与障碍或支持需要 */
+  supportNeeds: string[];
+  /** 教师当下回应（当时怎么接住孩子） */
+  teacherResponse: string;
+  /** 可执行支持策略 */
+  supportStrategies: string[];
+  /** 预期可观察变化 */
+  expectedObservableChanges: string[];
+  /** 建议复盘时间（如“3 天后”“下周一午睡时”） */
+  reviewAt: string;
+  /** 支持有效性复盘；首次生成固定为“待复盘”，由教师后续复盘更新 */
+  supportEffectiveness: SupportEffectiveness;
   partenStage: {
     stageName: string;
     explanation: string;
@@ -359,6 +389,12 @@ export interface LLMConfig {
   apiKey: string;
   temperature: number;
   printerBedMm: number;
+  timeoutMs?: number;
+  maxTokens?: number;
+  thinkingLevel?: 'low' | 'high' | 'max';
+  contextLength?: number;
+  sendReasoningEffort?: boolean;
+  configVersion?: number;
 }
 
 export interface ChildArchiveRecord {
@@ -367,6 +403,10 @@ export interface ChildArchiveRecord {
   dateLabel: string;
   ageGroup: AgeGroup;
   playZone: PlayZone;
+  /** 自定义场景原文（独立字段） */
+  customScene?: string;
+  /** 记录创建时间（ISO 8601），供成长档案与教师专业发展分析按时间范围统计 */
+  createdAt?: string;
   supportTier: 1 | 2 | 3;
   partenStageName: string;
   radarScores: Record<DomainKey, number>;
@@ -438,6 +478,7 @@ export interface PendingAssistantTurn {
   /** 只读旧数据兼容，不作为运行时输入；待续任务的班型只取当前会话 classContext */
   ageGroup?: AgeGroup;
   sceneHint?: PlayZone;
+  customScene?: string;
   childAliasHint?: string;
   specialNeedsNote?: string;
   createdAt: number;
@@ -469,6 +510,8 @@ export interface ChatTurnRequest {
   preferredIntent?: ChatIntent;
   ageGroupHint?: AgeGroup;
   sceneHint?: PlayZone;
+  /** 自定义场景原文（与 sceneHint 分开传递，不塞进 PlayZone 枚举） */
+  customScene?: string;
   childAliasHint?: string;
   specialNeedsNote?: string;
   allowCreateCompanionActivity?: boolean;

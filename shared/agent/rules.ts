@@ -16,11 +16,12 @@ const DAILY_ZONES = new Set<PlayZone>([
   '午睡',
   '盥洗如厕',
   '生活过渡环节',
+  '活动转换',
   '集体活动'
 ]);
 
 export function getSceneCategory(playZone: PlayZone, text: string): SceneCategory {
-  if (playZone === '入园问好' || playZone === '进餐' || playZone === '午睡' || playZone === '盥洗如厕') {
+  if (playZone === '入园问好' || playZone === '进餐' || playZone === '午睡' || playZone === '盥洗如厕' || playZone === '活动转换') {
     return 'daily';
   }
   if (
@@ -29,11 +30,17 @@ export function getSceneCategory(playZone: PlayZone, text: string): SceneCategor
   ) {
     return 'daily';
   }
-  if (/入园|晨检|打招呼|直视|眼神|进餐|吃饭|挑食|拒食|午睡|睡觉|起床|洗手|如厕|穿脱/.test(text) &&
+  if (/入园|晨检|打招呼|直视|眼神|进餐|吃饭|挑食|拒食|午睡|睡觉|起床|洗手|如厕|穿脱|换活动|排队过渡/.test(text) &&
       !/建构区|角色区|美工区|游戏活动/.test(text)) {
     return 'daily';
   }
   return 'play';
+}
+
+/** 场景展示名：教师自定义场景优先，但不回写进 playZone 枚举。 */
+export function observationSceneLabel(obs: { playZone?: PlayZone | string; customScene?: string }): string {
+  const custom = typeof obs.customScene === 'string' ? obs.customScene.trim() : '';
+  return custom || String(obs.playZone ?? '未填写');
 }
 
 export function detectObservationMethod(text: string): string {
@@ -129,6 +136,7 @@ export function buildObservationStructuredSummary(
     | 'childAlias'
     | 'ageGroup'
     | 'playZone'
+    | 'customScene'
     | 'sceneCategory'
     | 'gentleSupportLevel'
     | 'partenStage'
@@ -157,9 +165,10 @@ export function buildObservationStructuredSummary(
       ? obs.iepPlan.arrivalTransition || obs.iepPlan.dailyCare
       : obs.iepPlan.zonePlay || obs.iepPlan.groupActivity;
 
+  const sceneName = observationSceneLabel(obs);
   return {
     labels: ['孩子表现', '可能需要的支持', '班级可以先做的一件事', '家园沟通建议'],
-    behavior: `${obs.childAlias}（${ageProfile.classLabel}）在「${obs.playZone}」表现出：${rawFactText}。`,
+    behavior: `${obs.childAlias}（${ageProfile.classLabel}）在「${sceneName}」表现出：${rawFactText}。`,
     support: `综合评估：${obs.gentleSupportLevel ?? '可以提供少量支持'}。当前处于「${obs.partenStage.stageName}」，重点需要在${weakest.join('与')}上给予${ageProfile.classLabel}适龄低压力支架。`,
     firstAction,
     parentTip: obs.parentScript
@@ -168,4 +177,12 @@ export function buildObservationStructuredSummary(
 
 export function ageGroupLabel(ageGroup: AgeGroup | undefined): string {
   return (ageGroup && AGE_PROFILES[ageGroup]?.classLabel) ?? AGE_PROFILES['4-5'].classLabel;
+}
+
+/** 短班型名：托班 / 小班 / 中班 / 大班 */
+export function ageGroupShortLabel(ageGroup: AgeGroup | undefined): string {
+  if (ageGroup === '2-3') return '托班';
+  if (ageGroup === '3-4') return '小班';
+  if (ageGroup === '5-6') return '大班';
+  return '中班';
 }

@@ -4,6 +4,7 @@ import type {
   ModelConfigPublic,
   ThinkingLevel
 } from '@shared/modelConfig';
+import type { ModelRuntimeDiagnostics } from '@shared/agent/modelDiagnostics';
 
 /**
  * 开发者后台「模型配置」接口客户端（仅开发者可调用）。
@@ -52,11 +53,13 @@ export interface ModelConfigDraft {
   maxTokens?: number;
   thinkingLevel?: ThinkingLevel;
   contextLength?: number;
+  sendReasoningEffort?: boolean;
 }
 
 export interface ModelConfigBundle {
   config: ModelConfigPublic;
   options: { thinkingLevels: ThinkingLevel[]; contextLengths: number[] };
+  diagnostics?: ModelRuntimeDiagnostics;
 }
 
 export async function getModelConfig(): Promise<ModelConfigBundle> {
@@ -67,7 +70,7 @@ export async function getModelConfig(): Promise<ModelConfigBundle> {
     throw new ModelConfigApiError('连不上服务，请检查网络后重试。', 0, 'NETWORK');
   }
   const data = await parse<{ ok: true } & ModelConfigBundle>(resp, '模型配置读取失败。');
-  return { config: data.config, options: data.options };
+  return { config: data.config, options: data.options, diagnostics: data.diagnostics };
 }
 
 export async function saveModelConfig(draft: ModelConfigDraft): Promise<ModelConfigPublic> {
