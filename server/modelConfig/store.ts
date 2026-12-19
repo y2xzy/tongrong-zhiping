@@ -506,11 +506,28 @@ function isForbiddenIpv6(rawHost: string): boolean {
   return false;
 }
 
-export function isForbiddenModelBaseUrlHost(rawHostname: string): boolean {
+/** 非 production 下允许的 http 回环主机（本机 Ollama / LM Studio / 转发服务）；仅限这三个精确值。 */
+const DEV_ALLOWED_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1']);
+
+/**
+ * 判断模型接口地址主机是否被禁（保存与探查共用同一判断）。
+ * - production：回环、内网、链路本地与云元数据地址一律拒绝（行为不变）；
+ * - 非 production：仅放行 http 的回环地址（127.0.0.1 / localhost / [::1]）；
+ *   内网网段（10/8、172.16/12、192.168/16、169.254/16、fc00::/7、fe80::/10）与 metadata.google.internal 在任何环境都继续拒绝。
+ * env 可注入，便于测试。
+ */
+export function isForbiddenModelBaseUrlHost(
+  rawHostname: string,
+  opts: { protocol?: string; env?: NodeJS.ProcessEnv } = {}
+): boolean {
+  const env = opts.env ?? process.env;
   let host = rawHostname.trim().toLowerCase();
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1);
   if (!host) return true;
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (DEV_ALLOWED_LOOPBACK_HOSTS.has(host)) {
+    return !(env.NODE_ENV !== 'production' && opts.protocol === 'http:');
+  }
+  if (host.endsWith('.localhost')) return true;
   if (host === 'metadata.google.internal') return true;
   const ipVersion = isIP(host);
   if (ipVersion === 4) return isForbiddenIpv4(host);
@@ -529,7 +546,7 @@ function validateBaseUrlValue(raw: string): string {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new ModelConfigValidationError('baseUrl', '接口地址只支持 http 或 https。');
   }
-  if (isForbiddenModelBaseUrlHost(url.hostname)) {
+  if (isForbiddenModelBaseUrlHost(url.hostname, { protocol: url.protocol })) {
     throw new ModelConfigValidationError(
       'baseUrl',
       '接口地址不能指向本机、内网或云元数据网段（127/8、10/8、172.16/12、192.168/16、169.254/16、::1、fc00::/7、fe80::/10）。',

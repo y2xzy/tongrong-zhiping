@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import http from 'node:http';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -64,6 +65,49 @@ async function api(
 
 async function login(username: string, password: string, headers: Record<string, string> = {}): Promise<ApiResult> {
   return api('/api/auth/login', { method: 'POST', body: { username, password }, headers });
+}
+
+/**
+ * 用原生 http 发请求，便于精确控制 Host / Origin 头（模拟 Vite 代理 changeOrigin 改写 Host 的开发场景）。
+ * 账号使用不存在的用户名，避免占用其他用例的登录失败计数。
+ */
+async function rawLogin(headers: Record<string, string>): Promise<{ status: number; json: any; text: string }> {
+  const port = Number(new URL(baseUrl).port);
+  const body = JSON.stringify({ username: 'sec-csrf-dev-probe', password: 'wrong-password' });
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1',
+        port,
+        path: '/api/auth/login',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(Buffer.byteLength(body)),
+          ...headers
+        }
+      },
+      (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => {
+          text += chunk;
+        });
+        res.on('end', () => {
+          let json: any = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            // 非 JSON 响应
+          }
+          resolve({ status: res.statusCode ?? 0, json, text });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.write(body);
+    req.end();
+  });
 }
 
 async function createTeacher(username: string, displayName: string): Promise<{ cookie: string; id: string }> {
@@ -289,6 +333,48 @@ describe('上线安全包（访问控制 / 稳定性 / 工程基线）', () => {
     expect(noOrigin.json.code).toBe('INVALID_CREDENTIALS');
   });
 
+  it('CSRF 开发模式：Vite 代理改写 Host 后，5173 来源 + 回环 Host 放行；公网 Host 仍 403；production 行为不变', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'development';
+
+      // 复现 npm run dev：浏览器访问 5173，Vite 代理 changeOrigin 把 Host 改成 localhost:3001，Origin 仍是 5173
+      const devOk = await rawLogin({ Host: 'localhost:3001', Origin: 'http://localhost:5173' });
+      expect(devOk.status).toBe(401);
+      expect(devOk.json.code).toBe('INVALID_CREDENTIALS');
+
+      const devOkIp = await rawLogin({ Host: '127.0.0.1:3001', Origin: 'http://127.0.0.1:5173' });
+      expect(devOkIp.status).toBe(401);
+      expect(devOkIp.json.code).toBe('INVALID_CREDENTIALS');
+
+      const devOkV6 = await rawLogin({ Host: '[::1]:3001', Origin: 'http://localhost:5173' });
+      expect(devOkV6.status).toBe(401);
+      expect(devOkV6.json.code).toBe('INVALID_CREDENTIALS');
+
+      // Host 是公网地址时，别的站点来源仍然 403
+      const publicHostOtherSite = await rawLogin({ Host: 'app.example.com', Origin: 'https://evil.example' });
+      expect(publicHostOtherSite.status).toBe(403);
+      expect(publicHostOtherSite.json.code).toBe('CSRF_ORIGIN_MISMATCH');
+
+      // 开发来源名单只在 Host 为回环地址时放行
+      const publicHostDevOrigin = await rawLogin({ Host: 'app.example.com', Origin: 'http://localhost:5173' });
+      expect(publicHostDevOrigin.status).toBe(403);
+      expect(publicHostDevOrigin.json.code).toBe('CSRF_ORIGIN_MISMATCH');
+
+      // production：同一对请求头仍然 403
+      process.env.NODE_ENV = 'production';
+      const prod = await rawLogin({ Host: 'localhost:3001', Origin: 'http://localhost:5173' });
+      expect(prod.status).toBe(403);
+      expect(prod.json.code).toBe('CSRF_ORIGIN_MISMATCH');
+
+      const prodEvil = await rawLogin({ Host: 'localhost:3001', Origin: 'https://evil.example' });
+      expect(prodEvil.status).toBe(403);
+      expect(prodEvil.json.code).toBe('CSRF_ORIGIN_MISMATCH');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+  });
+
   it('登出吊销：登出后旧 Cookie 401；同账号再次登录使此前所有设备 Cookie 失效；改密失败限流', async () => {
     const loginA = await login('sec-logout', '123456');
     expect(loginA.status).toBe(200);
@@ -325,44 +411,61 @@ describe('上线安全包（访问控制 / 稳定性 / 工程基线）', () => {
     expect(locked.json.code).toBe('ACCOUNT_LOCKED');
   });
 
-  it('模型配置：保存与探查都拒绝回环、内网和云元数据地址', async () => {
-    const forbidden = [
-      'http://127.0.0.1:3001/v1',
-      'http://localhost:3001/v1',
+  it('模型配置：内网与云元数据地址在任何环境都拒绝；回环地址在 production 拒绝', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const alwaysForbidden = [
       'http://10.0.0.5/v1',
       'http://172.16.0.1/v1',
       'http://192.168.1.10/v1',
       'http://169.254.169.254/latest/meta-data',
-      'http://[::1]:3001/v1',
       'http://[fc00::1]/v1',
       'http://[fe80::1]/v1',
-      'http://[::ffff:127.0.0.1]/v1'
+      'http://[::ffff:127.0.0.1]/v1',
+      'http://metadata.google.internal/v1'
     ];
+    const loopbackForbidden = ['http://127.0.0.1:3001/v1', 'http://localhost:3001/v1', 'http://[::1]:3001/v1'];
     const fetchSpy = vi.fn(async () => {
       throw new Error('SHOULD_NOT_CALL_FETCH');
     });
     vi.stubGlobal('fetch', fetchSpy);
 
-    for (const baseUrlValue of forbidden) {
-      const saved = await api('/api/admin/model-config', {
-        method: 'PUT',
-        cookie: adminCookie,
-        body: { baseUrl: baseUrlValue }
-      });
-      expect(saved.status, baseUrlValue).toBe(400);
-      expect(saved.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
-    }
+    try {
+      for (const baseUrlValue of alwaysForbidden) {
+        const saved = await api('/api/admin/model-config', {
+          method: 'PUT',
+          cookie: adminCookie,
+          body: { baseUrl: baseUrlValue }
+        });
+        expect(saved.status, baseUrlValue).toBe(400);
+        expect(saved.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
+      }
 
-    for (const baseUrlValue of ['http://127.0.0.1:3001/v1', 'http://169.254.169.254/v1', 'http://[::1]/v1']) {
-      const probe = await api('/api/admin/model-config/probe', {
-        method: 'POST',
-        cookie: adminCookie,
-        body: { draft: { baseUrl: baseUrlValue, model: 'deepseek-chat' } }
-      });
-      expect(probe.status, baseUrlValue).toBe(400);
-      expect(probe.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
+      // production：回环地址与内网、元数据一样一律拒绝
+      process.env.NODE_ENV = 'production';
+      for (const baseUrlValue of loopbackForbidden) {
+        const saved = await api('/api/admin/model-config', {
+          method: 'PUT',
+          cookie: adminCookie,
+          body: { baseUrl: baseUrlValue }
+        });
+        expect(saved.status, baseUrlValue).toBe(400);
+        expect(saved.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
+      }
+
+      for (const baseUrlValue of ['http://127.0.0.1:3001/v1', 'http://169.254.169.254/v1', 'http://[::1]/v1']) {
+        const probe = await api('/api/admin/model-config/probe', {
+          method: 'POST',
+          cookie: adminCookie,
+          body: { draft: { baseUrl: baseUrlValue, model: 'deepseek-chat' } }
+        });
+        expect(probe.status, baseUrlValue).toBe(400);
+        expect(probe.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
+      }
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      vi.unstubAllGlobals();
     }
-    expect(fetchSpy).not.toHaveBeenCalled();
 
     // 正常公网地址仍允许保存
     const ok = await api('/api/admin/model-config', {
@@ -372,6 +475,99 @@ describe('上线安全包（访问控制 / 稳定性 / 工程基线）', () => {
     });
     expect(ok.status).toBe(200);
     expect(ok.json.config.baseUrl).toBe('https://api.new-provider.example/v1');
+  });
+
+  it('模型配置：非 production 允许 http 回环地址（本机模型），内网与元数据仍拒；production 仍拒回环', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = 'development';
+
+      // 保存：本机 Ollama / LM Studio / 转发服务可以配置
+      for (const baseUrlValue of ['http://127.0.0.1:11434/v1', 'http://localhost:1234/v1', 'http://[::1]:1234/v1']) {
+        const saved = await api('/api/admin/model-config', {
+          method: 'PUT',
+          cookie: adminCookie,
+          body: { baseUrl: baseUrlValue }
+        });
+        expect(saved.status, baseUrlValue).toBe(200);
+        expect(saved.json.config.baseUrl, baseUrlValue).toBe(baseUrlValue);
+      }
+
+      // 探查走同一个判断：不再被 400 拦下，真实发起探测请求
+      const probeFetch = vi.fn(async (_input: unknown, _init?: unknown) => completionPayload('1'));
+      vi.stubGlobal('fetch', probeFetch);
+      const probe = await api('/api/admin/model-config/probe', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { draft: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'deepseek-chat' } }
+      });
+      expect(probe.status).toBe(200);
+      expect(probe.json.probe.ok).toBe(true);
+      expect(probeFetch).toHaveBeenCalled();
+      expect(String(probeFetch.mock.calls[0][0])).toBe('http://127.0.0.1:11434/v1/chat/completions');
+      vi.unstubAllGlobals();
+
+      // 内网网段与云元数据地址在任何环境都继续拒绝（保存与探查同一判断）
+      const neverFetch = vi.fn(async () => {
+        throw new Error('SHOULD_NOT_CALL_FETCH');
+      });
+      vi.stubGlobal('fetch', neverFetch);
+      for (const baseUrlValue of ['http://192.168.1.10:8080/v1', 'http://169.254.169.254']) {
+        const saved = await api('/api/admin/model-config', {
+          method: 'PUT',
+          cookie: adminCookie,
+          body: { baseUrl: baseUrlValue }
+        });
+        expect(saved.status, baseUrlValue).toBe(400);
+        expect(saved.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
+
+        const probeRejected = await api('/api/admin/model-config/probe', {
+          method: 'POST',
+          cookie: adminCookie,
+          body: { draft: { baseUrl: baseUrlValue, model: 'deepseek-chat' } }
+        });
+        expect(probeRejected.status, baseUrlValue).toBe(400);
+        expect(probeRejected.json.code, baseUrlValue).toBe('BASE_URL_FORBIDDEN');
+      }
+      expect(neverFetch).not.toHaveBeenCalled();
+      vi.unstubAllGlobals();
+
+      // 只放行 http 回环：https 回环仍拒绝
+      const httpsLoopback = await api('/api/admin/model-config', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { baseUrl: 'https://127.0.0.1:11434/v1' }
+      });
+      expect(httpsLoopback.status).toBe(400);
+      expect(httpsLoopback.json.code).toBe('BASE_URL_FORBIDDEN');
+
+      // production：回环地址仍然被拒
+      process.env.NODE_ENV = 'production';
+      const prodSave = await api('/api/admin/model-config', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { baseUrl: 'http://127.0.0.1:11434/v1' }
+      });
+      expect(prodSave.status).toBe(400);
+      expect(prodSave.json.code).toBe('BASE_URL_FORBIDDEN');
+
+      const prodProbe = await api('/api/admin/model-config/probe', {
+        method: 'POST',
+        cookie: adminCookie,
+        body: { draft: { baseUrl: 'http://127.0.0.1:11434/v1', model: 'deepseek-chat' } }
+      });
+      expect(prodProbe.status).toBe(400);
+      expect(prodProbe.json.code).toBe('BASE_URL_FORBIDDEN');
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+      vi.unstubAllGlobals();
+      // 复位为公网地址，避免影响后续用例的模型调用
+      await api('/api/admin/model-config', {
+        method: 'PUT',
+        cookie: adminCookie,
+        body: { baseUrl: 'https://api.new-provider.example/v1' }
+      });
+    }
   });
 
   it('模型配置：旧 SHA-256 密文加载后自动用 HKDF 新密钥迁移重新加密并写审计', async () => {

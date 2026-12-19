@@ -118,6 +118,33 @@ export { mapAgentError } from './errorMap';
 
 const CSRF_SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
+/**
+ * 本地开发前端（Vite）来源名单：cors 跨域放行与 CSRF 来源校验共用同一份常量，
+ * 避免“跨域放行了 5173、来源校验却按 Host 拦掉 5173”的自相矛盾。
+ */
+export const DEV_ALLOWED_ORIGINS: readonly string[] = ['http://localhost:5173', 'http://127.0.0.1:5173'];
+
+const DEV_ALLOWED_ORIGIN_SET = new Set(DEV_ALLOWED_ORIGINS.map((origin) => origin.toLowerCase()));
+
+/** 仅这三种回环主机名视为“本机 Host”，与开发来源名单配对放行。 */
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1']);
+
+function isLoopbackHostHeader(rawHost: string | undefined): boolean {
+  if (!rawHost) return false;
+  const host = rawHost.trim().toLowerCase();
+  if (!host) return false;
+  let hostname = host;
+  if (host.startsWith('[')) {
+    const end = host.indexOf(']');
+    if (end < 0) return false;
+    hostname = host.slice(1, end);
+  } else {
+    const colon = host.indexOf(':');
+    if (colon >= 0) hostname = host.slice(0, colon);
+  }
+  return LOOPBACK_HOSTNAMES.has(hostname);
+}
+
 function normalizedHost(rawHost: string, protocol: string): string {
   const host = rawHost.trim().toLowerCase();
   if (!host) return '';
@@ -128,13 +155,56 @@ function normalizedHost(rawHost: string, protocol: string): string {
   }
 }
 
+export type OriginCheckVerdict = 'ok' | 'invalid' | 'mismatch';
+
+export interface OriginCheckInput {
+  origin: string;
+  host?: string;
+  forwardedHost?: string;
+}
+
+/**
+ * 纯函数：判断请求 Origin 是否通过来源校验（env 可注入，便于测试与不同部署形态复用）。
+ * - Origin 无法解析或协议不是 http/https → invalid；
+ * - Origin 主机与 Host 一致（TRUST_PROXY=1 时额外接受 X-Forwarded-Host）→ ok；
+ * - 非 production 且 Origin 命中开发名单、Host 为回环地址（localhost / 127.0.0.1 / [::1]）→ ok
+ *   （Vite 代理 changeOrigin 会把 Host 改写成后端端口，Origin 仍是 5173）；
+ * - 其余 → mismatch。production 下不启用开发名单，行为与修复前完全一致。
+ */
+export function checkRequestOrigin(input: OriginCheckInput, env: NodeJS.ProcessEnv = process.env): OriginCheckVerdict {
+  let originUrl: URL;
+  try {
+    originUrl = new URL(input.origin);
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return 'invalid';
+  } catch {
+    return 'invalid';
+  }
+
+  const allowedHosts = new Set<string>();
+  if (input.host) allowedHosts.add(normalizedHost(input.host, originUrl.protocol));
+  if (env.TRUST_PROXY === '1' && input.forwardedHost) {
+    allowedHosts.add(normalizedHost(input.forwardedHost, originUrl.protocol));
+  }
+  if (allowedHosts.has(originUrl.host.toLowerCase())) return 'ok';
+
+  if (
+    env.NODE_ENV !== 'production' &&
+    DEV_ALLOWED_ORIGIN_SET.has(originUrl.origin.toLowerCase()) &&
+    isLoopbackHostHeader(input.host)
+  ) {
+    return 'ok';
+  }
+  return 'mismatch';
+}
+
 /**
  * CSRF 来源校验：对 POST/PUT/PATCH/DELETE 检查 Origin 与 Sec-Fetch-Site。
  * - Origin 存在且与当前主机不一致 → 403；
  * - Sec-Fetch-Site 为 cross-site → 403；
  * - 两者都不存在（命令行/测试）→ 放行。
+ * env 可注入；不传时每次请求实时读取 process.env。
  */
-export function createCsrfMiddleware() {
+export function createCsrfMiddleware(env?: NodeJS.ProcessEnv) {
   return (req: Request, res: Response, next: NextFunction): void => {
     if (CSRF_SAFE_METHODS.has(req.method.toUpperCase())) {
       next();
@@ -147,22 +217,16 @@ export function createCsrfMiddleware() {
     }
     const origin = req.headers.origin;
     if (origin !== undefined) {
-      let originUrl: URL;
-      try {
-        originUrl = new URL(String(origin));
-        if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') throw new Error('BAD_PROTOCOL');
-      } catch {
-        res.status(403).json({ ok: false, code: 'CSRF_ORIGIN_MISMATCH', message: '请求来源校验未通过。' });
-        return;
-      }
-      const allowedHosts = new Set<string>();
-      const host = req.headers.host;
-      if (host) allowedHosts.add(normalizedHost(String(host), originUrl.protocol));
-      if (process.env.TRUST_PROXY === '1') {
-        const forwarded = String(req.headers['x-forwarded-host'] ?? '').split(',')[0] ?? '';
-        if (forwarded.trim()) allowedHosts.add(normalizedHost(forwarded, originUrl.protocol));
-      }
-      if (!allowedHosts.has(originUrl.host.toLowerCase())) {
+      const forwardedRaw = req.headers['x-forwarded-host'];
+      const verdict = checkRequestOrigin(
+        {
+          origin: String(origin),
+          host: req.headers.host ? String(req.headers.host) : undefined,
+          forwardedHost: forwardedRaw ? String(forwardedRaw).split(',')[0] : undefined
+        },
+        env ?? process.env
+      );
+      if (verdict !== 'ok') {
         res.status(403).json({ ok: false, code: 'CSRF_ORIGIN_MISMATCH', message: '请求来源校验未通过。' });
         return;
       }
@@ -187,11 +251,11 @@ export function createApp(): express.Express {
   app.use(createSecurityHeadersMiddleware());
   app.use(createCompressionMiddleware());
 
-  // 生产环境同源部署不挂跨域；仅本地开发（Vite 5173）放行指定来源。
+  // 生产环境同源部署不挂跨域；仅本地开发（Vite 5173）放行指定来源（与 CSRF 来源校验共用 DEV_ALLOWED_ORIGINS）。
   if (process.env.NODE_ENV !== 'production') {
     app.use(
       cors({
-        origin: ['http://localhost:5173', 'http://127.0.0.1:5173'],
+        origin: [...DEV_ALLOWED_ORIGINS],
         credentials: true
       })
     );
