@@ -1,4 +1,5 @@
 import { enforceObservationEthics } from '../../../shared/ethics/guardrail';
+import { evidenceSearchFromKbTool } from '../../../shared/evidence';
 import { hasSubstantiveObservationContent } from '../../../shared/agent/inputGuards';
 import { runAgentModule } from '../../../shared/agent/orchestrator';
 import type { AgeGroup, ObservationInput, PlayZone } from '../../../shared/types';
@@ -61,6 +62,7 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
       { module: 'observation-tracker', input },
       {
         llmConfig: ctx.llmConfig,
+        evidenceSearch: evidenceSearchFromKbTool(ctx.kbSearch),
         signal: ctx.signal,
         onStageEvent: ctx.onStageEvent,
         onModelCall: ctx.onModelCall
@@ -86,7 +88,10 @@ export const analyzeObservation: AssistantTool = async (args, ctx) => {
         playZone: artifact.playZone,
         title: `${artifact.childAlias} · ${artifact.playZone}`,
         supportTier: artifact.supportTier,
-        summary: artifact.stateAndStageSummary
+        summary: artifact.stateAndStageSummary,
+        evidenceStatus: artifact.evidenceStatus,
+        knowledgeBaseVersion: artifact.knowledgeBaseVersion,
+        evidenceCount: artifact.evidence?.length ?? 0
       }
     };
   } catch (error) {

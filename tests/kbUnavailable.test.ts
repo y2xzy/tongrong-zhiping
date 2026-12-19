@@ -67,7 +67,13 @@ describe('知识库未加载：服务不崩，/api/kb/* 返回 503 kb_not_ready'
   it('服务本身正常启动（health / auth 可用）', async () => {
     const health = await api('/api/health');
     expect(health.status).toBe(200);
-    expect(health.json).toEqual({ ok: true, service: 'tongrong-zhiping' });
+    expect(health.json).toEqual({
+      ok: true,
+      service: 'tongrong-zhiping',
+      mode: 'single_instance',
+      status: 'ready',
+      ready: true
+    });
     const me = await api('/api/auth/me', { cookie: adminCookie });
     expect(me.status).toBe(200);
   });

@@ -73,6 +73,16 @@ export interface KnowledgeEntry {
   keywords: string[];
   content: string;
   score?: number;
+  /**
+   * 兼容旧画布/档案渲染的衍生字段（由统一依据链 bundleToKnowledgeEntries 从 EvidenceRef 转换而来）。
+   * 新代码请优先读取 EvidenceRef 的 documentId/chunkId/knowledgeBaseVersion/retrievedAt。
+   */
+  docId?: string;
+  chunkId?: string;
+  knowledgeBaseVersion?: string;
+  matchedSnippet?: string;
+  retrievedAt?: string;
+  origin?: EvidenceOrigin;
 }
 
 export interface EthicsLogItem {
@@ -113,7 +123,21 @@ export interface LessonOptimizedSection {
   emergencyTip: string;
 }
 
-export interface LessonOutput {
+/** 统一依据链附加字段：所有业务入口的输出都携带同一套依据协议 */
+export interface EvidenceAttachment {
+  /** 每条专业依据的统一结构（无依据时为空数组） */
+  evidence?: EvidenceRef[];
+  /** ok = 有依据；noEvidence = 知识库无依据；unavailable = 知识库暂不可用 */
+  evidenceStatus?: EvidenceStatus;
+  /** 本次依据对应的知识库版本（删除/撤回/新增后会变化） */
+  knowledgeBaseVersion?: string;
+  /** 依据检索时间（ISO 8601） */
+  evidenceRetrievedAt?: string;
+  /** 是否无依据（true 时严禁编造来源或以本地旧判据凑依据） */
+  evidenceNoEvidence?: boolean;
+}
+
+export interface LessonOutput extends EvidenceAttachment {
   module: 'lesson-optimizer';
   needsMoreInfo?: {
     prompt: string;
@@ -164,7 +188,7 @@ export interface ObservationIEPPlan {
   dailyCare: string;
 }
 
-export interface ObservationOutput {
+export interface ObservationOutput extends EvidenceAttachment {
   module: 'observation-tracker';
   needsMoreInfo?: {
     prompt: string;
@@ -300,7 +324,7 @@ export interface Toy3DInput {
   preferredMoldId?: MoldId;
 }
 
-export interface Toy3DOutput {
+export interface Toy3DOutput extends EvidenceAttachment {
   module: 'toy-3d-studio';
   moldId: MoldId;
   toyName: string;
@@ -432,6 +456,8 @@ export interface ChatSession {
   updatedAt: number;
   messages: ChatMessage[];
   activeArtifact?: CanvasArtifact;
+  /** D5：会话中已识别的孩子化名（如“入园问好：陈晨”），后续追问继续沿用 */
+  childAlias?: string;
   /** 本会话的班型确认状态（小班/中班/大班/其他班/没有），按会话隔离 */
   classContext?: import('./classContext').ClassContext;
   /** 等待教师回答班型期间暂存的原任务 */
@@ -461,6 +487,11 @@ export interface ChatTurnResponse {
   suggestedTitle?: string;
   suggestedCategory?: SessionCategory;
   structuredBlocks?: StructuredSupportBlocks;
+  /** 普通聊天/追问入口同样返回统一依据链（无依据时为空数组 + evidenceStatus='noEvidence'） */
+  evidence?: EvidenceRef[];
+  evidenceStatus?: EvidenceStatus;
+  knowledgeBaseVersion?: string;
+  evidenceRetrievedAt?: string;
 }
 
 // ============================================================================
@@ -472,6 +503,54 @@ export interface ChatTurnResponse {
 
 /** 内置清洗数据的五类 + 开发者维护的园本补充库 'custom' */
 export type KnowledgeCategory = 'policy' | 'observation' | 'curriculum' | 'theory' | 'case' | 'custom';
+
+/** 依据来源：内置库为系统可信依据；custom/approved/personal 均属上传资料，只能作为只读参考 */
+export type EvidenceOrigin = 'builtin' | 'custom' | 'approved' | 'personal';
+
+export type EvidenceStatus = 'ok' | 'noEvidence' | 'unavailable';
+
+export type EvidenceNoEvidenceReason =
+  | 'domain_gate'
+  | 'no_match'
+  | 'low_match'
+  | 'empty_query'
+  | 'sensitive_filtered'
+  | 'kb_unavailable'
+  | 'kb_not_ready'
+  | 'kb_error'
+  | 'no_search_provider';
+
+/**
+ * 统一专业依据引用（P1-3 EvidenceRef）。
+ * 每条依据至少关联：knowledgeBaseVersion / documentId / category / sourceTitle /
+ * matchedSnippet / confidence / retrievedAt；documentId 即知识库条目所属文档（docId）。
+ */
+export interface EvidenceRef {
+  /** 知识库版本：内置库版本 + 当前生效条目指纹（删除/撤回/新增后会变化） */
+  knowledgeBaseVersion: string;
+  /** 文档编号（docId）：删除/撤回按文档整篇生效 */
+  documentId: string;
+  /** 切片条目编号（chunk id） */
+  chunkId: string;
+  category: KnowledgeCategory;
+  /** 原始资料标题（文档名） */
+  sourceTitle: string;
+  /** 条目标题 */
+  title: string;
+  /** 发布/来源机构或说明 */
+  source: string;
+  /** 命中片段：从条目正文中截取的原文片段，不编造 */
+  matchedSnippet: string;
+  /** 检索置信度（high / low；无依据时为 none，不在 refs 中出现） */
+  confidence: Exclude<KbConfidence, 'none'>;
+  /** 检索时间（ISO 8601） */
+  retrievedAt: string;
+  origin: EvidenceOrigin;
+  score: number;
+  matchedTerms: string[];
+  year: number | null;
+  docNumber: string | null;
+}
 
 export interface KnowledgeChunk {
   id: string;
@@ -493,11 +572,16 @@ export interface KnowledgeChunk {
   mergedFrom?: string[];
   /** 开发者后台确认入库 / 教师个人库条目的入库时间 */
   createdAt?: string;
+  /** 撤回标记：撤回后的条目/文档不再进入检索，也不能继续引用 */
+  withdrawn?: boolean;
+  withdrawnAt?: string;
+  withdrawReason?: string;
 }
 
 /** POST /api/kb/search 的命中条目（KnowledgeHit 接口契约） */
 export interface KnowledgeHit {
   id: string;
+  chunkId: string;
   docId: string;
   docTitle: string;
   source: string;
@@ -511,6 +595,12 @@ export interface KnowledgeHit {
   sensitive: boolean;
   year: number | null;
   docNumber: string | null;
+  /** 统一依据链字段（旧调用方可不读，新调用方与 /api/kb/search 响应可直接溯源） */
+  knowledgeBaseVersion: string;
+  matchedSnippet: string;
+  confidence: Exclude<KbConfidence, 'none'>;
+  retrievedAt: string;
+  origin: EvidenceOrigin;
 }
 
 export interface KbSearchRequest {
@@ -534,6 +624,38 @@ export interface KbSearchResponse {
   rewrittenTerms?: string[];
   /** 本次检索耗时（ms，不含 LLM 改写等待） */
   took: number;
+  /** 统一依据链：本次检索对应的知识库版本 */
+  knowledgeBaseVersion?: string;
+  /** 统一依据链：检索时间（ISO 8601） */
+  retrievedAt?: string;
+  /** 统一依据链：结构化依据（noEvidence 时为空数组） */
+  evidence?: EvidenceRef[];
+  /** 无依据原因（noEvidence=true 时给出） */
+  noEvidenceReason?: EvidenceNoEvidenceReason;
+}
+
+/** 统一依据链检索函数签名：所有业务入口（聊天/观察/教案/玩教具/助手工具）共用 */
+export type EvidenceSearchInput = {
+  query: string;
+  topK?: number;
+  categories?: KnowledgeCategory[];
+  ageGroup?: AgeGroup;
+  domains?: DomainKey[];
+};
+
+export type EvidenceSearchFn = (input: EvidenceSearchInput) => Promise<EvidenceBundle>;
+
+export interface EvidenceBundle {
+  status: EvidenceStatus;
+  /** 与 status !== 'ok' 等价，单独列出便于调用方直接判断 */
+  noEvidence: boolean;
+  knowledgeBaseVersion: string;
+  confidence: KbConfidence;
+  retrievedAt: string;
+  query: string;
+  refs: EvidenceRef[];
+  /** 无依据/不可用原因 */
+  reason?: EvidenceNoEvidenceReason;
 }
 
 export interface KbStats {
@@ -545,4 +667,6 @@ export interface KbStats {
   terms: number;
   memoryMB: number;
   loadedAt: string;
+  /** 当前知识库版本（内置库版本 + 生效条目指纹） */
+  kbVersion?: string;
 }

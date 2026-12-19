@@ -34,6 +34,7 @@ import {
 import { getUsedToday } from './usageStore';
 import { requireAuth, requireDeveloper, getAuthUser } from './middleware';
 import { getUsersDir } from './paths';
+import { purgeAccountData } from '../privacy/deletion';
 
 const TEN_MIN_MS = 10 * 60_000;
 const MAX_USER_FAILS = 5;
@@ -226,6 +227,50 @@ export function createAuthRouter(): Router {
     res.json({ ok: true });
   });
 
+  /* ------------------- P0-3 账号级删除（教师/开发者本人，需显式确认） ------------------- */
+  router.delete('/account', requireAuth, async (req: Request, res: Response) => {
+    const auth = getAuthUser(req);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const confirmText = typeof body.confirm === 'string' ? body.confirm.trim() : '';
+    const confirmUsername =
+      typeof body.confirmUsername === 'string' ? body.confirmUsername.trim().toLowerCase() : '';
+
+    const outcome = await withUserStoreLock(() => {
+      const users = readUsersSync();
+      const idx = users.findIndex((u) => u.id === auth.id);
+      if (idx < 0) return { ok: false as const, error: 'NOT_FOUND' as const };
+      const target = users[idx];
+      if (confirmText !== 'DELETE' && confirmUsername !== target.username.toLowerCase()) {
+        return { ok: false as const, error: 'CONFIRM_REQUIRED' as const };
+      }
+      if (isActiveDeveloper(target) && countOtherActiveDevelopers(users, target.id) === 0) {
+        return { ok: false as const, error: 'LAST_DEVELOPER' as const };
+      }
+      users.splice(idx, 1);
+      writeUsersSync(users);
+      return { ok: true as const, username: target.username };
+    });
+
+    if (!outcome.ok) {
+      res.status(outcome.error === 'CONFIRM_REQUIRED' ? 400 : 409).json({
+        ok: false,
+        code: outcome.error,
+        message:
+          outcome.error === 'CONFIRM_REQUIRED'
+            ? '删除账号前请输入确认口令 DELETE 或确认自己的账号名。'
+            : outcome.error === 'LAST_DEVELOPER'
+              ? '不能删除最后一个可用的开发者账号。'
+              : '找不到这个账号。'
+      });
+      return;
+    }
+
+    await purgeAccountData(auth.id, { id: auth.id, username: auth.username }, 'self_deleted');
+    userFails.delete(outcome.username);
+    res.setHeader('Set-Cookie', clearSessionCookie(req));
+    res.json({ ok: true, mode: 'hard', deleted: true });
+  });
+
   /* ---------------------------- 开发者后台 ---------------------------- */
 
   router.get('/admin/users', requireAuth, requireDeveloper, (_req: Request, res: Response) => {
@@ -380,6 +425,9 @@ export function createAuthRouter(): Router {
     if (!outcome.ok) return sendAdminError(res, outcome.error);
     if (outcome.mode === 'hard') {
       fs.rmSync(path.join(getUsersDir(), outcome.userId), { recursive: true, force: true });
+      // 账号级彻底删除：清理工作区、任务、导出、个人知识库与相关索引（软删除保留数据，硬删除彻底清理）
+      const actor = getAuthUser(req);
+      await purgeAccountData(outcome.userId, { id: actor.id, username: actor.username }, 'admin_hard_delete');
       res.json({ ok: true, mode: 'hard' });
       return;
     }

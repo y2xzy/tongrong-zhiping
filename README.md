@@ -77,9 +77,34 @@ npm run dev
 - **来源优先级**：后台加密密钥 > 服务端环境变量 `DEEPSEEK_API_KEY` > 未配置；未保存后台密钥时才使用环境变量。
 - **系统提示词**：由服务端统一维护，开发者可在后台编辑；`/api/chat`、`/api/run-module` 一律读取服务端生效版本。
 
+## P0-1 长任务持久化与单实例边界
+
+- **当前已支持（仅单实例）**：助手多步任务状态与 SSE 事件日志持久化在本地 JSON 文件（`server/data/runs/<userId>/<runId>.json`）；客户端刷新/SSE 断线不会取消服务端任务，可通过事件 seq 游标续传；服务启动时扫描并恢复未完成/被中断的任务；`needs_input` 等待超过 10 分钟转 `paused` 并支持 `resume` 续跑；已完成步骤及写入/导出副作用不重复执行。
+- **启动状态**：服务启动时先进入 `starting`，启动恢复完成后才置为 `ready`；`GET /api/ready` 在未就绪时返回 503（`SERVICE_STARTING` / `STARTUP_RECOVERY_FAILED`），`GET /api/health` 始终保留用于存活检查。恢复未完成前助手接口返回 503，不会把未知状态误判为“任务不存在”。
+- **仅支持单实例**：当前 JSON 文件存储、进程内 `locks Map` 与 `lease` 字段**不是完整的多实例锁**，只能保证单个 Node 进程内的任务串行与启动恢复安全跳过仍存活实例的未过期租约。多实例共享锁、数据库事务、跨进程限流仍属于 **P0-2**，尚未实现。
+- **未完成事项**：敏感数据备份/恢复演练、多实例强互斥、Agent 局部重规划、真实模型与 OCR 实测、实体 3D 打印仍待后续阶段。
+
+## P0-2 单实例强制与数据库迁移边界（当前方案 B）
+
+- **当前版本只能以单实例运行**：禁止同时启动多个 Node.js 进程、多个容器或多个负载均衡副本指向同一份 `server/data`。当前 JSON 文件存储、进程内 `locks Map` 与 `lease` 字段**不是跨实例锁**，不能保证多实例同时读写的一致性。
+- **启动守卫**：服务启动前检测多实例配置（`TRZP_MULTI_INSTANCE`、`TRZP_INSTANCE_COUNT>1`、`WEB_CONCURRENCY>1`、`PM2_INSTANCES>1`、`NODE_APP_INSTANCE>0`、`cluster.isWorker`）并在数据目录独占创建 `instance.lock`；检测到另一个存活实例时直接拒绝启动（`SINGLE_INSTANCE_ALREADY_RUNNING`），不监听端口、不执行恢复、不修改数据。
+- **健康与日志**：`/api/health`、`/api/ready` 与启动日志明确返回/输出 `mode: single_instance`；进程异常退出留下的过期实例锁会在下次启动时按 PID 存活检测安全回收。
+- **不支持的跨实例能力**：跨实例 SSE 实时订阅、共享限流、数据库事务与多实例共享锁**未实现**，保留为后续 P0-2 数据库迁移任务（详见 `docs/P0-2-存储方案与单实例边界.md`）；不要用内存 Map 或 `lease` 字段冒充跨实例锁。
+- **备份与回滚**：单实例停机后备份整个数据目录（排除 `instance.lock` 与 `*.tmp`），恢复时目标目录必须为空并保留旧目录为回滚副本；`server/storage/backup.ts` 提供 `createDataBackup` / `restoreDataBackup` 与清单校验。
+
+## P0-3 儿童敏感数据、导出与删除保护
+
+- **敏感等级与保留期**：会话/班级名/孩子化名/观察记录/成长档案/长期记忆/反馈/图片/语音/导出文件均在 `shared/privacy/dataPolicy.ts` 分级（敏感、高度敏感），可通过 `GET /api/privacy/policy` 查询。导出文件服务端保留 **7 天**并自动清理（服务启动与下载前清理）；图片随会话保存；服务端当前不保存语音；其余类型保留期为建议值，由教师/管理员主动删除。
+- **归属过滤与越权审计**：所有读取按当前登录账号过滤，不信任客户端传入的 `userId/accountId/ownerUserId/ownerId`；工作区/记忆/反馈请求夹带他人归属字段返回 `403 FORBIDDEN_OWNER` 并写 `authz_denied` 审计（只记字段名/路径，不记正文）。
+- **删除接口**：`DELETE /api/workspace/sessions/:id`、`DELETE /api/workspace/children/:alias`、`DELETE /api/workspace/classes/:classKey`、`DELETE /api/memory/:id`、`DELETE /api/memory`、`DELETE /api/account`（需显式确认），以及开发者硬删除教师账号；删除后写入墓碑，旧缓存 PUT/导入、记忆召回、搜索与导出下载均不会复活已删数据。
+- **导出确认与审计**：助手导出确认卡展示内容范围、敏感字段、保存位置、保存期限与确认结果；确认后才生成；生成/确认/下载写 `audit/privacy-audit.jsonl`（不含正文/密钥），他人下载只返回 404 并记 `authz_denied`。
+- **日志与反馈脱敏**：反馈只保存脱敏后的短摘要/评论，教师显示名脱敏，Cookie/API Key/手机号等不落盘、不回传；初始管理员未配置 `ADMIN_INIT_PASSWORD` 时不再打印明文密码。
+- **备份恢复与删除说明**：详见 `docs/P0-3-数据安全导出与删除说明.md`；备份必须停机并在数据目录外创建，恢复目标目录必须为空；删除前的旧备份恢复会带回已删数据，需按说明销毁旧备份。生产数据删除仍需项目方在真实数据目录执行，不将测试删除视为生产删除已完成。
+- **边界**：当前 JSON 存储仅支持单实例，进程内锁/`lease` 不是多实例锁；本地浏览器导出（非助手 exportDoc）尚未接入统一确认与审计；未改 Agent 规划逻辑。
+
 ## 当前验收边界
 
-- `npm run typecheck`、`npm test` 和 `npm run build` 已通过当前阶段验收。复核基线为 33 个测试文件、289 个用例全部通过。
+- `npm run typecheck`、`npm test` 和 `npm run build` 已通过当前阶段验收（当前 43 个测试文件、382 个用例全部通过；包含 P0/P1 专项测试与 D1–D5、D7 修复测试；真实浏览器复验记录见 `验收记录\18-真实浏览器D1-D5复验\验收报告.md`）。
 - 50 条知识库抽查清单和项目方确认模板已经生成，但逐条项目方确认尚未填写。未确认内容不会进入生产索引。
 - 真实视觉模型 OCR、390×844 / 1280×800 / 1440×900 三种视口的全流程复核，以及实体 3D 打印和切片打样仍需单独实测。
 - 项目当前以本地服务为主。生产部署需要配置服务端环境变量、HTTPS 和账号数据备份策略。

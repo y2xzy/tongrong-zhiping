@@ -1,3 +1,4 @@
+import { evidenceSearchFromKbTool } from '../../../shared/evidence';
 import { enforceLessonEthics } from '../../../shared/ethics/guardrail';
 import { hasSubstantiveLessonContent } from '../../../shared/agent/inputGuards';
 import { runAgentModule } from '../../../shared/agent/orchestrator';
@@ -47,6 +48,7 @@ export const optimizeLesson: AssistantTool = async (args, ctx) => {
       { module: 'lesson-optimizer', input },
       {
         llmConfig: ctx.llmConfig,
+        evidenceSearch: evidenceSearchFromKbTool(ctx.kbSearch),
         signal: ctx.signal,
         onStageEvent: ctx.onStageEvent,
         onModelCall: ctx.onModelCall
@@ -68,7 +70,10 @@ export const optimizeLesson: AssistantTool = async (args, ctx) => {
       data: {
         title: artifact.lessonTitle,
         ageGroup,
-        summary: artifact.structuredSummary?.behavior ?? ''
+        summary: artifact.structuredSummary?.behavior ?? '',
+        evidenceStatus: artifact.evidenceStatus,
+        knowledgeBaseVersion: artifact.knowledgeBaseVersion,
+        evidenceCount: artifact.evidence?.length ?? 0
       }
     };
   } catch (error) {

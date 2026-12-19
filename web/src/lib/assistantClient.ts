@@ -133,19 +133,82 @@ export async function planAssistantTurn(input: PlanTurnInput): Promise<PlanTurnR
   throw new Error('云端工作台没有返回可用结果，请点「重试一次」。');
 }
 
-/** 发起执行并读取 SSE（plan / step / stage / summary / error 五种事件）。 */
+const SSE_EVENT_NAMES = new Set(['plan', 'step', 'stage', 'summary', 'error']);
+
+/**
+ * 读取服务端 SSE 流：
+ * - 解析 id 行与 data.seq（游标），跳过 seq <= initialCursor 的重复事件；
+ * - 回调的 event 上附带 seq，供上层记录断线重连游标。
+ */
+async function consumeAssistantSse(
+  resp: Response,
+  onEvent: (event: AssistantRunEvent) => void,
+  initialCursor = 0
+): Promise<number> {
+  if (!resp.body) {
+    throw new AssistantApiError('服务端没有返回可读取的数据流，请稍后再试。', 500, 'NO_STREAM');
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let lastSeq = initialCursor;
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split('\n\n');
+    buffer = blocks.pop() ?? '';
+    for (const block of blocks) {
+      let eventName = '';
+      let dataLine = '';
+      let idLine = '';
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) eventName = line.slice(6).trim();
+        if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+        if (line.startsWith('id:')) idLine = line.slice(3).trim();
+      }
+      if (!eventName || !dataLine || !SSE_EVENT_NAMES.has(eventName)) continue;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(dataLine);
+      } catch {
+        continue;
+      }
+      const dataSeq =
+        parsed && typeof parsed === 'object' && typeof (parsed as { seq?: unknown }).seq === 'number'
+          ? Number((parsed as { seq?: number }).seq)
+          : NaN;
+      const idSeq = idLine ? Number(idLine) : NaN;
+      const seq = Number.isFinite(dataSeq) ? dataSeq : Number.isFinite(idSeq) ? idSeq : NaN;
+      if (Number.isFinite(seq)) {
+        if (seq <= lastSeq) continue;
+        lastSeq = seq;
+      }
+      onEvent({ event: eventName, data: parsed, ...(Number.isFinite(seq) ? { seq } : {}) } as AssistantRunEvent);
+    }
+  }
+  return lastSeq;
+}
+
+/** 发起执行并读取 SSE（plan / step / stage / summary / error 五种事件）。cursor 为已收到的最大事件序号。 */
 export async function runAssistantPlan(
   runId: string,
   idempotencyKey: string,
   onEvent: (event: AssistantRunEvent) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cursor?: number
 ): Promise<void> {
   let resp: Response;
   try {
     resp = await fetch('/api/assistant/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify({ runId, idempotencyKey }),
+      body: JSON.stringify({
+        runId,
+        idempotencyKey,
+        ...(typeof cursor === 'number' && cursor > 0 ? { cursor } : {})
+      }),
       signal
     });
   } catch (error) {
@@ -160,45 +223,39 @@ export async function runAssistantPlan(
   if (!resp.ok) {
     throw await readError(resp, `云端工作台暂时不可用（HTTP ${resp.status}）。`);
   }
-  if (!resp.body) {
-    throw new AssistantApiError('服务端没有返回可读取的数据流，请稍后再试。', 500, 'NO_STREAM');
+  await consumeAssistantSse(resp, onEvent, cursor ?? 0);
+}
+
+/** 刷新/断线后按游标接续任务事件流（只订阅，不重新发起或取消服务端任务）。 */
+export async function streamAssistantRunEvents(
+  runId: string,
+  cursor: number,
+  onEvent: (event: AssistantRunEvent) => void,
+  signal?: AbortSignal
+): Promise<number> {
+  let resp: Response;
+  try {
+    resp = await fetch(
+      `/api/assistant/runs/${encodeURIComponent(runId)}/events?cursor=${Math.max(0, Math.floor(cursor))}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+        signal
+      }
+    );
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error('连不上云端工作台服务，请检查网络后点「重试一次」。');
   }
 
-  const reader = resp.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const blocks = buffer.split('\n\n');
-    buffer = blocks.pop() ?? '';
-    for (const block of blocks) {
-      let eventName = '';
-      let dataLine = '';
-      for (const line of block.split('\n')) {
-        if (line.startsWith('event:')) eventName = line.slice(6).trim();
-        if (line.startsWith('data:')) dataLine += line.slice(5).trim();
-      }
-      if (!eventName || !dataLine) continue;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(dataLine);
-      } catch {
-        continue;
-      }
-      if (
-        eventName === 'plan' ||
-        eventName === 'step' ||
-        eventName === 'stage' ||
-        eventName === 'summary' ||
-        eventName === 'error'
-      ) {
-        onEvent({ event: eventName, data: parsed } as AssistantRunEvent);
-      }
-    }
+  if (resp.status === 401) {
+    notifyUnauthorized();
+    throw await readError(resp, '登录已过期，请重新登录');
   }
+  if (!resp.ok) {
+    throw await readError(resp, `云端工作台暂时不可用（HTTP ${resp.status}）。`);
+  }
+  return consumeAssistantSse(resp, onEvent, cursor);
 }
 
 /**

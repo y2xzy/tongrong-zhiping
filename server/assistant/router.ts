@@ -8,17 +8,44 @@ import { getEffectiveLLMConfig } from '../modelConfig/store';
 import { mapAgentError } from '../errorMap';
 import { classContextToAgeGroup, normalizeClassContext } from '../../shared/classContext';
 import { runChatTurn } from '../../shared/agent/chatEngine';
+import { makeEvidenceSearchForUser } from '../kb/evidenceService';
 import { MAX_MESSAGE_CHARS } from '../../shared/assistant/limits';
 import { shouldConsiderAssistant } from '../../shared/assistant/trigger';
 import { isTerminalRunStatus } from '../../shared/assistant/types';
-import type { AssistantRun, AssistantRunEvent } from '../../shared/assistant/types';
-import type { AgeGroup, CanvasArtifact, ChatTurnRequest, KbSearchResponse, PlayZone } from '../../shared/types';
+import type {
+  AssistantRun,
+  AssistantRunEvent,
+  AssistantRunEventRecord as EventRecord
+} from '../../shared/assistant/types';
+import type { AgeGroup, CanvasArtifact, ChatTurnRequest, PlayZone } from '../../shared/types';
 import { inferClassContext } from './classInfer';
 import { planAssistantTurn } from './planner';
-import { cancelActiveRun, runPlan } from './executor';
-import { runStore } from './runStore';
-import { AGE_GROUPS, PLAY_ZONES, type KbToolSearchOutcome } from './tools/shared';
-import { exportFilePath } from './tools/exportDoc';
+import {
+  appendRunEvent,
+  buildFallbackReplayRecords,
+  makeStepEventData,
+  makeStepIdempotencyKey,
+  makeSummaryEvent,
+  snapshot
+} from './runEvents';
+import { runStore, findRunOwner } from './runStore';
+import {
+  clearInputPauseTimer,
+  enqueueAndLaunchRunLocked,
+  hasActiveExecutionForUser,
+  isExecutionActive,
+  pauseExpiredInputRun,
+  publishRunEvent,
+  requestCancelActiveRun,
+  subscribeRunEvents,
+  waitForExecution,
+  withRunLock
+} from './runManager';
+import { AGE_GROUPS, PLAY_ZONES } from './tools/shared';
+import { EXPORT_RETENTION_DAYS } from '../../shared/privacy/dataPolicy';
+import { appendPrivacyAudit } from '../privacy/audit';
+import { isTombstoned } from '../privacy/tombstones';
+import { exportFilePath, exportsDirForUser, purgeExpiredExports } from './tools/exportDoc';
 import { buildMemoryContext, captureMemoryFromMessage, rememberSessionContext } from '../memory/store';
 
 type HistoryTurn = { role: 'user' | 'assistant'; content: string };
@@ -58,36 +85,223 @@ function runNotFound(res: Response): void {
   res.status(404).json({ ok: false, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' });
 }
 
-/**
- * searchKnowledge 专用桥：用当前请求的登录 Cookie 在进程内调用服务端 POST /api/kb/search。
- * 工具本身不直接读知识库 JSON，身份只来自当前登录 Cookie。
- */
-async function kbSearchViaHttp(
-  req: Request,
-  input: { query: string; category?: string; topK?: number }
-): Promise<KbToolSearchOutcome> {
-  const port = req.socket.localPort;
-  const cookie = req.headers.cookie ?? '';
-  if (!port) return { ok: false, reason: 'unavailable' };
-  if (!cookie) return { ok: false, reason: 'unauthorized', status: 401 };
-  try {
-    const resp = await fetch(`http://127.0.0.1:${port}/api/kb/search`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Cookie: cookie },
-      body: JSON.stringify({
-        query: input.query,
-        ...(input.topK ? { topK: input.topK } : {}),
-        ...(input.category ? { categories: [input.category] } : {})
-      })
+async function runNotFoundFor(
+  res: Response,
+  user: AuthUser,
+  runId: string
+): Promise<void> {
+  const owner = await findRunOwner(runId).catch(() => null);
+  if (owner && owner !== user.id) {
+    appendPrivacyAudit({
+      action: 'authz_denied',
+      actorUserId: user.id,
+      actorUsername: user.username,
+      ownerUserId: owner,
+      resourceType: 'run',
+      resourceId: runId,
+      outcome: 'denied'
     });
-    if (resp.status === 401) return { ok: false, reason: 'unauthorized', status: 401 };
-    if (resp.status === 503 || resp.status === 429) return { ok: false, reason: 'unavailable', status: resp.status };
-    if (!resp.ok) return { ok: false, reason: 'error', status: resp.status };
-    const data = (await resp.json()) as KbSearchResponse;
-    return { ok: true, data };
-  } catch {
-    return { ok: false, reason: 'unavailable' };
   }
+  runNotFound(res);
+}
+
+/* -------------------------- SSE 事件流（带 seq / 游标 / 断线只取消订阅） -------------------------- */
+
+function parseCursor(raw: unknown): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return Math.max(0, Math.floor(raw));
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const n = Number(raw.trim());
+    if (Number.isFinite(n) && n >= 0) return Math.floor(n);
+  }
+  return 0;
+}
+
+function collectRunRecords(run: AssistantRun): EventRecord[] {
+  const events = Array.isArray(run.events) ? [...run.events].sort((a, b) => a.seq - b.seq) : [];
+  if (events.length > 0) return events;
+  const canFallback =
+    isTerminalRunStatus(run.status) ||
+    run.status === 'awaiting_confirmation' ||
+    run.status === 'needs_input' ||
+    run.status === 'paused';
+  return canFallback ? buildFallbackReplayRecords(run) : [];
+}
+
+function openSseHeaders(res: Response): void {
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof (res as { flushHeaders?: () => void }).flushHeaders === 'function') {
+    (res as unknown as { flushHeaders: () => void }).flushHeaders();
+  }
+}
+
+function writeSseRecord(res: Response, record: EventRecord): void {
+  if (res.writableEnded) return;
+  // id 行供 EventSource Last-Event-ID 游标；data 内附带 seq 供 fetch 解析端去重
+  res.write(`id: ${record.seq}\n`);
+  res.write(`event: ${record.event}\n`);
+  res.write(`data: ${JSON.stringify({ ...record.data, seq: record.seq })}\n\n`);
+}
+
+/**
+ * 从 cursor（已收到的最大 seq）开始回放持久事件，并接续 live 订阅。
+ * 客户端断开只清理订阅与定时器，绝不取消服务端正在执行的任务。
+ */
+async function streamRunSse(
+  req: Request,
+  res: Response,
+  userId: string,
+  runId: string,
+  initialCursor: number
+): Promise<void> {
+  openSseHeaders(res);
+
+  let ended = false;
+  let lastSeq = initialCursor;
+  let replaying = true;
+  let unsubscribe: (() => void) | null = null;
+  let heartbeat: NodeJS.Timeout | null = null;
+  let watcher: NodeJS.Timeout | null = null;
+
+  const cleanup = () => {
+    if (unsubscribe) {
+      unsubscribe();
+      unsubscribe = null;
+    }
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    if (watcher) {
+      clearInterval(watcher);
+      watcher = null;
+    }
+  };
+  const finish = () => {
+    if (ended) return;
+    ended = true;
+    cleanup();
+    if (!res.writableEnded) res.end();
+  };
+
+  // 断开连接（关闭标签页/刷新/网络断）：只标记流结束并清理订阅，不 abort 后台任务
+  req.on('close', () => {
+    if (!ended) {
+      ended = true;
+      cleanup();
+    }
+  });
+  res.on('close', () => {
+    if (!ended) {
+      ended = true;
+      cleanup();
+    }
+  });
+
+  const send = (record: EventRecord): void => {
+    if (ended || res.writableEnded) return;
+    if (!record || typeof record.seq !== 'number' || record.seq <= lastSeq) return;
+    lastSeq = record.seq;
+    writeSseRecord(res, record);
+  };
+
+  const pending: EventRecord[] = [];
+  unsubscribe = subscribeRunEvents(runId, (record) => {
+    if (ended) return;
+    if (replaying) {
+      pending.push(record);
+      return;
+    }
+    if (record.seq <= lastSeq) return;
+    send(record);
+    if (record.event === 'summary') finish();
+  });
+
+  heartbeat = setInterval(() => {
+    if (!ended && !res.writableEnded) res.write(': ping\n\n');
+  }, 15_000);
+  heartbeat.unref?.();
+
+  try {
+    const fresh = await runStore.get(userId, runId);
+    if (!fresh) {
+      finish();
+      return;
+    }
+    for (const record of collectRunRecords(fresh)) send(record);
+
+    replaying = false;
+    const buffered = pending.sort((a, b) => a.seq - b.seq);
+    pending.length = 0;
+    for (const record of buffered) {
+      if (record.seq <= lastSeq) continue;
+      send(record);
+      if (record.event === 'summary') {
+        finish();
+        return;
+      }
+    }
+    if (ended) return;
+
+    if (!isExecutionActive(runId)) {
+      // 回放期间执行可能刚好收口：补读一次持久日志，避免漏掉最后的事件
+      const latest = await runStore.get(userId, runId).catch(() => null);
+      if (latest) {
+        for (const record of collectRunRecords(latest)) {
+          if (record.seq > lastSeq) send(record);
+        }
+      }
+      finish();
+      return;
+    }
+
+    // 本进程有活跃执行：等执行结束或收到 live summary；兜底轮询防止 summary 恰好落在回放与订阅之间
+    watcher = setInterval(() => {
+      if (ended) return;
+      if (isExecutionActive(runId)) return;
+      void (async () => {
+        if (ended) return;
+        const latest = await runStore.get(userId, runId).catch(() => null);
+        if (latest && !ended) {
+          for (const record of collectRunRecords(latest)) {
+            if (record.seq > lastSeq) {
+              send(record);
+              if (record.event === 'summary') {
+                finish();
+                return;
+              }
+            }
+          }
+        }
+        finish();
+      })();
+    }, 150);
+    watcher.unref?.();
+  } catch {
+    finish();
+  }
+}
+
+function appendCancellationEvents(run: AssistantRun): EventRecord[] {
+  const records: EventRecord[] = [];
+  records.push(appendRunEvent(run, { event: 'plan', data: snapshot(run) as AssistantRun }));
+  for (const state of run.steps) {
+    records.push(
+      appendRunEvent(run, {
+        event: 'step',
+        data: makeStepEventData(run.runId, state)
+      } as AssistantRunEvent)
+    );
+  }
+  records.push(appendRunEvent(run, makeSummaryEvent(run)));
+  return records;
+}
+
+async function persistAndPublishRecords(run: AssistantRun, records: EventRecord[]): Promise<void> {
+  await runStore.save(run);
+  for (const record of records) publishRunEvent(run.runId, record);
 }
 
 export function createAssistantRouter(): Router {
@@ -190,6 +404,7 @@ export function createAssistantRouter(): Router {
       const runSingle = async (): Promise<void> => {
         const chat = await runChatTurn(chatRequest, {
           llmConfig,
+          evidenceSearch: makeEvidenceSearchForUser(user.id),
           signal: reqAbort.signal,
           onModelCall
         });
@@ -246,15 +461,26 @@ export function createAssistantRouter(): Router {
         }
 
         const now = new Date().toISOString();
+        const runId = `run_${randomBytes(6).toString('hex')}`;
         const run: AssistantRun = {
-          runId: `run_${randomBytes(6).toString('hex')}`,
+          runId,
           userId: user.id,
           ...(conversationId ? { conversationId } : {}),
           ...(classContext ? { classContext } : {}),
           llmConfigVersion: llmConfig.configVersion,
           status: 'planned',
           plan: planned.plan,
-          steps: planned.plan.steps.map((step) => ({ stepId: step.id, status: 'pending' as const })),
+          steps: planned.plan.steps.map((step) => ({
+            stepId: step.id,
+            status: 'pending' as const,
+            idempotencyKey: makeStepIdempotencyKey(runId, step.id),
+            attempts: 0
+          })),
+          planVersion: 1,
+          retryCount: 0,
+          recoveryCount: 0,
+          eventSeq: 0,
+          events: [],
           createdAt: now,
           updatedAt: now
         };
@@ -275,6 +501,10 @@ export function createAssistantRouter(): Router {
   });
 
   /* ---------------- POST /api/assistant/run (SSE) ---------------- */
+  /**
+   * 启动任务并订阅事件流；也支持对终态 run 做事件回放（带 cursor/Last-Event-ID）。
+   * 任务在后台执行，SSE 断开不会取消服务端任务。
+   */
   router.post('/run', async (req: Request, res: Response) => {
     try {
       const user = getAuthUser(req);
@@ -285,78 +515,98 @@ export function createAssistantRouter(): Router {
         res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '请求内容不完整，请重新发一次。' });
         return;
       }
+      const cursor = Math.max(
+        parseCursor(body.cursor),
+        parseCursor(req.headers['last-event-id'])
+      );
 
-      const run = await runStore.get(user.id, runId);
-      if (!run) {
-        runNotFound(res);
-        return;
-      }
+      type Decision =
+        | { kind: 'error'; status: number; code: string; message: string }
+        | { kind: 'stream'; run: AssistantRun };
 
-      if (await runStore.existsActiveByUser(user.id, run.runId)) {
-        res.status(409).json({
-          ok: false,
-          code: 'ANOTHER_RUN_ACTIVE',
-          message: '上一个计划还没做完，请等它结束，或者先点「取消」。'
-        });
-        return;
-      }
-      if (run.status === 'running') {
-        res.status(409).json({ ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' });
-        return;
-      }
-      if (run.status === 'awaiting_confirmation') {
-        res.status(409).json({
-          ok: false,
-          code: 'CONFIRMATION_REQUIRED',
-          message: '这一步需要您先确认，确认后才会继续。'
-        });
-        return;
-      }
+      const decision: Decision = await withRunLock(runId, async () => {
+        const run = await runStore.get(user.id, runId);
+        if (!run) return { kind: 'error', status: 404, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' };
 
-      // 终态 run：只回放，不记录幂等键；未开始的 run 记录幂等键。
-      if (!isTerminalRunStatus(run.status)) {
+        if (run.status === 'running' || run.status === 'queued' || isExecutionActive(runId)) {
+          return {
+            kind: 'error',
+            status: 409,
+            code: 'RUN_ALREADY_RUNNING',
+            message: '这个计划正在处理中，请稍等。'
+          };
+        }
+        if ((await runStore.existsActiveByUser(user.id, run.runId)) || hasActiveExecutionForUser(user.id, run.runId)) {
+          return {
+            kind: 'error',
+            status: 409,
+            code: 'ANOTHER_RUN_ACTIVE',
+            message: '上一个计划还没做完，请等它结束，或者先点「取消」。'
+          };
+        }
+        if (run.status === 'awaiting_confirmation') {
+          return {
+            kind: 'error',
+            status: 409,
+            code: 'CONFIRMATION_REQUIRED',
+            message: '这一步需要您先确认，确认后才会继续。'
+          };
+        }
+        if (run.status === 'needs_input' || run.status === 'paused') {
+          return {
+            kind: 'error',
+            status: 409,
+            code: 'RESUME_REQUIRED',
+            message: '这个计划在等您补充信息，补充后点「继续完成计划」才会接着做。'
+          };
+        }
+        if (isTerminalRunStatus(run.status)) {
+          return { kind: 'stream', run };
+        }
+        if (run.status !== 'planned') {
+          return {
+            kind: 'error',
+            status: 409,
+            code: 'RUN_NOT_STARTABLE',
+            message: '这个计划现在不能开始，请重新发一次。'
+          };
+        }
+
         run.idempotencyKey = idempotencyKey;
         delete run.cancelReason;
-        await runStore.save(run);
-      }
-
-      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
-      res.setHeader('Connection', 'keep-alive');
-      if (typeof (res as { flushHeaders?: () => void }).flushHeaders === 'function') {
-        (res as unknown as { flushHeaders: () => void }).flushHeaders();
-      }
-
-      const abortCtrl = new AbortController();
-      let clientClosed = false;
-      res.on('close', () => {
-        if (!res.writableEnded) {
-          clientClosed = true;
-          abortCtrl.abort();
-        }
+        await enqueueAndLaunchRunLocked(user, run);
+        return { kind: 'stream', run };
       });
-      const emit = (event: AssistantRunEvent): void => {
-        if (clientClosed || res.writableEnded) return;
-        res.write(`event: ${event.event}\n`);
-        res.write(`data: ${JSON.stringify(event.data)}\n\n`);
-      };
 
-      try {
-        await runPlan({
-          run,
-          user: { id: user.id },
-          signal: abortCtrl.signal,
-          emit,
-          llmConfig: getEffectiveLLMConfig(run.llmConfigVersion),
-          onModelCall: makeOnModelCall(user),
-          kbSearch: (input) => kbSearchViaHttp(req, input)
-        });
-      } catch (err) {
-        const mapped = mapAgentError(err);
-        emit({ event: 'error', data: { code: mapped.code, message: mapped.message, retryable: false } });
-      } finally {
-        if (!res.writableEnded) res.end();
+      if (decision.kind === 'error') {
+        res.status(decision.status).json({ ok: false, code: decision.code, message: decision.message });
+        return;
       }
+      await streamRunSse(req, res, user.id, runId, cursor);
+    } catch {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  /* ---------------- GET /api/assistant/runs/:runId/events (SSE 重连/刷新恢复) ---------------- */
+  router.get('/runs/:runId/events', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const runId = String(req.params.runId ?? '');
+      const run = await pauseExpiredInputRun(user.id, runId);
+      if (!run) {
+        await runNotFoundFor(res, user, runId);
+        return;
+      }
+      const cursor = Math.max(
+        parseCursor(req.query.cursor),
+        parseCursor(req.headers['last-event-id'])
+      );
+      await streamRunSse(req, res, user.id, runId, cursor);
     } catch {
       if (!res.headersSent) {
         res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
@@ -370,9 +620,10 @@ export function createAssistantRouter(): Router {
   router.get('/runs/:runId', async (req: Request, res: Response) => {
     try {
       const user = getAuthUser(req);
-      const run = await runStore.get(user.id, String(req.params.runId ?? ''));
+      const runId = String(req.params.runId ?? '');
+      const run = await pauseExpiredInputRun(user.id, runId);
       if (!run) {
-        runNotFound(res);
+        await runNotFoundFor(res, user, runId);
         return;
       }
       res.json({ ok: true, run });
@@ -386,29 +637,70 @@ export function createAssistantRouter(): Router {
     try {
       const user = getAuthUser(req);
       const runId = String(req.params.runId ?? '');
-      const run = await runStore.get(user.id, runId);
-      if (!run) {
-        runNotFound(res);
+      const initial = await runStore.get(user.id, runId);
+      if (!initial) {
+        await runNotFoundFor(res, user, runId);
         return;
       }
-      if (isTerminalRunStatus(run.status)) {
-        res.json({ ok: true, run });
+      if (isTerminalRunStatus(initial.status)) {
+        res.json({ ok: true, run: initial });
         return;
       }
 
-      const wasActive = cancelActiveRun(run.runId, 'user_cancelled');
-      const now = new Date().toISOString();
-      for (const state of run.steps) {
-        if (state.status === 'pending' || (wasActive && state.status === 'running')) {
-          state.status = 'cancelled';
-          state.reason = 'cancelled';
-          state.finishedAt = now;
+      const wasActive = requestCancelActiveRun(runId, 'user_cancelled');
+      if (wasActive) {
+        await waitForExecution(runId, 6000);
+        const after = await runStore.get(user.id, runId);
+        if (after && isTerminalRunStatus(after.status)) {
+          res.json({ ok: true, run: after });
+          return;
         }
       }
-      run.status = 'cancelled';
-      run.cancelReason = 'user_cancelled';
-      await runStore.save(run);
-      res.json({ ok: true, run });
+
+      const cancelled = await withRunLock(runId, async () => {
+        const run = await runStore.get(user.id, runId);
+        if (!run) return null;
+        if (isTerminalRunStatus(run.status)) return run;
+        if (isExecutionActive(runId)) {
+          requestCancelActiveRun(runId, 'user_cancelled');
+          return null;
+        }
+        const now = new Date().toISOString();
+        for (const state of run.steps) {
+          if (
+            state.status === 'pending' ||
+            state.status === 'awaiting_confirm' ||
+            state.status === 'needs_input' ||
+            state.status === 'running'
+          ) {
+            state.status = 'cancelled';
+            state.reason = 'cancelled';
+            state.finishedAt = now;
+          }
+        }
+        run.status = 'cancelled';
+        run.cancelReason = 'user_cancelled';
+        run.errorCategory = 'user_cancelled';
+        run.currentStepId = undefined;
+        run.lease = null;
+        clearInputPauseTimer(runId);
+        run.updatedAt = now;
+        const records = appendCancellationEvents(run);
+        await persistAndPublishRecords(run, records);
+        return run;
+      });
+
+      if (!cancelled) {
+        await waitForExecution(runId, 6000);
+        const after = await runStore.get(user.id, runId);
+        if (!after) {
+          await runNotFoundFor(res, user, runId);
+          return;
+        }
+        res.json({ ok: true, run: after });
+        return;
+      }
+      res.json({ ok: true, run: cancelled });
     } catch {
       res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
     }
@@ -420,11 +712,6 @@ export function createAssistantRouter(): Router {
     try {
       const user = getAuthUser(req);
       const runId = String(req.params.runId ?? '');
-      const run = await runStore.get(user.id, runId);
-      if (!run) {
-        runNotFound(res);
-        return;
-      }
       const body = (req.body ?? {}) as Record<string, unknown>;
       const stepId = typeof body.stepId === 'string' ? body.stepId : '';
       const decision = body.decision === 'cancel' ? 'cancel' : body.decision === 'approve' ? 'approve' : '';
@@ -432,136 +719,206 @@ export function createAssistantRouter(): Router {
         res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '请求内容不完整。' });
         return;
       }
-      const state = run.steps.find((s) => s.stepId === stepId);
-      if (!state) {
-        res.status(404).json({ ok: false, code: 'STEP_NOT_FOUND', message: '找不到这一步。' });
-        return;
-      }
-      // 幂等：已完成的步骤再次确认 → 直接返回当前快照，不重复执行
-      if (state.status === 'completed' || state.status === 'cancelled') {
-        res.json({ ok: true, run });
-        return;
-      }
-      if (run.status === 'running') {
-        res.status(409).json({ ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' });
-        return;
-      }
-      const now = new Date().toISOString();
-      if (decision === 'approve') {
-        if (state.status !== 'awaiting_confirm' && state.confirmed !== true) {
-          res.status(409).json({ ok: false, code: 'NOT_AWAITING_CONFIRM', message: '这一步现在不需要确认。' });
-          return;
+
+      type ConfirmResult =
+        | { kind: 'json'; status: number; payload: Record<string, unknown> }
+        | { kind: 'ok'; run: AssistantRun };
+
+      const result: ConfirmResult = await withRunLock(runId, async () => {
+        const run = await runStore.get(user.id, runId);
+        if (!run) return { kind: 'json', status: 404, payload: { ok: false, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' } };
+        const state = run.steps.find((s) => s.stepId === stepId);
+        if (!state) return { kind: 'json', status: 404, payload: { ok: false, code: 'STEP_NOT_FOUND', message: '找不到这一步。' } };
+        // 幂等：已完成的步骤再次确认 → 直接返回当前快照，不重复执行
+        if (state.status === 'completed' || state.status === 'cancelled') {
+          return { kind: 'ok', run };
         }
-        state.confirmed = true;
-        state.confirmedAt = state.confirmedAt ?? now;
-        if (state.status === 'awaiting_confirm') state.status = 'pending';
-        if (run.status === 'awaiting_confirmation' || run.status === 'partially_completed' || run.status === 'failed') {
-          run.status = 'planned';
+        // 幂等：教师已经确认过该步骤（包括已进入执行/已完成）再次提交确认 → 返回当前快照，不再改状态或追加事件
+        if (decision === 'approve' && state.confirmed === true) {
+          return { kind: 'ok', run };
         }
-        await runStore.save(run);
-        res.json({ ok: true, run });
-        return;
-      }
-      // cancel：这一步以及后面还没做的步骤全部取消，run 置 cancelled
-      for (const s of run.steps) {
-        if (s.stepId === stepId || s.status === 'pending' || s.status === 'awaiting_confirm') {
-          if (s.status !== 'completed' && s.status !== 'cancelled') {
-            s.status = 'cancelled';
-            s.reason = 'user_cancelled';
-            s.finishedAt = now;
+        if (run.status === 'running' || run.status === 'queued' || isExecutionActive(runId)) {
+          return { kind: 'json', status: 409, payload: { ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' } };
+        }
+        const now = new Date().toISOString();
+        if (decision === 'approve') {
+          if (state.status !== 'awaiting_confirm' && state.confirmed !== true) {
+            return { kind: 'json', status: 409, payload: { ok: false, code: 'NOT_AWAITING_CONFIRM', message: '这一步现在不需要确认。' } };
+          }
+          state.confirmed = true;
+          state.confirmedAt = state.confirmedAt ?? now;
+          const confirmedTool = run.plan.steps.find((item) => item.id === stepId)?.tool;
+          if (confirmedTool === 'exportDoc') {
+            const fields = (state.data as { confirm?: { sensitiveFields?: unknown } } | undefined)?.confirm?.sensitiveFields;
+            appendPrivacyAudit({
+              action: 'export_confirm',
+              actorUserId: user.id,
+              actorUsername: user.username,
+              resourceType: 'run',
+              resourceId: run.runId,
+              outcome: 'allowed',
+              detail: {
+                stepId,
+                decision,
+                sensitiveFields: Array.isArray(fields) ? fields.join(',') : ''
+              }
+            });
+          }
+          if (state.status === 'awaiting_confirm') state.status = 'pending';
+          if (run.status === 'awaiting_confirmation' || run.status === 'partially_completed' || run.status === 'failed') {
+            run.status = 'planned';
+            run.planVersion = (run.planVersion ?? 1) + 1;
+            delete run.errorCategory;
+          }
+          run.updatedAt = now;
+          await runStore.save(run);
+          return { kind: 'ok', run };
+        }
+
+        // cancel：这一步以及后面还没做的步骤全部取消，run 置 cancelled
+        for (const s of run.steps) {
+          if (s.stepId === stepId || s.status === 'pending' || s.status === 'awaiting_confirm' || s.status === 'needs_input') {
+            if (s.status !== 'completed' && s.status !== 'cancelled') {
+              s.status = 'cancelled';
+              s.reason = 'user_cancelled';
+              s.finishedAt = now;
+            }
           }
         }
+        run.status = 'cancelled';
+        run.cancelReason = 'user_cancelled';
+        run.errorCategory = 'user_cancelled';
+        run.currentStepId = undefined;
+        run.lease = null;
+        clearInputPauseTimer(runId);
+        run.updatedAt = now;
+        const records = appendCancellationEvents(run);
+        await persistAndPublishRecords(run, records);
+        return { kind: 'ok', run };
+      });
+
+      if (result.kind === 'json') {
+        res.status(result.status).json(result.payload);
+        return;
       }
-      run.status = 'cancelled';
-      run.cancelReason = 'user_cancelled';
-      run.updatedAt = now;
-      await runStore.save(run);
-      res.json({ ok: true, run });
+      res.json({ ok: true, run: result.run });
     } catch {
       res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
     }
   });
 
   /* ---------------- POST /api/assistant/runs/:runId/resume ---------------- */
-  /** needs_input 回答后从原步骤继续：把补充内容填进缺失参数，步骤恢复 pending，由 /run 接着执行。 */
+  /** needs_input / paused 回答后从原步骤继续：把补充内容填进缺失参数，步骤恢复 pending，由 /run 接着执行。 */
   router.post('/runs/:runId/resume', async (req: Request, res: Response) => {
     try {
       const user = getAuthUser(req);
       const runId = String(req.params.runId ?? '');
-      const run = await runStore.get(user.id, runId);
-      if (!run) {
-        runNotFound(res);
-        return;
-      }
-      if (run.status === 'running') {
-        res.status(409).json({ ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' });
-        return;
-      }
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const requestedStepId = typeof body.stepId === 'string' ? body.stepId : '';
-      const target = requestedStepId
-        ? run.steps.find((s) => s.stepId === requestedStepId && s.status === 'needs_input')
-        : run.steps.find((s) => s.status === 'needs_input');
-      if (!target) {
-        res.status(409).json({ ok: false, code: 'NOT_NEEDS_INPUT', message: '这个计划现在不需要补充信息。' });
-        return;
-      }
-      const planStep = run.plan.steps.find((s) => s.id === target.stepId);
-      if (!planStep) {
-        runNotFound(res);
-        return;
-      }
-      const answers =
-        body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)
-          ? (body.answers as Record<string, unknown>)
-          : {};
-      const inputText = typeof body.input === 'string' ? body.input.trim() : '';
-      const missingFields = target.error?.missingFields ?? [];
-      const filled: Record<string, unknown> = {};
-      for (const [k, v] of Object.entries(answers)) {
-        if (v !== undefined && v !== null && String(v).trim() !== '') filled[k] = v;
-      }
-      if (inputText) {
-        const candidates = missingFields.filter((f) => filled[f] === undefined);
-        if (candidates.length === 1) {
-          filled[candidates[0]] = inputText;
-        } else if (candidates.length === 0 && missingFields.length === 0) {
-          // 没有声明缺失字段时，优先填 rawText / query
-          filled[Object.prototype.hasOwnProperty.call(planStep.args, 'rawText') ? 'rawText' : 'query'] = inputText;
-        } else if (candidates.length > 1) {
-          res.status(400).json({
-            ok: false,
-            code: 'NEEDS_INPUT_FIELDS',
-            message: `这一步还缺 ${candidates.join('、')}，请分项补充。`,
-            missingFields: candidates
-          });
-          return;
+
+      type ResumeResult =
+        | { kind: 'json'; status: number; payload: Record<string, unknown> }
+        | { kind: 'ok'; run: AssistantRun };
+
+      const result: ResumeResult = await withRunLock(runId, async () => {
+        const run = await runStore.get(user.id, runId);
+        if (!run) return { kind: 'json', status: 404, payload: { ok: false, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' } };
+        const requestedStepId = typeof body.stepId === 'string' ? body.stepId : '';
+        // 幂等：刚 resume 完、计划尚未重新执行前重复提交 → 返回同一快照，不再增加 planVersion 或重复改参数
+        if (run.status === 'planned' && run.resumedAt) {
+          const alreadyResumed = requestedStepId
+            ? run.steps.find((s) => s.stepId === requestedStepId && s.status === 'pending')
+            : run.steps.find((s) => s.stepId === run.currentStepId && s.status === 'pending') ??
+              run.steps.find((s) => s.status === 'pending');
+          if (alreadyResumed) return { kind: 'ok', run };
         }
-      }
-      if (Object.keys(filled).length === 0) {
-        res.status(400).json({ ok: false, code: 'BAD_REQUEST', message: '请补充需要的信息后再继续。' });
+        if (run.status === 'running' || run.status === 'queued' || isExecutionActive(runId)) {
+          return { kind: 'json', status: 409, payload: { ok: false, code: 'RUN_ALREADY_RUNNING', message: '这个计划正在处理中，请稍等。' } };
+        }
+        const target = requestedStepId
+          ? run.steps.find((s) => s.stepId === requestedStepId && s.status === 'needs_input')
+          : run.steps.find((s) => s.status === 'needs_input');
+        if (!target) {
+          return { kind: 'json', status: 409, payload: { ok: false, code: 'NOT_NEEDS_INPUT', message: '这个计划现在不需要补充信息。' } };
+        }
+        const planStep = run.plan.steps.find((s) => s.id === target.stepId);
+        if (!planStep) {
+          return { kind: 'json', status: 404, payload: { ok: false, code: 'RUN_NOT_FOUND', message: '找不到这个计划，请重新发一次。' } };
+        }
+        const answers =
+          body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)
+            ? (body.answers as Record<string, unknown>)
+            : {};
+        const inputText = typeof body.input === 'string' ? body.input.trim() : '';
+        const missingFields = target.error?.missingFields ?? [];
+        const filled: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(answers)) {
+          if (v !== undefined && v !== null && String(v).trim() !== '') filled[k] = v;
+        }
+        if (inputText) {
+          const candidates = missingFields.filter((f) => filled[f] === undefined);
+          if (candidates.length === 1) {
+            filled[candidates[0]] = inputText;
+          } else if (candidates.length === 0 && missingFields.length === 0) {
+            // 没有声明缺失字段时，优先填 rawText / query
+            filled[Object.prototype.hasOwnProperty.call(planStep.args, 'rawText') ? 'rawText' : 'query'] = inputText;
+          } else if (candidates.length > 1) {
+            return {
+              kind: 'json',
+              status: 400,
+              payload: {
+                ok: false,
+                code: 'NEEDS_INPUT_FIELDS',
+                message: `这一步还缺 ${candidates.join('、')}，请分项补充。`,
+                missingFields: candidates
+              }
+            };
+          }
+        }
+        if (Object.keys(filled).length === 0) {
+          return { kind: 'json', status: 400, payload: { ok: false, code: 'BAD_REQUEST', message: '请补充需要的信息后再继续。' } };
+        }
+
+        const now = new Date().toISOString();
+        planStep.args = { ...planStep.args, ...filled };
+        target.status = 'pending';
+        delete target.error;
+        delete target.finishedAt;
+        delete run.needsInputSince;
+        delete run.pausedAt;
+        delete run.pauseReason;
+        delete run.errorCategory;
+        run.resumedAt = now;
+        run.planVersion = (run.planVersion ?? 1) + 1;
+        run.status = 'planned';
+        run.lease = null;
+        run.updatedAt = now;
+        clearInputPauseTimer(runId);
+        await runStore.save(run);
+        return { kind: 'ok', run };
+      });
+
+      if (result.kind === 'json') {
+        res.status(result.status).json(result.payload);
         return;
       }
-      planStep.args = { ...planStep.args, ...filled };
-      target.status = 'pending';
-      delete target.error;
-      delete target.finishedAt;
-      if (run.status !== 'planned') run.status = 'planned';
-      run.updatedAt = new Date().toISOString();
-      await runStore.save(run);
-      res.json({ ok: true, run });
+      res.json({ ok: true, run: result.run });
     } catch {
       res.status(500).json({ ok: false, code: 'INTERNAL_ERROR', message: '服务暂时不可用，请稍后再试。' });
     }
   });
 
   /* ---------------- GET /api/assistant/exports/:exportId ---------------- */
-  /** 导出文档下载：只能下载当前登录账号自己的导出文件。 */
+  /** 导出文档下载：只能下载当前登录账号自己的导出文件；下载/越权/过期都写隐私审计。 */
   router.get('/exports/:exportId', (req: Request, res: Response) => {
     try {
       const user = getAuthUser(req);
       const exportId = String(req.params.exportId ?? '');
       const format = req.query.format === 'txt' ? 'txt' : 'md';
+      purgeExpiredExports();
+      if (isTombstoned('account', user.id, user.id) || isTombstoned('export', exportId, user.id)) {
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: '找不到这份导出文档。' });
+        return;
+      }
       let file: string;
       try {
         file = exportFilePath(user.id, exportId, format);
@@ -570,9 +927,51 @@ export function createAssistantRouter(): Router {
         return;
       }
       if (!fs.existsSync(file)) {
+        // 若是其他账号的导出文件，只写越权审计，不泄露存在性
+        let otherOwner: string | null = null;
+        try {
+          const exportsRoot = path.dirname(path.dirname(exportsDirForUser(user.id)));
+          for (const dirName of fs.readdirSync(exportsRoot)) {
+            const candidate = path.join(exportsRoot, dirName, `${exportId}.${format}`);
+            if (dirName !== path.basename(exportsDirForUser(user.id)) && fs.existsSync(candidate)) {
+              otherOwner = dirName;
+              break;
+            }
+          }
+        } catch {
+          // 导出根目录不存在时按普通 404 处理
+        }
+        if (otherOwner) {
+          appendPrivacyAudit({
+            action: 'authz_denied',
+            actorUserId: user.id,
+            actorUsername: user.username,
+            ownerUserId: otherOwner,
+            resourceType: 'export',
+            resourceId: exportId,
+            outcome: 'denied',
+            detail: { format }
+          });
+        }
         res.status(404).json({ ok: false, code: 'NOT_FOUND', message: '找不到这份导出文档。' });
         return;
       }
+      const stat = fs.statSync(file);
+      const maxAgeMs = EXPORT_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+      if (Date.now() - stat.mtimeMs > maxAgeMs) {
+        fs.rmSync(file, { force: true });
+        res.status(404).json({ ok: false, code: 'NOT_FOUND', message: '这份导出文档已超过保存期限并清理，请重新生成。' });
+        return;
+      }
+      appendPrivacyAudit({
+        action: 'export_download',
+        actorUserId: user.id,
+        actorUsername: user.username,
+        resourceType: 'export',
+        resourceId: exportId,
+        outcome: 'allowed',
+        detail: { format, size: stat.size, retentionDays: EXPORT_RETENTION_DAYS }
+      });
       const fileName = `export-${exportId}.${format}`;
       res.setHeader('Content-Type', format === 'txt' ? 'text/plain; charset=utf-8' : 'text/markdown; charset=utf-8');
       res.setHeader('Content-Disposition', `attachment; filename="${fileName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`);

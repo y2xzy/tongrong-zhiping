@@ -50,7 +50,7 @@ export function createModelConfigRouter(): Router {
       res.json({ ok: true, config });
     } catch (err) {
       if (err instanceof ModelConfigValidationError) {
-        fail(res, 400, 'VALIDATION_ERROR', err.message);
+        fail(res, 400, err.code, err.message);
         return;
       }
       fail(res, 500, 'INTERNAL_ERROR', '保存失败，请稍后再试。');
@@ -70,7 +70,7 @@ export function createModelConfigRouter(): Router {
       res.json({ ok: true, probe });
     } catch (err) {
       if (err instanceof ModelConfigValidationError) {
-        fail(res, 400, 'VALIDATION_ERROR', err.message);
+        fail(res, 400, err.code, err.message);
         return;
       }
       fail(res, 500, 'INTERNAL_ERROR', '探查失败，请稍后再试。');

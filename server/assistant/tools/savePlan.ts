@@ -2,11 +2,13 @@ import { upsertRecord } from '../../workspace/store';
 import type { AssistantTool } from './shared';
 import { needsInput } from './shared';
 import { stableStepKey } from './queryArchive';
+import { normalizeWriteArgs } from '../toolContent';
 
 const CATEGORIES = ['daily', 'play', 'lesson', 'toy'];
 
 /** savePlan：收藏一份班级方案到当前账号（先经教师确认；稳定 id 保证重复请求幂等）。 */
-export const savePlan: AssistantTool = async (args, ctx) => {
+export const savePlan: AssistantTool = async (rawArgs, ctx) => {
+  const args = normalizeWriteArgs('savePlan', rawArgs);
   const title = typeof args.title === 'string' ? args.title.trim().slice(0, 60) : '';
   const summary = typeof args.summary === 'string' ? args.summary.trim().slice(0, 3000) : '';
   const category = typeof args.category === 'string' && CATEGORIES.includes(args.category) ? args.category : 'daily';

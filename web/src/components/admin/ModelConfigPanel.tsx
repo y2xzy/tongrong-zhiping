@@ -217,6 +217,25 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
         </div>
       </div>
 
+      {config && (config.apiKeyStoredState === 'decrypt_failed' || config.apiKeyStoredState === 'secret_missing') && (
+        <div
+          className="rounded-2xl border border-[#C96432]/35 bg-[#FCF0E8] p-3.5 text-[13px] leading-6 text-[#7A3F1D]"
+          role="alert"
+        >
+          <p className="font-semibold">
+            {config.apiKeyStoredState === 'secret_missing' ? '服务端缺少 SESSION_SECRET，后台密钥暂时无法解密' : '后台已保存的 API Key 无法解密（SESSION_SECRET 已变更或丢失）'}
+          </p>
+          <p>
+            错误码：<code>{config.apiKeyStoredState === 'secret_missing' ? 'SESSION_SECRET_MISSING' : 'API_KEY_DECRYPT_FAILED'}</code>。
+            原密文仍保留在服务端配置文件中，不会假装可用，也不会回显任何密钥内容：
+            {config.apiKeySource === 'env'
+              ? '当前已按优先级回退使用服务端环境变量 DEEPSEEK_API_KEY。'
+              : '当前没有可用的兜底密钥，模型调用会被明确拒绝。'}
+            请先恢复原 SESSION_SECRET；如果无法恢复，请重新填写 API Key（或点「清除后台密钥」回退环境变量）。
+          </p>
+        </div>
+      )}
+
       {config && (
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[13px] text-[#53635C]">
           <span>
@@ -261,14 +280,17 @@ export const ModelConfigPanel: React.FC<ModelConfigPanelProps> = ({ onToast }) =
               onChange={(e) => setApiKey(e.target.value)}
               className={`${inputCls} min-w-[220px] flex-1`}
               placeholder={
-                config?.apiKeySource === 'store'
-                  ? '已加密保存，不回显；如需更换请重新输入'
-                  : config?.apiKeySource === 'env'
-                    ? '当前使用环境变量密钥；如需覆盖请在这里填写'
-                    : '请填写模型服务的 API Key'
+                config?.apiKeyStoredState === 'decrypt_failed' || config?.apiKeyStoredState === 'secret_missing'
+                  ? '后台保存的密钥无法解密；请重新输入 API Key，或先清除后台密钥'
+                  : config?.apiKeySource === 'store'
+                    ? '已加密保存，不回显；如需更换请重新输入'
+                    : config?.apiKeySource === 'env'
+                      ? '当前使用环境变量密钥；如需覆盖请在这里填写'
+                      : '请填写模型服务的 API Key'
               }
             />
-            {config?.apiKeySource === 'store' && (
+            {(config?.apiKeySource === 'store' ||
+              (config?.apiKeyStoredState && config.apiKeyStoredState !== 'none')) && (
               <button
                 type="button"
                 disabled={saving || probing}

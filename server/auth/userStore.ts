@@ -111,7 +111,7 @@ export function ensureAuthInitialized(): void {
   };
   writeUsersFile([admin]);
   if (!useEnvPwd) {
-    console.log(`[auth] 已创建初始开发者账号 username=admin password=${password} （只显示这一次，请登录后修改）`);
+    console.warn('[auth] 已创建初始开发者账号 username=admin（未配置 ADMIN_INIT_PASSWORD；出于安全考虑不打印密码，请删除数据目录后配置该环境变量再初始化）');
   } else {
     console.log('[auth] 已创建初始开发者账号 username=admin（密码取自 ADMIN_INIT_PASSWORD）');
   }

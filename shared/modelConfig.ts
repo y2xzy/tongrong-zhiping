@@ -38,6 +38,12 @@ export interface ModelConfigPublic {
   apiKeyConfigured: boolean;
   /** 当前生效密钥来源：store＝后台加密保存；env＝服务端环境变量；none＝未配置 */
   apiKeySource: 'store' | 'env' | 'none';
+  /**
+   * 后台密文的可解密状态（不包含任何密钥内容）：
+   * none＝后台没有保存密文；ok＝密文可用当前 SESSION_SECRET 正常解密；
+   * secret_missing＝服务端缺少 SESSION_SECRET，密文暂时无法解密；decrypt_failed＝SESSION_SECRET 已变更或密文损坏，密文无法解密。
+   */
+  apiKeyStoredState: StoredApiKeyState;
   /** 后台保存密钥的最后更新时间（仅状态，不含密钥内容） */
   apiKeyUpdatedAt: string | null;
   temperature: number;
@@ -79,6 +85,11 @@ export interface ModelProbeCapabilities {
   note: string;
 }
 
+export type StoredApiKeyState = 'none' | 'ok' | 'secret_missing' | 'decrypt_failed';
+
+/** 探查/保存失败的稳定错误码（不包含供应商原始报文或任何密钥片段） */
+export type ModelKeyErrorCode = 'NO_API_KEY' | 'API_KEY_DECRYPT_FAILED' | 'SESSION_SECRET_MISSING';
+
 export interface ModelConfigProbeResult extends ModelProbeCapabilities {
   ok: boolean;
   connectivity: 'ok' | 'failed';
@@ -86,6 +97,8 @@ export interface ModelConfigProbeResult extends ModelProbeCapabilities {
   model: string;
   latencyMs: number;
   message: string;
+  /** 稳定错误码：仅在无法发起探查（未配置密钥 / 密文无法解密 / 缺少 SESSION_SECRET）时返回 */
+  code?: ModelKeyErrorCode;
 }
 
 /** 服务端生效配置（LLMConfig 的超集，附带版本与调优参数） */

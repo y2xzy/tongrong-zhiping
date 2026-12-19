@@ -1,3 +1,4 @@
+import { evidenceSearchFromKbTool } from '../../../shared/evidence';
 import { runAgentModule } from '../../../shared/agent/orchestrator';
 import type { AgeGroup, DomainKey, Toy3DInput } from '../../../shared/types';
 import {
@@ -68,6 +69,7 @@ export const generateToy: AssistantTool = async (args, ctx) => {
       { module: 'toy-3d-studio', input },
       {
         llmConfig: ctx.llmConfig,
+        evidenceSearch: evidenceSearchFromKbTool(ctx.kbSearch),
         signal: ctx.signal,
         onStageEvent: ctx.onStageEvent,
         onModelCall: ctx.onModelCall
@@ -93,7 +95,10 @@ export const generateToy: AssistantTool = async (args, ctx) => {
         title: output.toyName,
         toyName: output.toyName,
         moldId: output.moldId,
-        safetyPassed: true
+        safetyPassed: true,
+        evidenceStatus: output.evidenceStatus,
+        knowledgeBaseVersion: output.knowledgeBaseVersion,
+        evidenceCount: output.evidence?.length ?? 0
       }
     };
   } catch (error) {

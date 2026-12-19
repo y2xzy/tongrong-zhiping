@@ -41,6 +41,8 @@ export interface LoadedCorpus {
   skippedInvalid: number;
   skippedDuplicateIds: number;
   skippedUncheckedDocs: number;
+  /** manifest / 条目上标记 withdrawn 的文档或切片：撤回后不再进入检索 */
+  skippedWithdrawnDocs: number;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -120,21 +122,32 @@ export function parseKnowledgeChunk(raw: unknown, options: ParseChunkOptions = {
   if (typeof raw.createdAt === 'string' && raw.createdAt) chunk.createdAt = raw.createdAt;
   const mergedFrom = toStringArray(raw.mergedFrom);
   if (mergedFrom.length > 0) chunk.mergedFrom = mergedFrom;
+  if (raw.withdrawn === true) {
+    chunk.withdrawn = true;
+    if (typeof raw.withdrawnAt === 'string' && raw.withdrawnAt) chunk.withdrawnAt = raw.withdrawnAt;
+    if (typeof raw.withdrawReason === 'string' && raw.withdrawReason) chunk.withdrawReason = raw.withdrawReason;
+  }
 
   return chunk;
 }
 
-function readManifestPrivacy(dataDir: string): Map<string, boolean> | null {
+interface ManifestDocState {
+  privacyChecked: boolean;
+  withdrawn: boolean;
+}
+
+function readManifestState(dataDir: string): Map<string, ManifestDocState> | null {
   const manifestPath = path.join(dataDir, KB_MANIFEST_FILE);
   if (!fs.existsSync(manifestPath)) return null;
   const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   if (!Array.isArray(parsed)) return null;
-  const map = new Map<string, boolean>();
+  const map = new Map<string, ManifestDocState>();
   for (const item of parsed) {
     if (!isRecord(item)) continue;
     const docId = item.docId;
     if (typeof docId !== 'string') continue;
-    map.set(docId, item.privacyChecked === true);
+    const withdrawn = item.withdrawn === true || item.status === 'withdrawn' || item.retracted === true;
+    map.set(docId, { privacyChecked: item.privacyChecked === true, withdrawn });
   }
   return map;
 }
@@ -157,23 +170,35 @@ export function loadBuiltinCorpus(dataDir: string): LoadedCorpus {
     throw new Error('知识库数据为空：entries 数组长度为 0');
   }
 
-  const privacy = readManifestPrivacy(dataDir);
+  const manifestState = readManifestState(dataDir);
 
   let skippedInvalid = 0;
   let skippedDuplicateIds = 0;
   let skippedUncheckedDocs = 0;
+  let skippedWithdrawnDocs = 0;
   const seenIds = new Set<string>();
   const entries: KnowledgeChunk[] = [];
 
   for (const raw of parsed.entries) {
     const rawDocId = isRecord(raw) && typeof raw.docId === 'string' ? raw.docId.trim() : '';
-    if (privacy && rawDocId && privacy.get(rawDocId) !== true) {
-      skippedUncheckedDocs += 1;
-      continue;
+    if (manifestState && rawDocId) {
+      const docState = manifestState.get(rawDocId);
+      if (!docState || docState.privacyChecked !== true) {
+        skippedUncheckedDocs += 1;
+        continue;
+      }
+      if (docState.withdrawn) {
+        skippedWithdrawnDocs += 1;
+        continue;
+      }
     }
     const chunk = parseKnowledgeChunk(raw);
     if (!chunk) {
       skippedInvalid += 1;
+      continue;
+    }
+    if (chunk.withdrawn === true) {
+      skippedWithdrawnDocs += 1;
       continue;
     }
     if (seenIds.has(chunk.id)) {
@@ -184,7 +209,7 @@ export function loadBuiltinCorpus(dataDir: string): LoadedCorpus {
     entries.push(chunk);
   }
 
-  return { entries, skippedInvalid, skippedDuplicateIds, skippedUncheckedDocs };
+  return { entries, skippedInvalid, skippedDuplicateIds, skippedUncheckedDocs, skippedWithdrawnDocs };
 }
 
 /** 读取园本补充库（custom.json）；文件不存在视为空库。 */
@@ -200,7 +225,7 @@ export function loadCustomCorpus(dataDir: string): KnowledgeChunk[] {
   const seen = new Set<string>();
   for (const raw of parsed.entries) {
     const chunk = parseKnowledgeChunk(raw, { allowed });
-    if (!chunk || seen.has(chunk.id)) continue;
+    if (!chunk || chunk.withdrawn === true || seen.has(chunk.id)) continue;
     seen.add(chunk.id);
     out.push(chunk);
   }
@@ -229,7 +254,7 @@ export function loadApprovedCorpus(approvedFilePath: string): KnowledgeChunk[] {
     const seen = new Set<string>();
     for (const raw of parsed.entries) {
       const chunk = parseKnowledgeChunk(raw, { allowed: ALL_CATEGORIES });
-      if (!chunk || seen.has(chunk.id)) continue;
+      if (!chunk || chunk.withdrawn === true || seen.has(chunk.id)) continue;
       seen.add(chunk.id);
       out.push(chunk);
     }

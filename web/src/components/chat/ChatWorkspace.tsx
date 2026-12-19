@@ -555,6 +555,10 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
 
                 const traceOpen = Boolean(expandedTraceIds[msg.id]);
                 const artifactMeta = msg.artifact ? getArtifactCardMeta(msg.artifact) : null;
+                // D3：已有对话后续生成的新成果使用“查看新成果”，由教师主动点开，不自动替换原画布
+                const isNewArtifactOffer = Boolean(
+                  msg.artifact && session.messages.some((m) => m.id !== msg.id && m.role === 'assistant')
+                );
                 const blocks = msg.structuredBlocks;
                 const labels = blocks?.labels ?? [
                   '孩子表现',
@@ -739,7 +743,7 @@ export const ChatWorkspace: React.FC<ChatWorkspaceProps> = ({
                             </div>
                           </div>
                           <span className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#2B6E57] px-3.5 py-1.5 text-[13px] font-semibold text-white">
-                            展开右侧方案
+                            {isNewArtifactOffer ? '查看新成果' : '展开右侧方案'}
                             <ChevronRight className="h-4 w-4" aria-hidden="true" />
                           </span>
                         </button>

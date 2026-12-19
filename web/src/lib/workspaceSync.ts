@@ -1,4 +1,4 @@
-import type { ServerWorkspace } from './workspaceClient';
+import { WorkspaceApiError, type ServerWorkspace, type WorkspaceCollectionRoute } from './workspaceClient';
 
 /**
  * 工作区加载重试（纯逻辑，可在 Node 测试里直接调用）：
@@ -75,4 +75,190 @@ export async function loadWorkspaceWithRetry(
   if (cancelled()) return { status: 'cancelled' };
   emit({ phase: 'unavailable', attempt: delays.length + 1, message: lastMessage });
   return { status: 'unavailable', message: lastMessage };
+}
+
+/**
+ * D2：工作区保存队列（纯逻辑，可注入 put/定时器在 Node 测试）。
+ * - 每集合只保留最新一份待保存数据（离线期间多次改动不会丢最新状态）；
+ * - 网络断开/5xx 时保留待保存内容并退避重试（1s/2s/4s/8s/15s 循环），不把本地已保存误报成服务器已同步；
+ * - 409 冲突交给 onConflict 合并后重试；只有真正 PUT 成功且待保存清空才回到 synced。
+ */
+export const WORKSPACE_SAVE_RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15000] as const;
+
+export type WorkspaceSaveSyncState = 'synced' | 'saving' | 'offline' | 'error';
+
+export interface WorkspaceSaveSyncDetail {
+  pendingCount: number;
+  error?: string;
+  retryDelayMs?: number;
+}
+
+export function workspaceSaveRetryDelay(attempt: number): number {
+  const index = Math.max(0, attempt - 1);
+  return WORKSPACE_SAVE_RETRY_DELAYS_MS[Math.min(index, WORKSPACE_SAVE_RETRY_DELAYS_MS.length - 1)];
+}
+
+export interface WorkspaceSaveQueueOptions {
+  getVersion: () => number;
+  setVersion: (version: number) => void;
+  put: (
+    collection: WorkspaceCollectionRoute,
+    items: unknown[],
+    expectedVersion: number
+  ) => Promise<{ version: number }>;
+  onState: (state: WorkspaceSaveSyncState, detail: WorkspaceSaveSyncDetail) => void;
+  onConflict?: (collection: WorkspaceCollectionRoute, error: WorkspaceApiError) => Promise<void> | void;
+  /** 某个集合真正 PUT 成功后的回调（用于清除离线补偿数据等） */
+  onSaved?: (collection: WorkspaceCollectionRoute, items: unknown[]) => void;
+  isReady: () => boolean;
+  isBlocked: () => boolean;
+  /** 测试可注入立即/受控定时器；返回取消函数 */
+  schedule?: (fn: () => void, ms: number) => () => void;
+}
+
+export class WorkspaceSaveQueue {
+  private readonly pending = new Map<WorkspaceCollectionRoute, unknown[]>();
+  private running = false;
+  private retryAttempt = 0;
+  private cancelRetry: (() => void) | null = null;
+  private disposed = false;
+  private currentRun: Promise<void> | null = null;
+
+  constructor(private readonly options: WorkspaceSaveQueueOptions) {}
+
+  enqueue(collection: WorkspaceCollectionRoute, items: unknown[]): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    this.pending.set(collection, items);
+    this.emit('saving');
+    return this.kick();
+  }
+
+  /** 网络恢复/页面重新可见时立即重试，不等待退避计时器。 */
+  retryNow(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    this.clearRetryTimer();
+    this.retryAttempt = 0;
+    return this.kick();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.clearRetryTimer();
+    this.pending.clear();
+  }
+
+  pendingCount(): number {
+    return this.pending.size;
+  }
+
+  private emit(state: WorkspaceSaveSyncState, error?: string, retryDelayMs?: number): void {
+    if (this.disposed) return;
+    const detail: WorkspaceSaveSyncDetail = { pendingCount: this.pending.size };
+    if (error) detail.error = error;
+    if (retryDelayMs !== undefined) detail.retryDelayMs = retryDelayMs;
+    this.options.onState(state, detail);
+  }
+
+  private clearRetryTimer(): void {
+    if (this.cancelRetry) {
+      try {
+        this.cancelRetry();
+      } catch {
+        // ignore
+      }
+      this.cancelRetry = null;
+    }
+  }
+
+  private scheduleRetry(state: WorkspaceSaveSyncState, error: string): void {
+    if (this.disposed) return;
+    this.clearRetryTimer();
+    this.retryAttempt += 1;
+    const delay = workspaceSaveRetryDelay(this.retryAttempt);
+    this.emit(state, error, delay);
+    const schedule =
+      this.options.schedule ??
+      ((fn: () => void, ms: number) => {
+        const timer = setTimeout(fn, ms);
+        return () => clearTimeout(timer);
+      });
+    this.cancelRetry = schedule(() => {
+      this.cancelRetry = null;
+      if (this.disposed) return;
+      void this.kick();
+    }, delay);
+  }
+
+  private kick(): Promise<void> {
+    if (this.running && this.currentRun) return this.currentRun;
+    this.running = true;
+    const loop = this.runLoop().finally(() => {
+      this.running = false;
+      this.currentRun = null;
+    });
+    this.currentRun = loop;
+    return loop;
+  }
+
+  private async runLoop(): Promise<void> {
+    while (this.pending.size > 0) {
+      if (this.disposed) return;
+      if (!this.options.isReady() || this.options.isBlocked()) return;
+      const first = this.pending.entries().next().value as [WorkspaceCollectionRoute, unknown[]] | undefined;
+      if (!first) break;
+      const [collection, items] = first;
+      try {
+        const res = await this.options.put(collection, items, this.options.getVersion());
+        this.options.setVersion(res.version);
+        this.retryAttempt = 0;
+        this.clearRetryTimer();
+        // 保存期间如果同一集合又更新了，保留最新一份继续下一轮
+        if (this.pending.get(collection) === items) this.pending.delete(collection);
+        this.options.onSaved?.(collection, items);
+      } catch (err) {
+        const apiError = err instanceof WorkspaceApiError ? err : null;
+        if (!apiError) {
+          this.scheduleRetry('error', err instanceof Error && err.message ? err.message : '保存工作区失败');
+          return;
+        }
+        if (apiError.code === 'NETWORK') {
+          this.scheduleRetry('offline', apiError.message || '当前网络不可用');
+          return;
+        }
+        if (apiError.status === 409 || apiError.code === 'WORKSPACE_CONFLICT') {
+          try {
+            await this.options.onConflict?.(collection, apiError);
+          } catch (conflictErr) {
+            // 合并失败（如重新拉取服务端失败）：保留待保存数据，退避后重试
+            this.scheduleRetry(
+              'error',
+              conflictErr instanceof Error && conflictErr.message ? conflictErr.message : '合并服务端更新失败'
+            );
+            return;
+          }
+          if (this.options.isBlocked()) {
+            this.pending.delete(collection);
+            this.emit('error', '其他页面刚刚保存了更新，请重新加载');
+            return;
+          }
+          // 若合并流程没有把该集合重新入队（无可合并的本地新增），说明已处理完这次冲突
+          if (this.pending.get(collection) === items) this.pending.delete(collection);
+          continue;
+        }
+        if (apiError.status === 401) {
+          // 登录过期由 workspaceClient 触发统一退出；这里不无限重试
+          this.pending.clear();
+          this.emit('error', apiError.message || '登录已过期');
+          return;
+        }
+        this.scheduleRetry('error', apiError.message || '保存工作区失败');
+        return;
+      }
+    }
+    if (this.pending.size === 0) {
+      this.retryAttempt = 0;
+      this.clearRetryTimer();
+      this.emit('synced');
+    }
+  }
 }

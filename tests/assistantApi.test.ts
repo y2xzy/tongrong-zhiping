@@ -367,10 +367,21 @@ describe('智能助手接口（/api/assistant/*）', () => {
     expect(sse.status).toBe(200);
     const runGet = await api(`/api/assistant/runs/${runId}`, { cookie: teacherA.cookie });
     expect(runGet.status).toBe(200);
-    expect(runGet.json.run.status).toBe('failed');
+    expect(runGet.json.run.status).toBe('needs_input');
+    expect(runGet.json.run.currentStepId).toBe('s1');
+    expect(runGet.json.run.needsInputSince).toBeTruthy();
+    expect(runGet.json.run.errorCategory).toBe('NEEDS_INPUT');
     expect(runGet.json.run.steps[0].status).toBe('needs_input');
     expect(runGet.json.run.steps[0].error.code).toBe('NEEDS_INPUT');
+    expect(runGet.json.run.steps[0].idempotencyKey).toBe(`step:${runId}:s1`);
+    expect(runGet.json.run.steps[0].attempts).toBe(1);
     expect(runGet.json.run.steps[0].artifact).toBeUndefined();
+    // 事件日志带递增序号，summary 为 paused-less 的 needs_input
+    expect(runGet.json.run.events.length).toBeGreaterThan(0);
+    expect(runGet.json.run.events.map((e: any) => e.seq)).toEqual(
+      runGet.json.run.events.map((_: unknown, i: number) => i + 1)
+    );
+    expect(runGet.json.run.eventSeq).toBe(runGet.json.run.events.length);
     const summary = sse.events.find((e) => e.event === 'summary');
     expect(summary?.data.replyText).toContain('请把原来的教案内容粘贴或拍照发给我');
     expect(summary?.data.replyText).toContain('补充后请点「继续完成计划」，会接着原来的步骤往下做，不用重新描述全部任务。');
@@ -486,7 +497,7 @@ describe('智能助手接口（/api/assistant/*）', () => {
     expect(cancel.json.code).toBe('RUN_NOT_FOUND');
   });
 
-  it('B16 已终态 run 再次 POST /run → 回放 SSE（plan→step→summary），不再调用工具', async () => {
+  it('B16 已终态 run 再次 POST /run → 回放持久化事件日志（含 seq），plan→step→summary 且不再调用工具', async () => {
     expect(completedRunId).toBeTruthy();
     const calls = stubModelFetch(() => {
       throw new Error('终态回放不应再调用模型');
@@ -497,11 +508,37 @@ describe('智能助手接口（/api/assistant/*）', () => {
     const kinds = sse.events.map((e) => e.event);
     expect(kinds[0]).toBe('plan');
     expect(kinds[kinds.length - 1]).toBe('summary');
-    expect(kinds.filter((k) => k === 'step').length).toBe(2);
-    expect(sse.events[0].data.status).toBe('completed');
+    // 事件日志完整记录每步 running/completed 两个事件（2 步 × 2 = 4 条 step）
+    expect(kinds.filter((k) => k === 'step').length).toBe(4);
+    expect(
+      sse.events
+        .filter((e) => e.event === 'step')
+        .map((e) => `${e.data.stepId}:${e.data.status}`)
+    ).toEqual(['s1:running', 's1:completed', 's2:running', 's2:completed']);
+    // 事件日志附带递增 seq（data.seq），供断线重连游标使用
+    const seqs = sse.events.map((e) => e.data.seq);
+    expect(seqs.every((n: unknown) => typeof n === 'number' && (n as number) > 0)).toBe(true);
+    expect([...seqs].sort((a: number, b: number) => a - b)).toEqual(seqs);
+    expect(new Set(seqs).size).toBe(seqs.length);
+    expect(sse.text).toContain('id: 1');
+    // plan 事件是执行开始时的快照
+    expect(sse.events[0].data.status).toBe('running');
     const summary = sse.events[sse.events.length - 1];
     expect(summary.data.status).toBe('completed');
     expect(summary.data.replyText).toContain('都处理好了：');
+
+    // 使用游标回放：只返回 seq 大于游标的事件
+    const midCursor = seqs[Math.floor(seqs.length / 2)];
+    const tail = await api(`/api/assistant/runs/${completedRunId}/events?cursor=${midCursor}`, {
+      cookie: teacherA.cookie,
+      headers: { Accept: 'text/event-stream' }
+    });
+    expect(tail.status).toBe(200);
+    const tailEvents = parseSse(tail.text);
+    expect(tailEvents.length).toBeGreaterThan(0);
+    expect(tailEvents.every((e) => e.data.seq > midCursor)).toBe(true);
+    expect(tailEvents[tailEvents.length - 1].event).toBe('summary');
+    expect(calls.length).toBe(0);
   });
 
   it('B15 同一用户已有 running run 时再 POST /run 另一个 → 409 ANOTHER_RUN_ACTIVE', async () => {

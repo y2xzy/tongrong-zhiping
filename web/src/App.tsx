@@ -22,6 +22,7 @@ import type {
 import { executeChatTurn } from './lib/agentClient';
 import { fetchMe, logout, type AuthUser } from './lib/authClient';
 import { shouldConsiderAssistant } from '@shared/assistant/trigger';
+import { extractSceneChildAlias } from '@shared/childAlias';
 import { isTerminalRunStatus } from '@shared/assistant/types';
 import type { AssistantRun, AssistantRunEvent, AssistantRunStatus, AssistantStepState } from '@shared/assistant/types';
 import {
@@ -32,6 +33,7 @@ import {
   planAssistantTurn,
   resumeAssistantStep,
   runAssistantPlan,
+  streamAssistantRunEvents,
   type AssistantRunView
 } from './lib/assistantClient';
 import {
@@ -60,7 +62,15 @@ import {
   type ServerWorkspace,
   type WorkspaceCollectionRoute
 } from './lib/workspaceClient';
-import { loadWorkspaceWithRetry } from './lib/workspaceSync';
+import { loadWorkspaceWithRetry, WorkspaceSaveQueue, type WorkspaceSaveSyncState } from './lib/workspaceSync';
+import { mergeChatResponseIntoSession } from './lib/chatSessionPolicy';
+import {
+  clearOfflineCompensationForSessions,
+  mergeOfflineCompensationIntoSessions,
+  readOfflineCompensation,
+  syncOfflineCompensation
+} from './lib/offlineCompensation';
+import { findUnfinishedAssistantTask } from './lib/assistantRestore';
 import { LegacyImportDialog } from './components/common/LegacyImportDialog';
 import { FeedbackDialog } from './components/common/FeedbackDialog';
 import {
@@ -237,7 +247,12 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   /** 服务端乐观锁版本号：每次成功 PUT 后更新为服务端返回的新版本 */
   const workspaceVersionRef = useRef(0);
   const workspaceReadyRef = useRef(false);
-  const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  // D2：工作区保存同步状态，只有服务端 PUT 真正成功才显示已同步
+  const [workspaceSyncState, setWorkspaceSyncState] = useState<WorkspaceSaveSyncState>('synced');
+  const [workspaceSyncNote, setWorkspaceSyncNote] = useState<string | null>(null);
+  const saveQueueInstanceRef = useRef<WorkspaceSaveQueue | null>(null);
+  const workspacePhaseRef = useRef(workspacePhase);
+  workspacePhaseRef.current = workspacePhase;
   const skipSaveRef = useRef({
     sessions: false,
     archives: false,
@@ -327,6 +342,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   const lastSendRef = useRef<LastSendOpts | null>(null);
   const runStreamsRef = useRef<Record<string, AbortController>>({});
   const runKeysRef = useRef<Record<string, string>>({});
+  const runCursorsRef = useRef<Record<string, number>>({});
   const restoringRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -407,6 +423,9 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   };
 
   const syncAssistantRunView = (run: AssistantRun, messageId?: string) => {
+    if (typeof run.eventSeq === 'number') {
+      runCursorsRef.current[run.runId] = Math.max(runCursorsRef.current[run.runId] ?? 0, run.eventSeq);
+    }
     patchAssistantRun(run.runId, (view) => ({
       ...view,
       plan: run.plan,
@@ -446,6 +465,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         if (data.reason !== undefined) nextStep.reason = data.reason;
         if (data.outputRef !== undefined) nextStep.outputRef = data.outputRef;
         if (data.error !== undefined) nextStep.error = data.error;
+        if (typeof data.attempts === 'number') nextStep.attempts = data.attempts;
         if (index >= 0) steps[index] = nextStep;
         else steps.push(nextStep);
         const stageTexts = { ...(view.stageTexts ?? {}) };
@@ -482,29 +502,105 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     }
   };
 
-  const pollAssistantRunUntilDone = async (
+  const waitWithSignal = (ms: number, signal: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(() => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+
+  const applyAssistantStreamEvent = (
     runId: string,
-    signal: AbortSignal,
-    messageId?: string
-  ): Promise<void> => {
-    while (!signal.aborted) {
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 1500);
-      });
-      if (signal.aborted) return;
-      let run: AssistantRun | null = null;
-      try {
-        run = await getAssistantRun(runId);
-      } catch {
-        return;
-      }
-      if (!run) {
-        patchAssistantRun(runId, { expired: true });
-        return;
-      }
-      syncAssistantRunView(run, messageId);
-      if (isTerminalRunStatus(run.status)) return;
+    messageId: string | undefined,
+    event: AssistantRunEvent,
+    state: { sawSummary: boolean }
+  ) => {
+    const seq = typeof (event as { seq?: unknown }).seq === 'number' ? Number((event as { seq?: number }).seq) : 0;
+    if (seq > 0) {
+      runCursorsRef.current[runId] = Math.max(runCursorsRef.current[runId] ?? 0, seq);
     }
+    if (event.event === 'summary') state.sawSummary = true;
+    handleAssistantRunEvent(runId, messageId, event);
+  };
+
+  /** 按已保存的 seq 游标重连/接续事件流：只订阅，不重新发起任务；断线不把任务标记为失败。 */
+  const attachAssistantRunStream = async (
+    runId: string,
+    messageId: string | undefined,
+    controller: AbortController
+  ): Promise<void> => {
+    for (let attempt = 0; attempt < 8 && !controller.signal.aborted; attempt += 1) {
+      const cursor = runCursorsRef.current[runId] ?? 0;
+      const state = { sawSummary: false };
+      try {
+        await streamAssistantRunEvents(
+          runId,
+          cursor,
+          (event) => applyAssistantStreamEvent(runId, messageId, event, state),
+          controller.signal
+        );
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof AssistantApiError) {
+          if (error.status === 404) {
+            patchAssistantRun(runId, { expired: true });
+            return;
+          }
+          if (error.status === 401) return;
+        }
+        // 网络抖动/5xx：退避后带游标重连
+      }
+      if (state.sawSummary || controller.signal.aborted) return;
+
+      try {
+        const run = await getAssistantRun(runId);
+        if (!run) {
+          patchAssistantRun(runId, { expired: true });
+          return;
+        }
+        syncAssistantRunView(run, messageId);
+        if (
+          isTerminalRunStatus(run.status) ||
+          run.status === 'awaiting_confirmation' ||
+          run.status === 'needs_input' ||
+          run.status === 'paused'
+        ) {
+          return;
+        }
+      } catch {
+        // 快照也拿不到：继续按游标重试
+      }
+      await waitWithSignal(500 * (attempt + 1), controller.signal);
+    }
+    if (!controller.signal.aborted) {
+      patchAssistantRun(runId, {
+        errorText: '连接暂时断开，任务可能还在后台继续；请稍后刷新页面查看进度。'
+      });
+    }
+  };
+
+  const startAssistantRunEventReconnect = (runId: string, messageId?: string): void => {
+    runStreamsRef.current[runId]?.abort();
+    const controller = new AbortController();
+    runStreamsRef.current[runId] = controller;
+    void (async () => {
+      try {
+        await attachAssistantRunStream(runId, messageId, controller);
+      } finally {
+        if (runStreamsRef.current[runId] === controller) delete runStreamsRef.current[runId];
+        void syncAfterServerWrite();
+      }
+    })();
   };
 
   const startAssistantRunStream = async (
@@ -515,18 +611,32 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     runStreamsRef.current[runId]?.abort();
     const controller = new AbortController();
     runStreamsRef.current[runId] = controller;
+    const state = { sawSummary: false };
     try {
       await runAssistantPlan(
         runId,
         idempotencyKey,
-        (event) => handleAssistantRunEvent(runId, messageId, event),
-        controller.signal
+        (event) => applyAssistantStreamEvent(runId, messageId, event, state),
+        controller.signal,
+        runCursorsRef.current[runId] ?? 0
       );
+      if (!state.sawSummary && !controller.signal.aborted) {
+        await attachAssistantRunStream(runId, messageId, controller);
+      }
     } catch (error) {
       if (controller.signal.aborted) return;
       if (error instanceof AssistantApiError && error.code === 'RUN_ALREADY_RUNNING') {
-        // 服务端还在执行（例如刚刷新过页面）：改为轮询直到终态。
-        await pollAssistantRunUntilDone(runId, controller.signal, messageId);
+        // 服务端已在执行（并发重复回调/刷新）：不重发任务，改为按游标接续事件流
+        await attachAssistantRunStream(runId, messageId, controller);
+        return;
+      }
+      if (
+        !(error instanceof AssistantApiError) &&
+        error instanceof Error &&
+        error.message.includes('连不上云端工作台服务')
+      ) {
+        // 网络抖动：按现有游标重连事件流，不把任务当失败
+        await attachAssistantRunStream(runId, messageId, controller);
         return;
       }
       patchAssistantRun(runId, {
@@ -623,25 +733,23 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       followUps: resp.followUps,
       structuredBlocks: resp.structuredBlocks
     };
-
+    const before = collectionsRef.current.sessions.find((s) => s.id === targetId);
+    const hadAssistantReply = Boolean(before?.messages.some((m) => m.role === 'assistant'));
+    const shouldActivateArtifact = Boolean(resp.artifact) && !hadAssistantReply;
+    // D3：后续追问只追加消息与新成果（可在消息卡片点“查看新成果”），不覆盖会话原标题与已挂载画布
     setSessions((prev) =>
-      prev.map((s) =>
-        s.id === targetId
-          ? {
-              ...s,
-              title: resp.suggestedTitle || s.title,
-              category: resp.suggestedCategory ?? s.category,
-              updatedAt: Date.now(),
-              messages: [...s.messages, assistantMsg],
-              activeMessageId: resp.artifact ? assistantMsg.id : s.activeMessageId,
-              activeArtifact: resp.artifact ?? s.activeArtifact
-            }
-          : s
-      )
+      prev.map((s) => {
+        if (s.id !== targetId) return s;
+        return mergeChatResponseIntoSession(s, resp, assistantMsg, Date.now()).session;
+      })
     );
 
     if (resp.artifact) {
-      openCanvasSafely();
+      if (shouldActivateArtifact) {
+        openCanvasSafely();
+      } else if (hadAssistantReply) {
+        showToast('新成果已生成，可点击消息里的「查看新成果」打开，原会话内容已为您保留');
+      }
       const nextLog: InteractionLogEntry = {
         id: `log-${Date.now()}`,
         timestamp: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
@@ -675,7 +783,10 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     conflictStreakRef.current = 0;
     syncAfterWriteRef.current = Promise.resolve();
     workspaceVersionRef.current = 0;
-    saveQueueRef.current = Promise.resolve();
+    saveQueueInstanceRef.current?.dispose();
+    saveQueueInstanceRef.current = null;
+    setWorkspaceSyncState('synced');
+    setWorkspaceSyncNote(null);
     setWorkspacePhase('loading');
     setWorkspaceError(null);
     setWorkspaceConflict(null);
@@ -697,14 +808,31 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         return;
       }
       const ws = result.workspace;
+      // D2：断网保存失败后刷新页面——把按账号/sessionId 隔离的本地补偿合并回服务端会话，
+      // 合并后立即重新保存；只有服务端 PUT 成功才清除补偿并回到 synced。
+      const compEntries = readOfflineCompensation(user.id);
+      const restored = mergeOfflineCompensationIntoSessions(user.id, ws.sessions);
+      const wsForApply = restored.restoredCount > 0 ? { ...ws, sessions: restored.sessions } : ws;
       workspaceVersionRef.current = ws.version;
       workspaceReadyRef.current = true;
-      applyWorkspaceToState(ws);
+      applyWorkspaceToState(wsForApply);
+      // D7：刷新/重进后若还有未完成的助手任务，自动回到能看到计划卡片的视图与会话，
+      // 避免老师以为任务丢了、反复重复提交。仅恢复视图选择，不自动重发或重跑任务。
+      const unfinishedTask = findUnfinishedAssistantTask(wsForApply.sessions);
+      if (unfinishedTask) {
+        setActiveView(unfinishedTask.view);
+        setActiveSessionId(unfinishedTask.sessionId);
+      }
       setWorkspacePhase('ready');
+      setWorkspaceSyncState('synced');
+      setWorkspaceSyncNote(null);
+      if (compEntries.length > 0 && restored.restoredCount > 0) {
+        void getOrCreateSaveQueue().enqueue('sessions', restored.sessions.filter(hasHistory).slice(0, 200));
+      }
 
       // 旧版本地数据一次性导入提示（已导入/已跳过/当前账号已有云端记录时不打扰）
       const hasCloudData =
-        ws.sessions.length > 0 || ws.archives.length > 0 || ws.savedPlans.length > 0 || ws.interactionLogs.length > 0;
+        wsForApply.sessions.length > 0 || wsForApply.archives.length > 0 || wsForApply.savedPlans.length > 0 || wsForApply.interactionLogs.length > 0;
       let alreadyHandled = false;
       try {
         alreadyHandled =
@@ -746,9 +874,9 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     if (!ws) {
       try {
         ws = await fetchWorkspace();
-      } catch {
+      } catch (err) {
         saveBlockedRef.current = false;
-        return;
+        throw err;
       }
     }
     const local = collectionsRef.current;
@@ -832,31 +960,66 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     return syncAfterWriteRef.current;
   };
 
-  /** 串行保存队列：保证同一时刻只有一个 PUT 在飞，避免同一标签页两次保存互相撞版本 */
-  const saveWorkspaceCollection = (collection: WorkspaceCollectionRoute, items: unknown[]): Promise<void> => {
-    const task = saveQueueRef.current.then(async () => {
-      if (!workspaceReadyRef.current || saveBlockedRef.current) return;
-      try {
-        const res = await putWorkspaceCollection(collection, items, workspaceVersionRef.current);
-        workspaceVersionRef.current = res.version;
-        conflictStreakRef.current = 0;
-      } catch (err) {
-        if (!(err instanceof WorkspaceApiError)) return;
-        if (err.code === 'NETWORK') return; // 网络抖动：保留本地内容，等下一次修改再保存
-        if (err.status === 409 || err.code === 'WORKSPACE_CONFLICT') {
+  const getOrCreateSaveQueue = (): WorkspaceSaveQueue => {
+    if (!saveQueueInstanceRef.current) {
+      saveQueueInstanceRef.current = new WorkspaceSaveQueue({
+        getVersion: () => workspaceVersionRef.current,
+        setVersion: (version) => {
+          workspaceVersionRef.current = version;
+        },
+        put: (collection, items, expectedVersion) => putWorkspaceCollection(collection, items, expectedVersion),
+        onState: (state, detail) => {
+          setWorkspaceSyncState(state);
+          setWorkspaceSyncNote(detail.error ?? null);
+        },
+        onConflict: async (collection, err) => {
           // 连续多次仍冲突（且每次合并重存都没成功）才阻断，避免无限互相覆盖
           if (conflictStreakRef.current >= 2) {
             saveBlockedRef.current = true;
             setWorkspaceConflict('其他页面刚刚保存了更新，请重新加载');
             return;
           }
+          conflictStreakRef.current = Math.min(2, conflictStreakRef.current + 1);
           await mergeWorkspaceAfterConflict(collection, err.serverWorkspace);
-        }
-      }
-    });
-    saveQueueRef.current = task.catch(() => undefined);
-    return saveQueueRef.current;
+        },
+        onSaved: (collection, items) => {
+          if (collection !== 'sessions') return;
+          clearOfflineCompensationForSessions(user.id, items as ChatSession[]);
+        },
+        isReady: () => workspaceReadyRef.current,
+        isBlocked: () => saveBlockedRef.current
+      });
+    }
+    return saveQueueInstanceRef.current;
   };
+
+  /** D2：断线可重试的保存队列；网络失败保留待保存数据并自动重试，只有服务端确认成功才回到已同步 */
+  const saveWorkspaceCollection = (collection: WorkspaceCollectionRoute, items: unknown[]): Promise<void> => {
+    return getOrCreateSaveQueue().enqueue(collection, items);
+  };
+
+  // 页面恢复联网/重新可见时立即重试未保存内容；卸载时清理队列和计时器
+  useEffect(() => {
+    const retry = () => {
+      if (!workspaceReadyRef.current) {
+        if (workspacePhaseRef.current === 'unavailable') setWorkspaceRetryNonce((n) => n + 1);
+        return;
+      }
+      if (saveBlockedRef.current) return;
+      void saveQueueInstanceRef.current?.retryNow();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') retry();
+    };
+    window.addEventListener('online', retry);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('online', retry);
+      document.removeEventListener('visibilitychange', onVisibility);
+      saveQueueInstanceRef.current?.dispose();
+      saveQueueInstanceRef.current = null;
+    };
+  }, []);
 
   // 变更后防抖写回服务端（只有工作区加载成功过才写；刚载入/刚合并的数据不重复回写）
   useEffect(() => {
@@ -866,9 +1029,17 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
       skipSaveRef.current.sessions = false;
       return;
     }
+    // D2：计划消息一出现就写入按账号/sessionId 隔离的本地补偿区；服务端 PUT 成功后才清除。
+    // 必须在 skipSave 消费之后写，避免工作区刚载入时把服务端已有的计划误记为“未保存补偿”。
+    syncOfflineCompensation(user.id, sessions);
+    const hasAssistantDeliverable = sessions.some((s) =>
+      s.messages.some((m) => m.role === 'assistant' && (Boolean(m.artifact) || Boolean(m.assistant?.runId) || Boolean(m.classAsk)))
+    );
+    // 计划卡/成果/班型追问出现时尽快落服务端，降低断线或刷新丢卡片的窗口
+    const saveDelay = hasAssistantDeliverable ? 80 : 600;
     const timer = window.setTimeout(() => {
       void saveWorkspaceCollection('sessions', sessions.filter(hasHistory).slice(0, 200));
-    }, 600);
+    }, saveDelay);
     return () => window.clearTimeout(timer);
   }, [sessions, workspaceReady]);
 
@@ -1031,10 +1202,9 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
             return;
           }
           syncAssistantRunView(run, msg.id);
-          if (run.status === 'running') {
-            const key = runKeysRef.current[runId] ?? crypto.randomUUID();
-            runKeysRef.current[runId] = key;
-            void startAssistantRunStream(runId, key, msg.id);
+          if (run.status === 'running' || run.status === 'queued') {
+            // 刷新/重进后按事件游标接续订阅，绝不重新 POST /run 启动第二个执行
+            startAssistantRunEventReconnect(runId, msg.id);
           }
         })
         .catch(() => undefined)
@@ -1115,6 +1285,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
   ) => {
     // 新任务的班型只从当前会话已确认的 classContext 推导，绝不使用旧 session.ageGroup / 全局默认班型
     const confirmedAgeGroup = classContextToAgeGroup(classContext) ?? undefined;
+    const effectiveChildAlias = opts.childAliasHint?.trim() || sessionSnapshot?.childAlias?.trim() || '';
     const historyForTurn = (sessionSnapshot?.messages ?? [])
       .filter((m) => m.content.trim().length > 0 && !m.classAsk)
       .slice(-6)
@@ -1142,7 +1313,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           activeArtifact: sessionSnapshot?.activeArtifact ?? null,
           ageGroupHint: confirmedAgeGroup,
           sceneHint: opts.sceneHint,
-          childAliasHint: opts.childAliasHint,
+          childAliasHint: effectiveChildAlias || undefined,
           allowCreateCompanionActivity: opts.allowCreateCompanionActivity,
           classContext
         });
@@ -1210,7 +1381,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           preferredIntent: opts.intent,
           ageGroupHint: confirmedAgeGroup,
           sceneHint: opts.sceneHint,
-          childAliasHint: opts.childAliasHint,
+          childAliasHint: effectiveChildAlias || undefined,
           specialNeedsNote: opts.specialNeedsNote,
           allowCreateCompanionActivity: opts.allowCreateCompanionActivity,
           history: historyForTurn,
@@ -1298,6 +1469,12 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     const forceAssistant = isAssistantView || currentSession?.kind === 'assistant';
     // 向导里老师本次明确选择的班型：作为当前会话的 classContext 写入，不写全局默认班型
     const chosenClass = opts.classChoice ? applyTeacherClassChoice({ classType: opts.classChoice }) : undefined;
+    // D5：识别“入园问好：陈晨”等“场景：化名”句式，把化名保存在会话里供后续追问沿用
+    const sceneAlias = extractSceneChildAlias(opts.text);
+    const effectiveAlias = sceneAlias || opts.childAliasHint?.trim() || currentSession?.childAlias?.trim() || '';
+    const turnOpts: LastSendOpts = effectiveAlias
+      ? { ...opts, childAliasHint: effectiveAlias }
+      : opts;
 
     const userMsg: ChatMessage = {
       id: `msg-${Date.now()}-u`,
@@ -1318,6 +1495,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
         kind: forceAssistant ? 'assistant' : base.kind ?? 'chat',
         // 只读旧数据兼容字段 ageGroup 不再写入；新任务班型只看 classContext
         ...(chosenClass ? { classContext: chosenClass, pendingAssistantTurn: undefined } : {}),
+        ...(effectiveAlias ? { childAlias: effectiveAlias } : {}),
         workshopPreview: false,
         title: forceAssistant
           ? '融合教研助手'
@@ -1363,7 +1541,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           text: pending.text,
           intent: pending.intent ?? 'auto',
           sceneHint: pending.sceneHint,
-          childAliasHint: pending.childAliasHint,
+          childAliasHint: pending.childAliasHint || effectiveAlias || undefined,
           specialNeedsNote: pending.specialNeedsNote,
           overrideSessionId: targetId
         };
@@ -1414,7 +1592,7 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           text: opts.text,
           intent: opts.intent,
           sceneHint: opts.sceneHint,
-          childAliasHint: opts.childAliasHint,
+          childAliasHint: effectiveAlias || undefined,
           specialNeedsNote: opts.specialNeedsNote,
           createdAt: Date.now()
         };
@@ -1440,9 +1618,14 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
     }
 
     const snapshot: ChatSession | undefined = currentSession
-      ? { ...currentSession, messages: [...currentSession.messages, userMsg], classContext: ctxNext }
+      ? {
+          ...currentSession,
+          messages: [...currentSession.messages, userMsg],
+          classContext: ctxNext,
+          ...(effectiveAlias ? { childAlias: effectiveAlias } : {})
+        }
       : undefined;
-    await dispatchTurn(opts, targetId, snapshot, ctxNext, forceAssistant);
+    await dispatchTurn(turnOpts, targetId, snapshot, ctxNext, forceAssistant);
   };
 
   /** 老师点了班型确认卡片：以教师选择为准，写回会话；如有待续任务则从原步骤继续。 */
@@ -2060,6 +2243,41 @@ const Workspace: React.FC<WorkspaceProps> = ({ user, onLogout }) => {
           >
             重新加载
           </button>
+        </div>
+      )}
+
+      {/* D2：只反映服务端真实保存结果；断线/失败时明确告知只保存在本机并自动重试 */}
+      {workspaceReady && workspaceSyncState !== 'synced' && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="workspace-sync-banner"
+          data-sync-state={workspaceSyncState}
+          className={`fixed bottom-5 left-1/2 z-[55] flex max-w-[min(92vw,560px)] -translate-x-1/2 flex-wrap items-center justify-center gap-3 rounded-2xl border px-4 py-2.5 text-[13px] shadow-lg ${
+            workspaceSyncState === 'saving'
+              ? 'border-[rgba(28,43,37,0.14)] bg-white text-[#41524A]'
+              : 'border-[#C96432]/35 bg-[#FCF0E8] text-[#1C2B25]'
+          }`}
+        >
+          <span>
+            {workspaceSyncState === 'saving'
+              ? '正在同步到服务器…'
+              : workspaceSyncState === 'offline'
+                ? '当前网络不稳定，改动只保存在本机，正在自动重试…'
+                : '暂未同步到服务器，改动仍保存在本机，稍后会自动重试'}
+          </span>
+          {workspaceSyncState !== 'saving' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!workspaceReadyRef.current || saveBlockedRef.current) return;
+                void saveQueueInstanceRef.current?.retryNow();
+              }}
+              className="min-h-[30px] rounded-lg border border-[#2B6E57]/30 bg-white px-3 text-[12.5px] font-semibold text-[#2B6E57] hover:bg-[#F2F8F5]"
+            >
+              立即重试
+            </button>
+          )}
         </div>
       )}
 

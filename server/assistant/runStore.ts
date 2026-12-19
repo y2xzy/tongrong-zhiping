@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getRunsDir } from '../auth/paths';
 import { writeFileAtomic } from '../fs/atomicWrite';
+import { normalizeAssistantRun } from './runEvents';
+import { isTombstoned } from '../privacy/tombstones';
 import type { AssistantRun } from '../../shared/assistant/types';
 
 const RUN_ID_PATTERN = /^run_[0-9a-f]{12}$/;
@@ -56,27 +58,48 @@ async function writeAtomic(file: string, run: AssistantRun): Promise<void> {
 
 export async function create(run: AssistantRun): Promise<void> {
   if (!RUN_ID_PATTERN.test(run.runId)) throw new Error('INVALID_RUN_ID');
+  if (isTombstoned('run', run.runId, run.userId) || isTombstoned('account', run.userId, run.userId)) {
+    throw new Error('RUN_TOMBSTONED');
+  }
+  normalizeAssistantRun(run);
   const file = runFile(run.userId, run.runId);
   await enqueue(file, () => writeAtomic(file, run));
 }
 
 export async function get(userId: string, runId: string): Promise<AssistantRun | null> {
   if (!RUN_ID_PATTERN.test(runId)) return null;
+  if (isTombstoned('run', runId, userId) || isTombstoned('account', userId, userId)) return null;
   const file = runFile(userId, runId);
-  try {
-    const raw = await fs.promises.readFile(file, 'utf-8');
-    const parsed: unknown = JSON.parse(raw);
-    if (!isAssistantRunShape(parsed)) return null;
-    // 不属于当前用户 → 当作不存在（不泄露存在性）。
-    if (parsed.userId !== userId || parsed.runId !== runId) return null;
-    return parsed;
-  } catch {
-    return null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      const raw = await fs.promises.readFile(file, 'utf-8');
+      const parsed: unknown = JSON.parse(raw);
+      if (!isAssistantRunShape(parsed)) return null;
+      // 不属于当前用户 → 当作不存在（不泄露存在性）。
+      if (parsed.userId !== userId || parsed.runId !== runId) return null;
+      return normalizeAssistantRun(parsed);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT') return null;
+      // Windows 原子替换瞬间读取可能遇到 EPERM/EACCES/EBUSY：有限重试，避免活跃任务在扫描时“消失”
+      if ((code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') && attempt < 4) {
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 15 * (attempt + 1));
+        });
+        continue;
+      }
+      return null;
+    }
   }
+  return null;
 }
 
 export async function save(run: AssistantRun): Promise<void> {
   if (!RUN_ID_PATTERN.test(run.runId)) throw new Error('INVALID_RUN_ID');
+  if (isTombstoned('run', run.runId, run.userId) || isTombstoned('account', run.userId, run.userId)) {
+    throw new Error('RUN_TOMBSTONED');
+  }
+  normalizeAssistantRun(run);
   run.updatedAt = new Date().toISOString();
   const file = runFile(run.userId, run.runId);
   await enqueue(file, () => writeAtomic(file, run));
@@ -102,10 +125,86 @@ export async function listByUser(userId: string): Promise<AssistantRun[]> {
   return runs;
 }
 
-/** 同一用户同一时间只允许一个 running 的 run（可排除指定 runId）。 */
+/** 同一用户同一时间只允许一个 running / queued 的 run（可排除指定 runId）。 */
 export async function existsActiveByUser(userId: string, excludeRunId?: string): Promise<boolean> {
   const runs = await listByUser(userId);
-  return runs.some((run) => run.status === 'running' && run.runId !== excludeRunId);
+  return runs.some(
+    (run) => (run.status === 'running' || run.status === 'queued') && run.runId !== excludeRunId
+  );
+}
+
+/** 启动恢复扫描：列出数据目录下所有账号的 run（跳过损坏/不合法文件）。 */
+export async function listAllRuns(): Promise<AssistantRun[]> {
+  const root = getRunsDir();
+  let userDirs: string[];
+  try {
+    userDirs = await fs.promises.readdir(root);
+  } catch {
+    return [];
+  }
+  const all: AssistantRun[] = [];
+  for (const dirName of userDirs) {
+    const dir = path.join(root, dirName);
+    let stat: fs.Stats;
+    try {
+      stat = await fs.promises.stat(dir);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory()) continue;
+    let names: string[];
+    try {
+      names = await fs.promises.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith('.json')) continue;
+      const runId = name.slice(0, -'.json'.length);
+      if (!RUN_ID_PATTERN.test(runId)) continue;
+      const file = path.join(dir, name);
+      try {
+        const raw = await fs.promises.readFile(file, 'utf-8');
+        const parsed: unknown = JSON.parse(raw);
+        if (!isAssistantRunShape(parsed)) continue;
+        if (parsed.runId !== runId) continue;
+        if (path.join(userDir(parsed.userId), `${parsed.runId}.json`) !== file) continue;
+        if (isTombstoned('run', parsed.runId, parsed.userId) || isTombstoned('account', parsed.userId, parsed.userId)) {
+          continue;
+        }
+        all.push(normalizeAssistantRun(parsed));
+      } catch {
+        // 单个损坏文件不影响其他任务恢复
+      }
+    }
+  }
+  all.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  return all;
+}
+
+/** 跨账号查找某 run 的归属（仅用于越权访问审计，不向请求方泄露）。 */
+export async function findRunOwner(runId: string): Promise<string | null> {
+  if (!RUN_ID_PATTERN.test(runId)) return null;
+  const root = getRunsDir();
+  let dirs: string[];
+  try {
+    dirs = await fs.promises.readdir(root);
+  } catch {
+    return null;
+  }
+  for (const dirName of dirs) {
+    const file = path.join(root, dirName, `${runId}.json`);
+    try {
+      const raw = await fs.promises.readFile(file, 'utf-8');
+      const parsed: unknown = JSON.parse(raw);
+      if (isAssistantRunShape(parsed) && parsed.runId === runId && safeSegment(parsed.userId) === dirName) {
+        return parsed.userId;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
 }
 
 export interface AssistantRunStore {
@@ -113,6 +212,7 @@ export interface AssistantRunStore {
   get(userId: string, runId: string): Promise<AssistantRun | null>;
   save(run: AssistantRun): Promise<void>;
   listByUser(userId: string): Promise<AssistantRun[]>;
+  listAllRuns(): Promise<AssistantRun[]>;
   existsActiveByUser(userId: string, excludeRunId?: string): Promise<boolean>;
 }
 
@@ -121,5 +221,6 @@ export const runStore: AssistantRunStore = {
   get,
   save,
   listByUser,
+  listAllRuns,
   existsActiveByUser
 };

@@ -3,6 +3,8 @@ import { Router, type Request, type Response } from 'express';
 import { getAuthUser, requireAuth, requireDeveloper } from '../auth/middleware';
 import { getWorkspace, listAllRecords, upsertRecord } from '../workspace/store';
 import { sanitizePersonalInfo } from '../kb/adminStore';
+import { appendPrivacyAudit, redactSensitiveText } from '../privacy/audit';
+import { describeForeignClaim, findForeignOwnerClaim } from '../privacy/ownership';
 
 /**
  * 教师反馈：
@@ -37,17 +39,46 @@ export function maskFeedbackText(raw: string): MaskResult {
   const sanitized = sanitizePersonalInfo(clipped);
   const hitKinds = Array.from(new Set(sanitized.hits.map((h) => h.label)));
   let secretHits = 0;
-  let maskedText = sanitized.text
-    .replace(/sk-[A-Za-z0-9_-]{8,}/g, () => {
-      secretHits += 1;
-      return 'sk-****';
-    })
-    .replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, () => {
-      secretHits += 1;
-      return 'Bearer ****';
-    });
+  let maskedText = redactSensitiveText(
+    sanitized.text
+      .replace(/sk-[A-Za-z0-9_-]{8,}/g, () => {
+        secretHits += 1;
+        return 'sk-****';
+      })
+      .replace(/Bearer\s+[A-Za-z0-9._-]{10,}/gi, () => {
+        secretHits += 1;
+        return 'Bearer ****';
+      })
+  );
   if (secretHits > 0) hitKinds.push('疑似密钥或令牌');
+  if (/Cookie\s*[:=]|trzp_session=/i.test(clipped) || /api[_-]?key\s*[:=]/i.test(clipped)) {
+    hitKinds.push('疑似密钥或凭据');
+    secretHits += 1;
+  }
   return { maskedText, maskedCount: sanitized.hits.length + secretHits, hitKinds };
+}
+
+function maskDisplayName(name: string): string {
+  const trimmed = String(name ?? '').trim();
+  if (!trimmed) return '';
+  return `${trimmed.slice(0, 1)}**`;
+}
+
+/** 读取历史反馈时再次兜底脱敏，兼容升级前可能保存过原始备注/会话标题的记录。 */
+export function sanitizeStoredFeedback(record: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...record };
+  if (typeof out.maskedText === 'string') out.maskedText = redactSensitiveText(out.maskedText);
+  if (typeof out.comment === 'string') out.comment = redactSensitiveText(out.comment);
+  if (typeof out.sessionTitle === 'string') out.sessionTitle = redactSensitiveText(out.sessionTitle);
+  if (typeof out.devNote === 'string') out.devNote = redactSensitiveText(out.devNote);
+  if (typeof out.ownerDisplayName === 'string') out.ownerDisplayName = maskDisplayName(out.ownerDisplayName);
+  if (out.handledBy && typeof out.handledBy === 'object') {
+    const handled = out.handledBy as Record<string, unknown>;
+    if (typeof handled.displayName === 'string') {
+      out.handledBy = { ...handled, displayName: maskDisplayName(handled.displayName) };
+    }
+  }
+  return out;
 }
 
 interface ResolvedTarget {
@@ -99,10 +130,37 @@ function fail(res: Response, status: number, code: string, message: string): voi
   res.status(status).json({ ok: false, code, message });
 }
 
+function getSessionOwnerForAudit(sessionId: string): string | null {
+  try {
+    const found = listAllRecords('sessions').find((item) => item.id === sessionId);
+    return found && typeof found.ownerUserId === 'string' ? found.ownerUserId : null;
+  } catch {
+    return null;
+  }
+}
+
 /** /api/feedback —— 教师反馈（预览、提交、查看自己的）。 */
 export function createFeedbackRouter(): Router {
   const router = Router();
   router.use(requireAuth);
+  router.use((req: Request, res: Response, next) => {
+    const user = getAuthUser(req);
+    const claim = findForeignOwnerClaim(req, user.id);
+    if (claim) {
+      appendPrivacyAudit({
+        action: 'authz_denied',
+        actorUserId: user.id,
+        actorUsername: user.username,
+        resourceType: 'feedback',
+        resourceId: req.path,
+        outcome: 'denied',
+        detail: { field: describeForeignClaim(claim) }
+      });
+      fail(res, 403, 'FORBIDDEN_OWNER', '只能访问自己的反馈。');
+      return;
+    }
+    next();
+  });
 
   router.post('/preview', (req: Request, res: Response) => {
     try {
@@ -117,6 +175,21 @@ export function createFeedbackRouter(): Router {
       if (body.sessionId) {
         const target = resolveFeedbackTarget(user.id, body);
         if (!target) {
+          const sessionId = typeof body.sessionId === 'string' ? body.sessionId : '';
+          if (sessionId) {
+            const owner = getSessionOwnerForAudit(sessionId);
+            if (owner && owner !== user.id) {
+              appendPrivacyAudit({
+                action: 'authz_denied',
+                actorUserId: user.id,
+                actorUsername: user.username,
+                ownerUserId: owner,
+                resourceType: 'session',
+                resourceId: sessionId,
+                outcome: 'denied'
+              });
+            }
+          }
           fail(res, 404, 'NOT_FOUND', '找不到要反馈的内容。');
           return;
         }
@@ -147,6 +220,21 @@ export function createFeedbackRouter(): Router {
       if (body.sessionId) {
         const resolved = resolveFeedbackTarget(user.id, body);
         if (!resolved) {
+          const sessionIdRaw = typeof body.sessionId === 'string' ? body.sessionId : '';
+          if (sessionIdRaw) {
+            const owner = getSessionOwnerForAudit(sessionIdRaw);
+            if (owner && owner !== user.id) {
+              appendPrivacyAudit({
+                action: 'authz_denied',
+                actorUserId: user.id,
+                actorUsername: user.username,
+                ownerUserId: owner,
+                resourceType: 'session',
+                resourceId: sessionIdRaw,
+                outcome: 'denied'
+              });
+            }
+          }
           fail(res, 404, 'NOT_FOUND', '找不到要反馈的内容。');
           return;
         }
@@ -159,8 +247,11 @@ export function createFeedbackRouter(): Router {
           sessionTitle: ''
         };
       }
-      const combined = [target.text, comment].filter(Boolean).join('\n');
-      const masked = maskFeedbackText(combined);
+      const commentMasked = maskFeedbackText(comment);
+      // 不保存完整聊天原文：session 范围只保存教师填写的反馈；其他范围最多保留脱敏后的 200 字目标摘要
+      const targetExcerpt = scope === 'session' ? '' : maskFeedbackText(target.text).maskedText.slice(0, 200);
+      const storedCombined = [targetExcerpt, commentMasked.maskedText].filter(Boolean).join('\n').slice(0, 600);
+      const masked = maskFeedbackText(storedCombined);
       if (masked.maskedText.trim().length < 2) {
         fail(res, 400, 'BAD_REQUEST', '请填写反馈内容。');
         return;
@@ -171,16 +262,18 @@ export function createFeedbackRouter(): Router {
         id: `fb_${crypto.randomBytes(6).toString('hex')}`,
         ownerUserId: user.id,
         ownerUsername: actor.username,
-        ownerDisplayName: actor.displayName,
+        // 不保存教师真实姓名明文
+        ownerDisplayName: maskDisplayName(actor.displayName),
         scope,
         sessionId: target.sessionId,
         messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
-        sessionTitle: target.sessionTitle,
+        sessionTitle: maskFeedbackText(target.sessionTitle ?? '').maskedText.slice(0, 80),
         rating,
-        comment,
+        // comment 只保存脱敏后的短反馈，不保存原始备注
+        comment: commentMasked.maskedText.slice(0, 500),
         maskedText: masked.maskedText,
-        maskedCount: masked.maskedCount,
-        hitKinds: masked.hitKinds,
+        maskedCount: Math.max(masked.maskedCount, commentMasked.maskedCount),
+        hitKinds: Array.from(new Set([...masked.hitKinds, ...commentMasked.hitKinds])),
         status: 'pending' as FeedbackStatus,
         devNote: '',
         createdAt: now,
@@ -193,8 +286,8 @@ export function createFeedbackRouter(): Router {
           id: record.id,
           scope,
           maskedText: masked.maskedText,
-          maskedCount: masked.maskedCount,
-          hitKinds: masked.hitKinds,
+          maskedCount: record.maskedCount,
+          hitKinds: record.hitKinds,
           status: record.status,
           createdAt: now
         }
@@ -208,9 +301,9 @@ export function createFeedbackRouter(): Router {
     try {
       const user = getAuthUser(req);
       const ws = getWorkspace(user.id);
-      const items = [...(ws.feedbacks as unknown as Array<Record<string, unknown>>)].sort((a, b) =>
-        String(b.createdAt ?? '') < String(a.createdAt ?? '') ? 1 : -1
-      );
+      const items = [...(ws.feedbacks as unknown as Array<Record<string, unknown>>)]
+        .sort((a, b) => (String(b.createdAt ?? '') < String(a.createdAt ?? '') ? 1 : -1))
+        .map(sanitizeStoredFeedback);
       res.json({ ok: true, items });
     } catch {
       fail(res, 500, 'INTERNAL_ERROR', '读取反馈失败，请稍后再试。');
@@ -229,7 +322,7 @@ export function createFeedbackAdminRouter(): Router {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : 'all';
       const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
-      let items = listAllRecords('feedbacks') as unknown as Array<Record<string, unknown>>;
+      let items = (listAllRecords('feedbacks') as unknown as Array<Record<string, unknown>>).map(sanitizeStoredFeedback);
       if (status && status !== 'all' && FEEDBACK_STATUSES.includes(status as FeedbackStatus)) {
         items = items.filter((f) => f.status === status);
       }
@@ -267,7 +360,7 @@ export function createFeedbackAdminRouter(): Router {
       }
       const patch: Record<string, unknown> = {
         id,
-        handledBy: { id: actor.id, username: actor.username, displayName: actor.displayName },
+        handledBy: { id: actor.id, username: actor.username, displayName: maskDisplayName(actor.displayName) },
         handledAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -279,14 +372,14 @@ export function createFeedbackAdminRouter(): Router {
         patch.status = body.status;
       }
       if (body.note !== undefined) {
-        patch.devNote = typeof body.note === 'string' ? body.note.trim().slice(0, 500) : '';
+        patch.devNote = typeof body.note === 'string' ? redactSensitiveText(body.note.trim()).slice(0, 500) : '';
       }
       const owner = String(existing.ownerUserId ?? '');
       if (!owner) {
         fail(res, 400, 'BAD_REQUEST', '反馈归属账号缺失。');
         return;
       }
-      const merged = { ...existing, ...patch };
+      const merged = sanitizeStoredFeedback({ ...existing, ...patch });
       upsertRecord(owner, 'feedbacks', merged as unknown as { id: string }, { bumpVersion: false });
       res.json({ ok: true, item: merged });
     } catch {

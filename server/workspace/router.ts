@@ -14,6 +14,14 @@ import {
   summarizeAllWorkspaces,
   type WorkspaceCollection
 } from './store';
+import { appendPrivacyAudit } from '../privacy/audit';
+import {
+  deleteChildData,
+  deleteClassData,
+  deleteSessionData,
+  findWorkspaceRecordOwner
+} from '../privacy/deletion';
+import { describeForeignClaim, findForeignOwnerClaim } from '../privacy/ownership';
 
 function authError(res: Response, status: number, code: string, message: string): void {
   res.status(status).json({ ok: false, code, message });
@@ -40,6 +48,25 @@ function publicWorkspace(ws: ReturnType<typeof getWorkspace>) {
 export function createWorkspaceRouter(): Router {
   const router = Router();
   router.use(requireAuth);
+  // 所有读取/写入/删除一律只认登录态 user.id；夹带他人 userId/accountId/ownerUserId 的请求显式拒绝并审计
+  router.use((req: Request, res: Response, next) => {
+    const user = getAuthUser(req);
+    const claim = findForeignOwnerClaim(req, user.id);
+    if (claim) {
+      appendPrivacyAudit({
+        action: 'authz_denied',
+        actorUserId: user.id,
+        actorUsername: user.username,
+        resourceType: 'workspace',
+        resourceId: req.path,
+        outcome: 'denied',
+        detail: { field: describeForeignClaim(claim) }
+      });
+      authError(res, 403, 'FORBIDDEN_OWNER', '只能访问自己的数据。');
+      return;
+    }
+    next();
+  });
 
   router.get('/', (req: Request, res: Response) => {
     try {
@@ -100,6 +127,70 @@ export function createWorkspaceRouter(): Router {
       } else {
         authError(res, 500, 'INTERNAL_ERROR', '保存失败，请稍后再试。');
       }
+    }
+  });
+
+  /** P0-3 删除单条会话：同时清理会话记忆、反馈、关联任务/导出与旧缓存复活路径。 */
+  router.delete('/sessions/:id', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const sessionId = String(req.params.id ?? '').trim();
+      if (!sessionId) {
+        authError(res, 400, 'BAD_REQUEST', '缺少要删除的会话标识。');
+        return;
+      }
+      const result = await deleteSessionData(user.id, sessionId, { id: user.id, username: user.username });
+      if (!result) {
+        const owner = findWorkspaceRecordOwner('sessions', sessionId);
+        if (owner && owner !== user.id) {
+          appendPrivacyAudit({
+            action: 'authz_denied',
+            actorUserId: user.id,
+            actorUsername: user.username,
+            ownerUserId: owner,
+            resourceType: 'session',
+            resourceId: sessionId,
+            outcome: 'denied'
+          });
+        }
+        authError(res, 404, 'NOT_FOUND', '找不到这个会话。');
+        return;
+      }
+      res.json({ ok: true, ...result });
+    } catch {
+      authError(res, 500, 'INTERNAL_ERROR', '删除会话失败，请稍后再试。');
+    }
+  });
+
+  /** P0-3 删除孩子（按化名）：清理会话、档案、方案、记忆、反馈、任务、导出与个人知识库相关条目。 */
+  router.delete('/children/:alias', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const alias = String(req.params.alias ?? '').trim();
+      if (!alias || alias.length > 40) {
+        authError(res, 400, 'BAD_REQUEST', '缺少要删除的孩子化名。');
+        return;
+      }
+      const result = await deleteChildData(user.id, alias, { id: user.id, username: user.username });
+      res.json({ ok: true, ...result });
+    } catch {
+      authError(res, 500, 'INTERNAL_ERROR', '删除孩子数据失败，请稍后再试。');
+    }
+  });
+
+  /** P0-3 删除班级（按班型或班级名称）：清理绑定该班级的会话、档案、记忆、反馈、任务与导出。 */
+  router.delete('/classes/:classKey', async (req: Request, res: Response) => {
+    try {
+      const user = getAuthUser(req);
+      const classKey = String(req.params.classKey ?? '').trim();
+      if (!classKey || classKey.length > 60) {
+        authError(res, 400, 'BAD_REQUEST', '缺少要删除的班级标识。');
+        return;
+      }
+      const result = await deleteClassData(user.id, classKey, { id: user.id, username: user.username });
+      res.json({ ok: true, ...result });
+    } catch {
+      authError(res, 500, 'INTERNAL_ERROR', '删除班级数据失败，请稍后再试。');
     }
   });
 

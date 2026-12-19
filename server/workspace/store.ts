@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getWorkspaceDir } from '../auth/paths';
 import { writeFileAtomicSync } from '../fs/atomicWrite';
+import { isRecordTombstoned, isTombstoned } from '../privacy/tombstones';
 
 /**
  * 服务端账号工作区：每个账号一个 JSON 文件（server/data/workspace/<userId>.json）。
@@ -98,13 +99,20 @@ function normalizeRecord(raw: unknown, ownerUserId: string): WorkspaceRecordBase
   return { ...rec, id: rec.id.slice(0, 120), ownerUserId };
 }
 
-function normalizeList(raw: unknown, ownerUserId: string, limit: number): WorkspaceRecordBase[] {
+function normalizeList(
+  raw: unknown,
+  ownerUserId: string,
+  limit: number,
+  collection?: WorkspaceCollection
+): WorkspaceRecordBase[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();
   const out: WorkspaceRecordBase[] = [];
   for (const item of raw) {
     const rec = normalizeRecord(item, ownerUserId);
     if (!rec || seen.has(rec.id)) continue;
+    // 已删除的记录（墓碑）不允许被旧缓存/旧导入重新写回
+    if (collection && isRecordTombstoned(ownerUserId, collection, rec.id)) continue;
     seen.add(rec.id);
     out.push(rec);
     if (out.length >= limit) break;
@@ -117,7 +125,7 @@ function sanitizeWorkspace(raw: unknown, userId: string): WorkspaceData {
   if (!raw || typeof raw !== 'object') return base;
   const src = raw as Record<string, unknown>;
   for (const key of WORKSPACE_COLLECTIONS) {
-    (base[key] as WorkspaceRecordBase[]) = normalizeList(src[key], userId, COLLECTION_LIMITS[key]);
+    (base[key] as WorkspaceRecordBase[]) = normalizeList(src[key], userId, COLLECTION_LIMITS[key], key);
   }
   base.updatedAt = typeof src.updatedAt === 'string' ? src.updatedAt : base.updatedAt;
   // 旧文件没有 version 字段 → 从 1 开始；之后每次写入 +1
@@ -149,6 +157,7 @@ function writeFileAtomic(userId: string, data: WorkspaceData): void {
 }
 
 export function getWorkspace(userId: string): WorkspaceData {
+  if (isTombstoned('account', userId, userId)) return emptyWorkspace(userId);
   const existing = readFileRaw(userId);
   if (existing) return existing;
   const fresh = emptyWorkspace(userId);
@@ -173,6 +182,7 @@ export function replaceCollection(
   itemsRaw: unknown,
   expectedVersionRaw: unknown
 ): { count: number; version: number; updatedAt: string } {
+  if (isTombstoned('account', userId, userId)) throw new Error('ACCOUNT_TOMBSTONED');
   if (typeof expectedVersionRaw !== 'number' || !Number.isFinite(expectedVersionRaw) || expectedVersionRaw < 1) {
     throw new Error('VERSION_REQUIRED');
   }
@@ -182,7 +192,7 @@ export function replaceCollection(
   if (bytes > MAX_COLLECTION_BYTES) throw new Error('PAYLOAD_TOO_LARGE');
   const current = getWorkspace(userId);
   if (current.version !== expectedVersion) throw new WorkspaceConflictError(current);
-  const normalized = normalizeList(itemsRaw, userId, COLLECTION_LIMITS[collection]);
+  const normalized = normalizeList(itemsRaw, userId, COLLECTION_LIMITS[collection], collection);
   if (normalized.length < itemsRaw.length) {
     // 超限或重复 id 时明确报错，避免静默丢数据
     if (normalized.length >= COLLECTION_LIMITS[collection]) throw new Error('TOO_MANY_ITEMS');
@@ -205,9 +215,11 @@ export function upsertRecord(
   record: WorkspaceRecordBase,
   opts: { bumpVersion?: boolean } = {}
 ): { record: WorkspaceRecordBase; version: number; created: boolean } {
+  if (isTombstoned('account', userId, userId)) throw new Error('ACCOUNT_TOMBSTONED');
   const bump = opts.bumpVersion !== false;
   const normalized = normalizeRecord(record, userId);
   if (!normalized) throw new Error('INVALID_ITEMS');
+  if (isRecordTombstoned(userId, collection, normalized.id)) throw new Error('RECORD_TOMBSTONED');
   const current = getWorkspace(userId);
   const list = current[collection] as WorkspaceRecordBase[];
   const idx = list.findIndex((r) => r.id === normalized.id);
@@ -262,6 +274,19 @@ export function clearCollection(
   return { removed, version: current.version };
 }
 
+/**
+ * 服务端内部一次性修改工作区（删除会话/孩子/班级等需要同时改多个集合）。
+ * 由调用方在 mutator 内直接修改传入对象；成功后递增 version 并原子写盘。
+ */
+export function mutateWorkspace<T>(userId: string, mutator: (workspace: WorkspaceData) => T): T {
+  const current = getWorkspace(userId);
+  const result = mutator(current);
+  current.version += 1;
+  current.updatedAt = new Date().toISOString();
+  writeFileAtomic(userId, current);
+  return result;
+}
+
 /** 开发者后台用：列出所有账号某个集合的记录（附带 ownerUserId），只读。 */
 export function listAllRecords(collection: WorkspaceCollection): Array<WorkspaceRecordBase & { ownerUserId: string }> {
   const dir = getWorkspaceDir();
@@ -282,6 +307,7 @@ export function mergeImport(
   userId: string,
   payload: Partial<Record<WorkspaceCollection, unknown>>
 ): { imported: Record<WorkspaceCollection, number>; workspace: WorkspaceData } {
+  if (isTombstoned('account', userId, userId)) throw new Error('ACCOUNT_TOMBSTONED');
   const current = getWorkspace(userId);
   const imported = {
     sessions: 0,
@@ -292,7 +318,7 @@ export function mergeImport(
     memories: 0
   } as Record<WorkspaceCollection, number>;
   for (const key of WORKSPACE_COLLECTIONS) {
-    const incoming = normalizeList(payload?.[key], userId, COLLECTION_LIMITS[key]);
+    const incoming = normalizeList(payload?.[key], userId, COLLECTION_LIMITS[key], key);
     if (incoming.length === 0) continue;
     const existing = current[key] as WorkspaceRecordBase[];
     const ids = new Set(existing.map((r) => r.id));

@@ -11,6 +11,7 @@ import {
   type ModelConfigProbeResult,
   type ModelConfigPublic,
   type ModelProbeCapabilities,
+  type StoredApiKeyState,
   type ThinkingLevel
 } from '../../shared/modelConfig';
 import type { LLMConfig } from '../../shared/types';
@@ -47,10 +48,13 @@ export interface StoredModelConfig {
 
 export class ModelConfigValidationError extends Error {
   field: string;
-  constructor(field: string, message: string) {
+  /** 稳定错误码：普通字段校验为 VALIDATION_ERROR；缺少 SESSION_SECRET 时为 SESSION_SECRET_MISSING */
+  code: string;
+  constructor(field: string, message: string, code = 'VALIDATION_ERROR') {
     super(message);
     this.name = 'ModelConfigValidationError';
     this.field = field;
+    this.code = code;
   }
 }
 
@@ -93,7 +97,8 @@ function encryptApiKey(plain: string): string {
   if (!key) {
     throw new ModelConfigValidationError(
       'apiKey',
-      '服务端缺少 SESSION_SECRET，暂时不能保存 API Key。SESSION_SECRET 丢失或变更会导致已保存的 API Key 无法解密，请先在服务端环境变量中恢复原值。'
+      '服务端缺少 SESSION_SECRET，暂时不能保存 API Key。SESSION_SECRET 丢失或变更会导致已保存的 API Key 无法解密，请先在服务端环境变量中恢复原值。',
+      'SESSION_SECRET_MISSING'
     );
   }
   const iv = randomBytes(12);
@@ -103,33 +108,50 @@ function encryptApiKey(plain: string): string {
   return `${API_KEY_ENC_PREFIX}${iv.toString('base64url')}.${tag.toString('base64url')}.${enc.toString('base64url')}`;
 }
 
-/** 解密失败（如 SESSION_SECRET 丢失或变更）时返回 null，由 resolveApiKey 按优先级回退。 */
-function decryptApiKey(enc: unknown): string | null {
-  if (typeof enc !== 'string' || !enc.startsWith(API_KEY_ENC_PREFIX)) return null;
+/**
+ * 检查后台密文状态（只返回状态，不回显任何密文/明文）：
+ * - none：没有保存密文；
+ * - ok：当前 SESSION_SECRET 可解密；
+ * - secret_missing：服务端缺少 SESSION_SECRET；
+ * - decrypt_failed：SESSION_SECRET 已变更、密文损坏或格式不合法。
+ */
+function inspectStoredApiKey(enc: unknown): { state: StoredApiKeyState; plain: string | null } {
+  if (enc === null || enc === undefined || enc === '') return { state: 'none', plain: null };
+  if (typeof enc !== 'string' || !enc.startsWith(API_KEY_ENC_PREFIX)) return { state: 'decrypt_failed', plain: null };
   const key = encryptionKey();
-  if (!key) return null;
+  if (!key) return { state: 'secret_missing', plain: null };
   try {
     const parts = enc.slice(API_KEY_ENC_PREFIX.length).split('.');
-    if (parts.length !== 3) return null;
+    if (parts.length !== 3) return { state: 'decrypt_failed', plain: null };
     const iv = Buffer.from(parts[0], 'base64url');
     const tag = Buffer.from(parts[1], 'base64url');
     const ciphertext = Buffer.from(parts[2], 'base64url');
     const decipher = createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8');
-    return plain || null;
+    if (!plain) return { state: 'decrypt_failed', plain: null };
+    return { state: 'ok', plain };
   } catch {
-    return null;
+    return { state: 'decrypt_failed', plain: null };
   }
 }
 
-/** 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置；后台密文无法解密时视为未保存后台密钥。 */
-function resolveApiKey(cfg: StoredModelConfig): { apiKey: string; source: 'store' | 'env' | 'none' } {
-  const stored = cfg.apiKeyEncrypted ? decryptApiKey(cfg.apiKeyEncrypted) : null;
-  if (stored) return { apiKey: stored, source: 'store' };
+/**
+ * 密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置；
+ * 后台密文无法解密时不会假装能用，storedKeyState 会明确返回 secret_missing / decrypt_failed，由调用方给出稳定错误提示。
+ */
+function resolveApiKey(cfg: StoredModelConfig): {
+  apiKey: string;
+  source: 'store' | 'env' | 'none';
+  storedKeyState: StoredApiKeyState;
+} {
+  const inspected = inspectStoredApiKey(cfg.apiKeyEncrypted);
+  if (inspected.state === 'ok' && inspected.plain) {
+    return { apiKey: inspected.plain, source: 'store', storedKeyState: 'ok' };
+  }
   const envKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
-  if (envKey) return { apiKey: envKey, source: 'env' };
-  return { apiKey: '', source: 'none' };
+  if (envKey) return { apiKey: envKey, source: 'env', storedKeyState: inspected.state };
+  return { apiKey: '', source: 'none', storedKeyState: inspected.state };
 }
 
 function loadState(): StoredModelConfig {
@@ -264,7 +286,8 @@ export function getPublicModelConfig(): ModelConfigPublic {
     apiKeyFromEnv: Boolean(process.env.DEEPSEEK_API_KEY?.trim()),
     apiKeyConfigured: Boolean(keyInfo.apiKey),
     apiKeySource: keyInfo.source,
-    apiKeyUpdatedAt: keyInfo.source === 'store' ? cfg.apiKeyUpdatedAt ?? null : null,
+    apiKeyStoredState: keyInfo.storedKeyState,
+    apiKeyUpdatedAt: cfg.apiKeyEncrypted ? cfg.apiKeyUpdatedAt ?? null : null,
     temperature: cfg.temperature,
     timeoutMs: cfg.timeoutMs,
     maxTokens: cfg.maxTokens,
@@ -445,12 +468,16 @@ export async function probeModelConfig(
   const baseUrl = (typeof draft.baseUrl === 'string' && draft.baseUrl.trim() ? draft.baseUrl.trim() : cfg.baseUrl).replace(/\/+$/, '');
   // 探查优先使用草稿里待保存的 API Key；没有填写时用后台已保存的密钥，再用环境变量兜底
   let apiKey: string;
+  let storedKeyState: StoredApiKeyState = 'none';
   if (typeof draft.apiKey === 'string' && draft.apiKey.trim().length > 0) {
     apiKey = validateApiKey(draft.apiKey);
   } else if (draft.clearApiKey === true) {
     apiKey = process.env.DEEPSEEK_API_KEY?.trim() || '';
+    storedKeyState = inspectStoredApiKey(cfg.apiKeyEncrypted).state;
   } else {
-    apiKey = resolveApiKey(cfg).apiKey;
+    const resolved = resolveApiKey(cfg);
+    apiKey = resolved.apiKey;
+    storedKeyState = resolved.storedKeyState;
   }
   const timeoutMs = Math.min(
     Math.max(typeof draft.timeoutMs === 'number' && Number.isFinite(draft.timeoutMs) ? draft.timeoutMs : cfg.timeoutMs, 1000),
@@ -460,16 +487,43 @@ export async function probeModelConfig(
   const started = Date.now();
   let result: ModelConfigProbeResult;
   if (!apiKey) {
-    result = {
-      ok: false,
-      connectivity: 'failed',
-      auth: 'unknown',
-      model,
-      latencyMs: 0,
-      message:
-        '尚未配置模型密钥。密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置。请先在开发者后台「模型配置」填写 API Key；后台没有保存时，才会使用服务端环境变量 DEEPSEEK_API_KEY。若 SESSION_SECRET 丢失或变更，后台已保存的密钥将无法解密，需要重新填写。',
-      ...unverifiedCapabilities()
-    };
+    if (storedKeyState === 'secret_missing') {
+      result = {
+        ok: false,
+        code: 'SESSION_SECRET_MISSING',
+        connectivity: 'failed',
+        auth: 'unknown',
+        model,
+        latencyMs: 0,
+        message:
+          '服务端缺少 SESSION_SECRET，后台已保存的 API Key 暂时无法解密（错误码：SESSION_SECRET_MISSING）。请先在服务端环境变量恢复原 SESSION_SECRET；如果找不到原值，需要重新在开发者后台填写 API Key。',
+        ...unverifiedCapabilities()
+      };
+    } else if (storedKeyState === 'decrypt_failed') {
+      result = {
+        ok: false,
+        code: 'API_KEY_DECRYPT_FAILED',
+        connectivity: 'failed',
+        auth: 'unknown',
+        model,
+        latencyMs: 0,
+        message:
+          '后台已保存的 API Key 无法解密（错误码：API_KEY_DECRYPT_FAILED）：SESSION_SECRET 已变更或丢失，且服务端环境变量没有可用密钥。请恢复原 SESSION_SECRET，或重新在开发者后台填写 API Key。',
+        ...unverifiedCapabilities()
+      };
+    } else {
+      result = {
+        ok: false,
+        code: 'NO_API_KEY',
+        connectivity: 'failed',
+        auth: 'unknown',
+        model,
+        latencyMs: 0,
+        message:
+          '尚未配置模型密钥（错误码：NO_API_KEY）。密钥来源优先级：后台加密密钥 > 服务端环境变量 > 未配置。请先在开发者后台「模型配置」填写 API Key；后台没有保存时，才会使用服务端环境变量 DEEPSEEK_API_KEY。若 SESSION_SECRET 丢失或变更，后台已保存的密钥将无法解密，需要重新填写。',
+        ...unverifiedCapabilities()
+      };
+    }
   } else {
     const fetchImpl = opts?.fetchImpl ?? fetch;
     try {

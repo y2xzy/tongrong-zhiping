@@ -1,4 +1,4 @@
-import type { AgeGroup, AgentStageEvent, CanvasArtifact, DomainKey, KbSearchResponse, LLMConfig, PlayZone } from '../../../shared/types';
+import type { AgeGroup, AgentStageEvent, CanvasArtifact, DomainKey, KbSearchResponse, KnowledgeCategory, LLMConfig, PlayZone } from '../../../shared/types';
 import type { AssistantStepError } from '../../../shared/assistant/types';
 import {
   AgentUnavailableError,
@@ -16,12 +16,21 @@ export interface AssistantToolContext {
   userId: string;
   runId: string;
   stepId: string;
+  /** 稳定幂等键：同一 run 的同一计划步骤在重试/恢复/重复回调中不变，副作用工具据此避免重复写入 */
+  idempotencyKey?: string;
   signal: AbortSignal;
   llmConfig: LLMConfig; // 服务端配置
   onStageEvent: (e: AgentStageEvent) => void; // 执行器会补 stepId 再发 SSE
   onModelCall: () => void;
-  /** searchKnowledge 专用：只允许走服务端 /api/kb/search，不直接读知识库 JSON */
-  kbSearch?: (input: { query: string; category?: string; topK?: number }) => Promise<KbToolSearchOutcome>;
+  /** 知识库检索统一入口：只允许走服务端知识库（KbService），不直接读知识库 JSON，也不走旧 shared/rag */
+  kbSearch?: (input: {
+    query: string;
+    category?: string;
+    topK?: number;
+    categories?: KnowledgeCategory[];
+    ageGroup?: AgeGroup;
+    domains?: DomainKey[];
+  }) => Promise<KbToolSearchOutcome>;
 }
 
 /** 需要教师先确认的写入/导出工具（执行器统一按此判断，避免只靠各工具自觉） */

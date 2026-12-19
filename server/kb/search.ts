@@ -5,6 +5,9 @@ import { performance } from 'node:perf_hooks';
 import type {
   AgeGroup,
   DomainKey,
+  EvidenceNoEvidenceReason,
+  EvidenceOrigin,
+  EvidenceRef,
   KbConfidence,
   KbSearchResponse,
   KbStats,
@@ -12,6 +15,7 @@ import type {
   KnowledgeChunk,
   KnowledgeHit
 } from '../../shared/types';
+import { buildMatchedSnippet, filterActiveEvidence as filterActiveRefs } from '../../shared/evidence';
 import { parseUploadedKnowledgeFile } from '../../shared/rag/retriever';
 import { getDataDir } from '../auth/paths';
 import { accumulateBm25, buildBm25Index, getDf, type Bm25Index, type RawHit } from './bm25';
@@ -242,6 +246,7 @@ interface RankedCandidate {
   entry: KnowledgeChunk;
   score: number;
   matchedTerms: string[];
+  origin: EvidenceOrigin;
 }
 
 interface CandidateConfig {
@@ -254,7 +259,7 @@ interface CandidateConfig {
   eligible: (entry: KnowledgeChunk) => boolean;
 }
 
-function collectCandidates(index: Bm25Index, cfg: CandidateConfig): RankedCandidate[] {
+function collectCandidates(index: Bm25Index, cfg: CandidateConfig, origin: EvidenceOrigin): RankedCandidate[] {
   const raw: RawHit[] = accumulateBm25(index, cfg.queryTerms);
   if (raw.length === 0) return [];
 
@@ -289,15 +294,22 @@ function collectCandidates(index: Bm25Index, cfg: CandidateConfig): RankedCandid
     }
 
     const matchedTerms = uniqueStrings(hit.termHits.map((ti) => cfg.queryTerms[ti]));
-    out.push({ entry, score, matchedTerms });
+    out.push({ entry, score, matchedTerms, origin });
   }
   return out;
 }
 
-function toKnowledgeHit(candidate: RankedCandidate): KnowledgeHit {
+interface EvidenceMeta {
+  kbVersion: string;
+  retrievedAt: string;
+  confidence: Exclude<KbConfidence, 'none'>;
+}
+
+function toKnowledgeHit(candidate: RankedCandidate, meta: EvidenceMeta): KnowledgeHit {
   const e = candidate.entry;
   return {
     id: e.id,
+    chunkId: e.id,
     docId: e.docId,
     docTitle: e.docTitle,
     source: e.source,
@@ -310,8 +322,47 @@ function toKnowledgeHit(candidate: RankedCandidate): KnowledgeHit {
     matchedTerms: candidate.matchedTerms,
     sensitive: e.sensitive === true,
     year: typeof e.year === 'number' ? e.year : null,
+    docNumber: typeof e.docNumber === 'string' && e.docNumber ? e.docNumber : null,
+    knowledgeBaseVersion: meta.kbVersion,
+    matchedSnippet: buildMatchedSnippet(e.content, candidate.matchedTerms),
+    confidence: meta.confidence,
+    retrievedAt: meta.retrievedAt,
+    origin: candidate.origin
+  };
+}
+
+function toEvidenceRef(candidate: RankedCandidate, meta: EvidenceMeta): EvidenceRef {
+  const e = candidate.entry;
+  return {
+    knowledgeBaseVersion: meta.kbVersion,
+    documentId: e.docId,
+    chunkId: e.id,
+    category: e.category,
+    sourceTitle: e.docTitle || e.title,
+    title: e.title,
+    source: e.source,
+    matchedSnippet: buildMatchedSnippet(e.content, candidate.matchedTerms),
+    confidence: meta.confidence,
+    retrievedAt: meta.retrievedAt,
+    origin: candidate.origin,
+    score: Math.round(candidate.score * 100) / 100,
+    matchedTerms: candidate.matchedTerms,
+    year: typeof e.year === 'number' ? e.year : null,
     docNumber: typeof e.docNumber === 'string' && e.docNumber ? e.docNumber : null
   };
+}
+
+function readBuiltinVersion(dataDir: string): string {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(path.join(dataDir, KB_DATA_FILE), 'utf8'));
+    if (raw && typeof raw === 'object' && typeof (raw as { version?: unknown }).version === 'string') {
+      const v = (raw as { version: string }).version.trim();
+      if (v) return v;
+    }
+  } catch {
+    // 版本缺失时退回 unknown，不影响加载
+  }
+  return 'kb-unknown';
 }
 
 export class KbService {
@@ -326,6 +377,10 @@ export class KbService {
   private approvedIndex: Bm25Index;
   private approvedEntries: KnowledgeChunk[];
   private termsCount: number;
+  /** 内置库版本（knowledge_base.cleaned.json 的 version 字段） */
+  private readonly baseVersion: string;
+  /** 生效条目指纹：内置 + 园本 + 后台确认库的 id 集合哈希；任意新增/删除/撤回后变化 */
+  private versionTag: string;
 
   constructor(options: KbServiceOptions = {}) {
     this.dataDir = options.dataDir ?? resolveKbDataDir();
@@ -362,6 +417,8 @@ export class KbService {
     this.approvedEntries = loadApprovedCorpus(path.join(this.dataDir, 'admin', KB_APPROVED_FILE));
     this.approvedIndex = buildBm25Index(this.approvedEntries);
     this.termsCount = this.computeTermsCount();
+    this.baseVersion = readBuiltinVersion(this.dataDir);
+    this.versionTag = this.computeVersionTag();
     this.loadedAt = new Date().toISOString();
 
     const memAfter = process.memoryUsage();
@@ -374,9 +431,9 @@ export class KbService {
       console.log(
         `[kb] indexed ${builtin.entries.length} entries / ${this.termsCount} unique terms / ${this.memoryMB.toFixed(1)} MB / ${ms} ms`
       );
-      if (builtin.skippedInvalid > 0 || builtin.skippedDuplicateIds > 0 || builtin.skippedUncheckedDocs > 0) {
+      if (builtin.skippedInvalid > 0 || builtin.skippedDuplicateIds > 0 || builtin.skippedUncheckedDocs > 0 || builtin.skippedWithdrawnDocs > 0) {
         console.warn(
-          `[kb] skipped invalid=${builtin.skippedInvalid} duplicateIds=${builtin.skippedDuplicateIds} uncheckedDocs=${builtin.skippedUncheckedDocs}`
+          `[kb] skipped invalid=${builtin.skippedInvalid} duplicateIds=${builtin.skippedDuplicateIds} uncheckedDocs=${builtin.skippedUncheckedDocs} withdrawnDocs=${builtin.skippedWithdrawnDocs}`
         );
       }
       console.log(`[kb] ready`);
@@ -394,19 +451,58 @@ export class KbService {
     return count;
   }
 
+  private computeVersionTag(): string {
+    const ids = [
+      ...this.builtinIndex.entries.map((e) => e.id),
+      ...this.customEntries.map((e) => e.id),
+      ...this.approvedEntries.map((e) => e.id)
+    ].sort();
+    const sig = createHash('sha1').update(`${this.baseVersion}|${ids.join(',')}`).digest('hex').slice(0, 8);
+    return `${this.baseVersion}#${sig}`;
+  }
+
+  private refreshVersionTag(): void {
+    this.versionTag = this.computeVersionTag();
+  }
+
+  /** 当前知识库版本：共享库版本 + 当前账号个人库指纹（个人库为空时就是共享库版本）。 */
+  getKnowledgeBaseVersion(personalEntries: KnowledgeChunk[] = []): string {
+    const active = personalEntries.filter((e) => e.withdrawn !== true);
+    if (active.length === 0) return this.versionTag;
+    const ids = active.map((e) => e.id).sort();
+    const sig = createHash('sha1').update(ids.join(',')).digest('hex').slice(0, 6);
+    return `${this.versionTag}+p${active.length}:${sig}`;
+  }
+
   private dfOf(term: string): number {
     return getDf(this.builtinIndex, term) + getDf(this.customIndex, term) + getDf(this.approvedIndex, term);
   }
 
   /** 开发者后台确认/删除条目后调用：替换已确认共享条目并重建索引。 */
   setApprovedEntries(entries: KnowledgeChunk[]): void {
-    this.approvedEntries = entries.slice();
+    // 撤回标记的条目永远不进入索引
+    this.approvedEntries = entries.filter((e) => e.withdrawn !== true);
     this.approvedIndex = buildBm25Index(this.approvedEntries);
     this.termsCount = this.computeTermsCount();
+    this.refreshVersionTag();
   }
 
   getApprovedEntries(): KnowledgeChunk[] {
     return this.approvedEntries.slice();
+  }
+
+  /** 删除/撤回保护：把旧引用与当前生效知识库比对，剔除已删除/已撤回的条目。 */
+  filterActiveEvidence(
+    refs: EvidenceRef[],
+    personalEntries: KnowledgeChunk[] = []
+  ): { active: EvidenceRef[]; dropped: EvidenceRef[] } {
+    const activeIds = new Set<string>();
+    for (const list of [this.builtinIndex.entries, this.customEntries, this.approvedEntries, personalEntries]) {
+      for (const entry of list) {
+        if (entry.withdrawn !== true) activeIds.add(entry.id);
+      }
+    }
+    return filterActiveRefs(refs, (ref) => activeIds.has(ref.chunkId));
   }
 
   stats(): KbStats {
@@ -422,7 +518,8 @@ export class KbService {
       policyYearCoverage: coverage,
       terms: this.termsCount,
       memoryMB: this.memoryMB,
-      loadedAt: this.loadedAt
+      loadedAt: this.loadedAt,
+      kbVersion: this.versionTag
     };
   }
 
@@ -437,6 +534,12 @@ export class KbService {
     const ageGroup = normalizeAgeGroup(input.ageGroup);
     const domains = normalizeDomains(input.domains);
     const allowSensitive = input.allowSensitive === true && !hitsMedicalJudgement(query);
+
+    const personalEntries = (Array.isArray(options.personalEntries) ? options.personalEntries : []).filter(
+      (e) => e && e.withdrawn !== true
+    );
+    const retrievedAt = new Date().toISOString();
+    const kbVersion = this.getKnowledgeBaseVersion(personalEntries);
 
     // 1) 映射表扩展
     const expansion = expandQueryBySynonyms(query, this.lexicons.synonyms);
@@ -453,7 +556,11 @@ export class KbService {
         confidence: 'none',
         rewritten: blockedTerms.join(' '),
         rewrittenTerms: blockedTerms,
-        took: Math.round(performance.now() - entryTime)
+        took: Math.round(performance.now() - entryTime),
+        knowledgeBaseVersion: kbVersion,
+        retrievedAt,
+        evidence: [],
+        noEvidenceReason: 'domain_gate'
       };
     }
 
@@ -471,16 +578,26 @@ export class KbService {
     for (const t of llmTerms) for (const tok of tokenize(t)) termSet.add(tok);
     const queryTerms = Array.from(termSet);
 
-    const finish = (hits: KnowledgeHit[], noEvidence: boolean, confidence: KbConfidence): KbSearchResponse => ({
+    const finish = (
+      hits: KnowledgeHit[],
+      noEvidence: boolean,
+      confidence: KbConfidence,
+      evidence: EvidenceRef[] = [],
+      reason?: EvidenceNoEvidenceReason
+    ): KbSearchResponse => ({
       hits,
       noEvidence,
       confidence,
       rewritten,
       rewrittenTerms,
-      took: Math.round(performance.now() - retrievalStart)
+      took: Math.round(performance.now() - retrievalStart),
+      knowledgeBaseVersion: kbVersion,
+      retrievedAt,
+      evidence: noEvidence ? [] : evidence,
+      ...(noEvidence && reason ? { noEvidenceReason: reason } : {})
     });
 
-    if (queryTerms.length === 0) return finish([], true, 'none');
+    if (queryTerms.length === 0) return finish([], true, 'none', [], 'empty_query');
 
     const cfg: CandidateConfig = {
       queryTerms,
@@ -490,21 +607,21 @@ export class KbService {
       ageGroup,
       domains,
       eligible: (entry) => {
+        if (entry.withdrawn === true) return false;
         if (!allowSensitive && entry.sensitive === true) return false;
         if (categories && categories.length > 0 && !categories.includes(entry.category)) return false;
         return true;
       }
     };
 
-    const personalEntries = Array.isArray(options.personalEntries) ? options.personalEntries : [];
     const personalIndex = personalEntries.length > 0 ? buildBm25Index(personalEntries) : null;
     const merged = [
-      ...collectCandidates(this.builtinIndex, cfg),
-      ...collectCandidates(this.customIndex, cfg),
-      ...collectCandidates(this.approvedIndex, cfg),
-      ...(personalIndex ? collectCandidates(personalIndex, cfg) : [])
+      ...collectCandidates(this.builtinIndex, cfg, 'builtin'),
+      ...collectCandidates(this.customIndex, cfg, 'custom'),
+      ...collectCandidates(this.approvedIndex, cfg, 'approved'),
+      ...(personalIndex ? collectCandidates(personalIndex, cfg, 'personal') : [])
     ];
-    if (merged.length === 0) return finish([], true, 'none');
+    if (merged.length === 0) return finish([], true, 'none', [], 'no_match');
 
     merged.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
@@ -529,18 +646,21 @@ export class KbService {
     }
 
     const top1 = picked[0];
-    if (!top1) return finish([], true, 'none');
+    if (!top1) return finish([], true, 'none', [], 'no_match');
 
     // 5) 兜底：TOP1 去重后的 matchedTerms < 2 → 无依据
     const topMatched = uniqueStrings(top1.matchedTerms);
-    if (topMatched.length < 2) return finish([], true, 'none');
+    if (topMatched.length < 2) return finish([], true, 'none', [], 'low_match');
 
     // 6) 三态置信度
     const strongCount = topMatched.filter((t) => this.dfOf(t) <= STRONG_TERM_DF).length;
     const confidence: KbConfidence =
       strongCount >= 3 && top1.score >= HIGH_SCORE_THRESHOLD ? 'high' : 'low';
+    const meta: EvidenceMeta = { kbVersion, retrievedAt, confidence: confidence === 'high' ? 'high' : 'low' };
+    const evidence = picked.map((cand) => toEvidenceRef(cand, meta));
+    const hits = picked.map((cand) => toKnowledgeHit(cand, meta));
 
-    return finish(picked.map(toKnowledgeHit), false, confidence);
+    return finish(hits, false, confidence, evidence);
   }
 
   /** 开发者导入园本补充库（单一共享文件）；同文件名重复导入覆盖旧条目。 */
@@ -586,6 +706,7 @@ export class KbService {
     saveCustomCorpus(this.dataDir, this.customEntries);
     this.customIndex = buildBm25Index(this.customEntries);
     this.termsCount = this.computeTermsCount();
+    this.refreshVersionTag();
     return { imported: chunks.length, total: this.customEntries.length };
   }
 
@@ -601,6 +722,7 @@ export class KbService {
     saveCustomCorpus(this.dataDir, this.customEntries);
     this.customIndex = buildBm25Index(this.customEntries);
     this.termsCount = this.computeTermsCount();
+    this.refreshVersionTag();
     return { deleted: true, total: this.customEntries.length };
   }
 }

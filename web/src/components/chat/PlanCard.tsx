@@ -38,8 +38,11 @@ export interface PlanCardProps {
 
 const RUN_STATUS_META: Record<AssistantRunStatus, { label: string; cls: string }> = {
   planned: { label: '准备开始', cls: 'bg-[#F5F1E7] text-[#53635C]' },
+  queued: { label: '排队处理中', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
   running: { label: '正在处理', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
   awaiting_confirmation: { label: '等您确认', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
+  needs_input: { label: '等您补充', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
+  paused: { label: '已暂停', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
   completed: { label: '全部完成', cls: 'bg-[#E5F2EC] text-[#2B6E57]' },
   partially_completed: { label: '部分完成', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
   failed: { label: '没能完成', cls: 'bg-[#FCF0E8] text-[#A34A1F]' },
@@ -112,7 +115,13 @@ export const PlanCard: React.FC<PlanCardProps> = ({
   onCancel
 }) => {
   const [resumeInputs, setResumeInputs] = useState<Record<string, string>>({});
-  const canCancel = runStatus === 'running' || runStatus === 'planned';
+  const canCancel =
+    runStatus === 'running' ||
+    runStatus === 'planned' ||
+    runStatus === 'queued' ||
+    runStatus === 'awaiting_confirmation' ||
+    runStatus === 'needs_input' ||
+    runStatus === 'paused';
   const runMeta = RUN_STATUS_META[runStatus] ?? RUN_STATUS_META.planned;
   const classLabel = classContext ? describeClassContext(classContext) : '';
 
@@ -145,6 +154,12 @@ export const PlanCard: React.FC<PlanCardProps> = ({
           </button>
         )}
       </div>
+
+      {runStatus === 'paused' && (
+        <p className="mt-2 rounded-lg bg-[#FCF0E8] px-2.5 py-2 text-[12.5px] leading-relaxed text-[#A34A1F]">
+          等您补充超过 10 分钟，已暂停。补充后点「继续完成计划」会从原来的步骤接着做，不用重新描述全部任务。
+        </p>
+      )}
 
       <ol className="mt-3 space-y-2.5">
         {plan.steps.map((step, index) => {

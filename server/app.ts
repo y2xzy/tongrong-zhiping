@@ -14,6 +14,7 @@ import { runChatTurn } from '../shared/agent/chatEngine';
 import { runAgentModule } from '../shared/agent/orchestrator';
 import { createKbRouter } from './kb/router';
 import { initKbService } from './kb/search';
+import { makeEvidenceSearchForUser } from './kb/evidenceService';
 import { createWorkspaceAdminRouter, createWorkspaceRouter } from './workspace/router';
 import { createModelConfigRouter } from './modelConfig/router';
 import { getEffectiveLLMConfig } from './modelConfig/store';
@@ -21,7 +22,12 @@ import { createSystemPromptsRouter } from './systemPrompts/router';
 import { getEffectiveSystemPrompts } from './systemPrompts/store';
 import { createMemoryRouter } from './memory/router';
 import { createFeedbackAdminRouter, createFeedbackRouter } from './feedback/router';
+import { createPrivacyAdminRouter, createPrivacyRouter } from './privacy/router';
+import { redactSensitiveText } from './privacy/audit';
+import { purgeExpiredExports } from './assistant/tools/exportDoc';
 import { NO_API_KEY_MESSAGE, QuotaExceededError } from '../shared/agent/errors';
+import { getStartupState } from './startupState';
+import { SINGLE_INSTANCE_MODE } from './singleInstance';
 import type { AnyModulePayload, ChatTurnRequest, CustomPromptMap, KnowledgeEntry, LLMConfig } from '../shared/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -30,6 +36,8 @@ export { mapAgentError } from './errorMap';
 
 export function createApp(): express.Express {
   ensureAuthInitialized();
+  // 清理超过 7 天保存期限的服务端导出文件（只动已过期的导出，不触碰工作区/账号数据）
+  purgeExpiredExports();
   // 知识库启动时同步加载；加载失败只打日志（[kb] load failed），不阻塞服务启动，/api/kb/* 会回 503 kb_not_ready
   initKbService();
 
@@ -50,12 +58,64 @@ export function createApp(): express.Express {
 
   app.use(express.json({ limit: '6mb' }));
 
+  // 健康/就绪接口：health 始终 200（存活探针，恢复失败也保留）；
+  // ready 在 starting / recovery_failed 时返回 503 与稳定错误码，只有恢复完成才 ready=true。
+  // 响应只包含固定状态文案，不含任务正文、儿童信息、路径或 API Key。
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'tongrong-zhiping' });
+    const state = getStartupState();
+    res.json({
+      ok: true,
+      service: 'tongrong-zhiping',
+      mode: SINGLE_INSTANCE_MODE,
+      status: state.phase,
+      ready: state.ready,
+      ...(state.errorCode ? { error: state.errorCode } : {})
+    });
   });
 
+  app.get('/api/ready', (_req: Request, res: Response) => {
+    const state = getStartupState();
+    if (state.ready) {
+      res.json({ ok: true, service: 'tongrong-zhiping', mode: SINGLE_INSTANCE_MODE, status: 'ready', ready: true });
+      return;
+    }
+    const error = state.phase === 'recovery_failed' ? 'STARTUP_RECOVERY_FAILED' : 'SERVICE_STARTING';
+    res.setHeader('Retry-After', '1');
+    res.status(503).json({
+      ok: false,
+      service: 'tongrong-zhiping',
+      mode: SINGLE_INSTANCE_MODE,
+      status: state.phase,
+      ready: false,
+      code: error,
+      error,
+      message: state.phase === 'recovery_failed' ? '服务启动恢复未完成，请稍后再试。' : '服务正在启动，请稍后再试。'
+    });
+  });
+
+  // 启动恢复未完成前，助手业务请求返回 503 SERVICE_STARTING / STARTUP_RECOVERY_FAILED，
+  // 避免教师请求在恢复状态未知时被误判为“找不到这个计划”或读到半恢复数据。
+  const requireStartupReady = (_req: Request, res: Response, next: NextFunction): void => {
+    const state = getStartupState();
+    if (state.ready) {
+      next();
+      return;
+    }
+    const error = state.phase === 'recovery_failed' ? 'STARTUP_RECOVERY_FAILED' : 'SERVICE_STARTING';
+    res.setHeader('Retry-After', '1');
+    res.status(503).json({
+      ok: false,
+      mode: SINGLE_INSTANCE_MODE,
+      code: error,
+      error,
+      status: state.phase,
+      ready: false,
+      message: state.phase === 'recovery_failed' ? '服务启动恢复未完成，请稍后再试。' : '服务正在启动，请稍后再试。'
+    });
+  };
+
   app.use('/api', createAuthRouter());
-  app.use('/api/assistant', createAssistantRouter());
+  app.use('/api/assistant', requireStartupReady, createAssistantRouter());
 
   // 知识库检索接口：全部挂 requireAuth（trzp_session Cookie），管理接口再叠 developer 校验
   app.use('/api/kb', createKbRouter());
@@ -65,6 +125,8 @@ export function createApp(): express.Express {
   app.use('/api/memory', createMemoryRouter());
   app.use('/api/feedback', createFeedbackRouter());
   app.use('/api/admin/feedback', createFeedbackAdminRouter());
+  app.use('/api/privacy', createPrivacyRouter());
+  app.use('/api/admin/privacy', createPrivacyAdminRouter());
   app.use('/api/admin/model-config', createModelConfigRouter());
   app.use('/api/admin/system-prompts', createSystemPromptsRouter());
   app.use('/api/admin/workspace', createWorkspaceAdminRouter());
@@ -196,14 +258,13 @@ export function createApp(): express.Express {
       res.json({
         ok: false,
         fallbackToManual: true,
-        message: err instanceof Error ? err.message : '识图接口调用失败，请对照照片手动校对文字'
+        message: err instanceof Error ? redactSensitiveText(err.message).slice(0, 200) : '识图接口调用失败，请对照照片手动校对文字'
       });
     }
   });
 
   app.post('/api/run-module', requireAuth, async (req: Request, res: Response) => {
     const user = getAuthUser(req);
-    const isDev = user.role === 'developer';
     const body = (req.body ?? {}) as {
       payload?: AnyModulePayload;
       llmConfig?: Partial<LLMConfig>;
@@ -221,7 +282,8 @@ export function createApp(): express.Express {
     const effectiveConfig = getEffectiveLLMConfig();
     // 系统提示词由开发者后台在服务端统一维护，忽略客户端提交的任何 customPrompts。
     const customPrompts = getEffectiveSystemPrompts();
-    const customKnowledge: KnowledgeEntry[] = isDev && Array.isArray(body.customKnowledge) ? body.customKnowledge : [];
+    // P1-3：请求体里的 customKnowledge 一律不再进入检索；统一走服务端知识库依据协议（内置 + 园本 + 后台确认 + 当前账号个人库）。
+    const evidenceSearch = makeEvidenceSearchForUser(user.id);
 
     if (!effectiveConfig.apiKey) {
       res.status(400).json({ ok: false, code: 'NO_API_KEY', message: NO_API_KEY_MESSAGE });
@@ -244,7 +306,7 @@ export function createApp(): express.Express {
         const result = await runAgentModule(body.payload, {
           llmConfig: effectiveConfig,
           customPrompts,
-          customKnowledge,
+          evidenceSearch,
           signal: reqAbort.signal,
           onModelCall
         });
@@ -271,7 +333,7 @@ export function createApp(): express.Express {
       const result = await runAgentModule(body.payload, {
         llmConfig: effectiveConfig,
         customPrompts,
-        customKnowledge,
+        evidenceSearch,
         onStageEvent: (ev) => sendEvent('stage', ev),
         signal: reqAbort.signal,
         onModelCall
@@ -289,7 +351,6 @@ export function createApp(): express.Express {
 
   app.post('/api/chat', requireAuth, async (req: Request, res: Response) => {
     const user = getAuthUser(req);
-    const isDev = user.role === 'developer';
     const body = (req.body ?? {}) as {
       request?: ChatTurnRequest;
       llmConfig?: Partial<LLMConfig>;
@@ -307,7 +368,8 @@ export function createApp(): express.Express {
     const effectiveConfig = getEffectiveLLMConfig();
     // 系统提示词由开发者后台在服务端统一维护，忽略客户端提交的任何 customPrompts。
     const customPrompts = getEffectiveSystemPrompts();
-    const customKnowledge: KnowledgeEntry[] = isDev && Array.isArray(body.customKnowledge) ? body.customKnowledge : [];
+    // P1-3：请求体里的 customKnowledge 一律不再进入检索；统一走服务端知识库依据协议（内置 + 园本 + 后台确认 + 当前账号个人库）。
+    const evidenceSearch = makeEvidenceSearchForUser(user.id);
 
     if (!effectiveConfig.apiKey) {
       res.status(400).json({ ok: false, code: 'NO_API_KEY', message: NO_API_KEY_MESSAGE });
@@ -330,7 +392,7 @@ export function createApp(): express.Express {
         const result = await runChatTurn(body.request, {
           llmConfig: effectiveConfig,
           customPrompts,
-          customKnowledge,
+          evidenceSearch,
           signal: reqAbort.signal,
           onModelCall
         });
@@ -357,7 +419,7 @@ export function createApp(): express.Express {
       const result = await runChatTurn(body.request, {
         llmConfig: effectiveConfig,
         customPrompts,
-        customKnowledge,
+        evidenceSearch,
         onStageEvent: (ev) => sendEvent('stage', ev),
         signal: reqAbort.signal,
         onModelCall

@@ -232,7 +232,16 @@ export const Toy3DCanvas: React.FC<Toy3DCanvasProps> = ({
               <Wrench className="h-3 w-3 shrink-0 text-[#367699]" aria-hidden="true" />
               制作难度
             </div>
-            <div className="mt-1 text-[13px] leading-relaxed text-[#1C2B25]">{workshopMeta.difficulty}</div>
+            <div className="min-w-0 [word-break:keep-all] [overflow-wrap:normal]">
+              {workshopMeta.difficulty.includes(' · ') ? (
+                <>
+                  <span className="block whitespace-nowrap">{workshopMeta.difficulty.split(' · ')[0]}</span>
+                  <span className="block whitespace-nowrap">{workshopMeta.difficulty.split(' · ').slice(1).join(' · ')}</span>
+                </>
+              ) : (
+                <span className="block">{workshopMeta.difficulty}</span>
+              )}
+            </div>
           </div>
           <div className="border-r border-[rgba(28,43,37,0.08)] p-3">
             <div className="flex items-center gap-1 whitespace-nowrap text-[12px] font-semibold text-[#53635C]">

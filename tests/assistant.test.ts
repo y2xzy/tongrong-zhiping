@@ -577,7 +577,10 @@ describe('执行器 B08-B13', () => {
     const finalRun = await runPlan({ run, user, emit, tools, ...runConfig });
     expect(s3Tool).not.toHaveBeenCalled();
     expect(finalRun.steps.map((s) => s.status)).toEqual(['completed', 'needs_input', 'pending']);
-    expect(finalRun.status).toBe('partially_completed');
+    // P0-1：等待教师补充信息的 run 进入 needs_input（不再混作 partially_completed / failed）
+    expect(finalRun.status).toBe('needs_input');
+    expect(finalRun.currentStepId).toBe('s2');
+    expect(finalRun.needsInputSince).toBeTruthy();
     const summary = events[events.length - 1];
     if (summary.event === 'summary') {
       expect(summary.data.replyText).toContain('请把原来的教案内容粘贴或拍照发给我');

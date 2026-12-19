@@ -1115,6 +1115,23 @@ export function deletePersonalEntry(userId: string, entryId: string): { removed:
   return { removed };
 }
 
+/** P0-3 删除保护：按关键字/自定义条件清理当前账号个人库条目（用于删除孩子、班级、会话相关索引）。 */
+export function removePersonalEntriesMatching(
+  userId: string,
+  matcher: (entry: KnowledgeChunk) => boolean
+): { removedDocs: number; removedEntries: number; docIds: string[] } {
+  const file = loadPersonalFile(userId);
+  const removedEntriesList = file.entries.filter((entry) => matcher(entry));
+  if (removedEntriesList.length === 0) return { removedDocs: 0, removedEntries: 0, docIds: [] };
+  const docIds = Array.from(new Set(removedEntriesList.map((entry) => entry.docId)));
+  const next = file.entries.filter((entry) => !matcher(entry));
+  file.entries = next;
+  file.updatedAt = new Date().toISOString();
+  writeJsonAtomic(getPersonalFilePath(userId), file);
+  appendKbAudit({ byUserId: userId, byUsername: userId, action: 'personal_delete', targetId: docIds.join(','), detail: '' });
+  return { removedDocs: docIds.length, removedEntries: removedEntriesList.length, docIds };
+}
+
 /** 测试用：清空模块内跨数据目录的缓存 */
 export function resetKbAdminCachesForTests(): void {
   builtinDupCache = null;

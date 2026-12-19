@@ -131,11 +131,17 @@ describe('登录系统与角色权限', () => {
     restoreEnv(envSnapshot);
   });
 
-  it('A12: /api/health 只返回 ok 与 service', async () => {
+  it('A12: /api/health 返回 ok、service、status 与 ready（默认就绪，不含敏感字段）', async () => {
     const res = await api('/api/health');
     expect(res.status).toBe(200);
-    expect(res.json).toEqual({ ok: true, service: 'tongrong-zhiping' });
-    expect(Object.keys(res.json).sort()).toEqual(['ok', 'service']);
+    expect(res.json).toEqual({
+      ok: true,
+      service: 'tongrong-zhiping',
+      mode: 'single_instance',
+      status: 'ready',
+      ready: true
+    });
+    expect(Object.keys(res.json).sort()).toEqual(['mode', 'ok', 'ready', 'service', 'status']);
     expect(res.text).not.toContain('hasServerDeepSeekKey');
   });
 
