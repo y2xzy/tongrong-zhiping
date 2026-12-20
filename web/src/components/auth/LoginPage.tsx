@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Eye, EyeOff, Loader2 } from 'lucide-react';
 import { ApiError, login, type AuthUser } from '../../lib/authClient';
-import { BrandMark } from '../common/BrandMark';
 
 interface LoginPageProps {
   onLoggedIn: (user: AuthUser) => void;
@@ -50,7 +49,13 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoggedIn, notice }) => {
       <main className="w-full max-w-[400px]">
         <div className="surface-card rounded-2xl border border-[rgba(28,43,37,0.10)] bg-white p-6 shadow-sm sm:p-7">
           <div className="mb-6 flex flex-col items-center text-center">
-            <BrandMark className="h-12 w-12" />
+            <img
+              src="/brand-logo.png"
+              alt="童融智评标志"
+              width={384}
+              height={272}
+              className="h-20 w-auto select-none object-contain"
+            />
             <h1 className="mt-3 text-xl font-bold text-[#1C2B25]">童融智评</h1>
             <p className="mt-1 text-sm text-[#53635C]">老师，欢迎回来</p>
           </div>
